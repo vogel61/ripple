@@ -474,16 +474,30 @@ optimizer made (§4) — and uptime.
 
 **Distribution** answers the question the weights are for: per model, one block
 with one row per node, showing the target share, the actual share, and the
-difference. The actual share is measured in one of two keys, and the column
+difference. The actual share is measured in one of three keys, and the column
 header says which one is in force. A model that holds conversation slots is
 measured in **thread share**. A model that holds none — an embedding or a
 reranker by design, or a chat model with no bound thread in the window — is
 measured in **request share**: its requests in the same 900 s window
 (`hosts[].requests_by_model`), because 0 of 0 slots is not a measurement.
-The target share stays the weight's quotient in both cases, so the difference
-still means what it says: the weights ask for 60/40, the traffic may run 75/25.
-The note underneath gives each node's request count and its share of all
-requests.
+The third key is **work share**, for an embedding or a reranker: the tokens the
+nodes themselves reported for that model in the same 900 s window
+(`hosts[].work_by_model`), which the note under the block names in tokens
+(`12 480 tokens`). It is off by default; `dashboard.utility_share: work` turns it
+on, and it is the honest number here because fifty one-document reranks are not
+fifty fifty-document reranks. A model without work data in the window falls back
+to the request key, and the block says so. The target share stays the weight's
+quotient in all three cases, so the difference still means what it says: the
+weights ask for 60/40, the traffic may run 75/25. The note underneath gives each
+node's request count and its share of all requests.
+
+**`dashboard.utility_share`** in `config.yaml` decides which of those keys the
+block speaks: `requests` (the default) or `work`. It is the page's own switch —
+the page reads it from `GET /config`, next to the rest of the dashboard summary
+— and it changes nothing about where a request goes; a restart applies it. Any
+other value is refused at load: RIPPLE names the file and the key and the
+process does not start, because a silently ignored switch would leave you
+reading a number in a currency you did not choose.
 
 **What earns a row.** A model is listed when it holds a thread, or served a
 request in the 900 s window, or is loaded and routable on at least one node —

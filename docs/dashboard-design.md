@@ -345,6 +345,15 @@ ohne beides bekommt weiterhin keine leere Zeile. Damit ist „verschwunden" von
 „gerade kein warmer Thread" unterscheidbar, ohne dass die Routing-Größe
 verschwindet.
 
+**Eine dritte Währung (#202).** Ein Embedding- oder Rerank-Modell hält nie einen
+Slot; seine Arbeit ist deshalb nur über die Requests zu sehen — und fünfzig
+Reranks über je ein Dokument wiegen dort so viel wie fünf über je fünfzig. Der
+**Arbeitsanteil** misst stattdessen die Token, die die Knoten selbst für dieses
+Modell im selben Fenster gemeldet haben (`hosts[].work_by_model`). Er steht
+hinter `dashboard.utility_share: work` und ist standardmäßig aus; ohne
+Arbeitsdaten im Fenster fällt der Block auf den Anfrageanteil zurück und sagt
+es.
+
 **Zahlen rechts, Text links.** Mit `font-variant-numeric: tabular-nums` haben
 alle Ziffern dieselbe Breite; rechtsbündig stehen deshalb die
 Dezimaltrennzeichen und die Größenordnungen untereinander. `0` und `524 288`
@@ -1071,6 +1080,8 @@ Kombinationen stehen in `docs/model-policy.md`, *The combinations*.
 | **Ist-Anteil** | Tatsächlicher Anteil an den belegten Thread-Slots, gerade jetzt. Die Spaltenüberschrift heißt `Thread-Anteil` (#91), weil der Wert Threads zählt und nicht Requests. | `/healthz → threads.actual_share` |
 | **Abweichung** | Ist minus Ziel in Prozentpunkten. | `berechnet aus threads.actual_share − target_share` |
 | **Requests im Fenster** | Anfragen, die RIPPLE in diesem Fenster für dieses Modell an diesen Knoten geschickt hat — die zweite, ehrliche Zahl neben dem Slot-Anteil. Sie bleibt sichtbar, wenn kein Thread gebunden ist. | `/healthz → hosts[].requests_by_model`, `requests_window_seconds` |
+| **Arbeitsanteil** | Anteil an den Token, die die Knoten für dieses Embedding- oder Rerank-Modell im Fenster gemeldet haben (`usage.total_tokens` je Knoten und Modell aufsummiert); nur wenn `dashboard.utility_share: work` gesetzt ist, sonst Anfrageanteil. Die Spaltenüberschrift heißt `Work share`, die Note darunter nennt die Einheit (`12 480 tokens`). | `/healthz → hosts[].work_by_model`, `work_by_model`, `requests_window_seconds` |
+| **keine Arbeitsdaten im Fenster** | Steht bei `utility_share: work`, wenn die Knoten im Fenster keine Token für dieses Modell gemeldet haben: der Block fällt auf den Anfrageanteil zurück und sagt es. | `berechnet aus hosts[].work_by_model, hosts[].requests_by_model` |
 | **kein warmer Thread** | Steht in der Balkenspalte, solange das Modell keinen einzigen Thread hält: der Balken misst den Anteil an den belegten Slots, und ohne einen gibt es nichts zu füllen. Die Zeile bleibt trotzdem, mit ihrer Request-Zahl (#91). | `/healthz → models[].hosts[].threads` |
 | **Slots belegt** | Thread-Slots, die dieses Modell gerade belegt, gegen die Slots, die seine Knoten zusammen führen dürfen (max_threads je Knoten). | `/healthz → threads.registry, hosts[].max_threads` |
 ### Kennzahlenleiste

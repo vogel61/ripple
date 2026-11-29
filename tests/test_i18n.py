@@ -281,19 +281,23 @@ def test_every_reason_token_has_a_sentence(en, de):
 
 # The ids step 8 of the utility-models plan names (#193). `reason.utility`
 # predates the step — it landed with the reason tuple — but it belongs to the
-# same contract, so the directory walk covers it too.
+# same contract, so the directory walk covers it too. #202 (D5b) weighs the
+# block by work as well, so the work-keyed header and its two notes joined the
+# family: `{n}` in `dist.note_work_key` is checked by the placeholder parity
+# walk above, not twice here.
 UTILITY_IDS = ("models.type_embedding", "models.type_reranker",
                "dist.th_share_requests", "dist.note_requests_key",
-               "reason.utility")
+               "dist.th_share_work", "dist.note_work_key",
+               "dist.note_no_work", "reason.utility")
 
 
 def test_every_catalog_has_the_utility_ids():
-    """The four new ids of #193, plus the reason token that was already there.
+    """The #193 ids, the #202 work-keyed trio, plus the reason token.
 
     Walked over the directory, not over a list: the next catalog that lands
-    without the type chip or the request-keyed header fails here instead of
-    rendering an id. Sixteen files is the contract (`test_a_measurement_age…`
-    asserts the same number for its own ids).
+    without the type chip, the request-keyed header or the work-keyed header
+    fails here instead of rendering an id. Sixteen files is the contract
+    (`test_a_measurement_age…` asserts the same number for its own ids).
     """
     paths = sorted(I18N.glob("*.json"))
     assert len(paths) == 16, [p.name for p in paths]

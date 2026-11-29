@@ -408,6 +408,67 @@ def _json_usage(payload: bytes) -> dict[str, Any] | None:
     return usage if isinstance(usage, dict) else None
 
 
+def _usage_tokens_tail(payload: bytes, tail: int = 4096) -> int | None:
+    """`usage.total_tokens` of a buffered body, read from the end (issue #202).
+
+    An embeddings answer carries 1536 floats per input; a fifty-document rerank
+    is not small either. Parsing the whole thing only to read one integer would
+    spend the proxy's time on the floats. Pydantic writes `usage` last for both
+    `/v1/embeddings` and `/v1/rerank` (oMLX `server.py`, checked in the source),
+    so the last few KiB are enough. A full parse stays the fallback for a body
+    whose tail does not hold a complete object — never the first move.
+
+    `None` means "this body says nothing about work": no usage, no
+    `total_tokens`, or unparseable. The caller must not turn that into a zero.
+    """
+    chunk = payload[-tail:] if len(payload) > tail else payload
+    at = chunk.rfind(b'"usage"')
+    if at >= 0:
+        pos = at + len(b'"usage"')
+        while pos < len(chunk) and chunk[pos:pos + 1].isspace():
+            pos += 1
+        if chunk[pos:pos + 1] == b":":
+            pos += 1
+            while pos < len(chunk) and chunk[pos:pos + 1].isspace():
+                pos += 1
+            if chunk[pos:pos + 1] == b"{":
+                depth = 0
+                end = -1
+                for i in range(pos, len(chunk)):
+                    char = chunk[i:i + 1]
+                    if char == b"{":
+                        depth += 1
+                    elif char == b"}":
+                        depth -= 1
+                        if depth == 0:
+                            end = i + 1
+                            break
+                if end > pos:
+                    try:
+                        usage = json.loads(chunk[pos:end].decode("utf-8", "replace"))
+                    except ValueError:
+                        usage = None
+                    if isinstance(usage, dict):
+                        tokens = usage.get("total_tokens")
+                        if isinstance(tokens, int) and not isinstance(tokens, bool):
+                            return tokens
+            # `"usage": null` (or a tail cut inside the object): nothing to read
+            # here, and a full parse cannot invent a number either.
+            elif chunk[pos:pos + 1] in (b"n", b"N"):
+                return None
+    try:
+        data = json.loads(payload.decode("utf-8", "replace"))
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    usage = data.get("usage")
+    if not isinstance(usage, dict):
+        return None
+    tokens = usage.get("total_tokens")
+    return tokens if isinstance(tokens, int) and not isinstance(tokens, bool) else None
+
+
 def _needs_cold_load(decision) -> bool:
     """Does the chosen host have to load the model before it can answer?
 
@@ -604,6 +665,14 @@ class Ripple:
         # nothing existing changes shape. Bounded because `/healthz` is polled
         # every 2 s and the number only has to cover the window, not the uptime.
         self._request_times: deque[tuple[float, str, str]] = deque(maxlen=20000)
+        # Work per (host, model) inside the same window (issue #202): a utility
+        # model's share has to weigh tokens, not calls — fifty one-document
+        # reranks are not fifty fifty-document reranks. One entry per *counted*
+        # utility answer, `(moment, host, model, tokens)`, read only from
+        # `usage.total_tokens` the node itself emitted. No entry when the body
+        # says nothing (or the status is an error), so a silent node never looks
+        # idle-but-busy; the read side sums, it does not average.
+        self._work_times: deque[tuple[float, str, str, int]] = deque(maxlen=20000)
         # The operator's model policy (issue #11) — a (host, model) pair that is
         # `disabled` or `hidden`. Loaded before the fleet is built, so the very
         # first request after a restart already respects it: a model switched
@@ -3343,6 +3412,15 @@ class Ripple:
 
         content = await resp.aread()
         await resp.aclose()
+        # Work, not requests (issue #202). Only a counted utility answer carries
+        # it: a 5xx counts as a dispatch, never as work, or a node that turns
+        # calls away would look busy. The body is already buffered, so reading
+        # the tail costs nothing and the client still gets these exact bytes —
+        # nothing below rewrites, re-encodes or re-frames them.
+        if is_utility and 200 <= status < 300:
+            tokens = _usage_tokens_tail(content)
+            if tokens is not None:
+                self._work_times.append((time.time(), host.cfg.name, model, tokens))
         # The client waited until the last byte, not until the headers: the
         # ledger's `client_seconds` is measured here, after the body arrived.
         self._record_usage(host, model, _json_usage(content),
@@ -3797,6 +3875,25 @@ class Ripple:
             per_host[model] = per_host.get(model, 0) + 1
         return out
 
+    def _work_by_model(self, window_s: float | None = None) -> dict[str, dict[str, int]]:
+        """Tokens per (host, model) inside the served window (issue #202).
+
+        The twin of `_requests_by_model`, deliberately: same default, same cut,
+        same shape, so the two keys age together and a share computed from one
+        and a count from the other describe the same span. It sums the
+        `total_tokens` the node reported, it does not count dispatches — that is
+        the whole point of the block this feeds.
+        """
+        window = SERIES_WINDOW_SECONDS if window_s is None else max(1.0, float(window_s))
+        since = time.time() - window
+        out: dict[str, dict[str, int]] = {}
+        for moment, host, model, tokens in self._work_times:
+            if moment < since:
+                continue
+            per_host = out.setdefault(host, {})
+            per_host[model] = per_host.get(model, 0) + tokens
+        return out
+
     def _thread_rows(self, limit: int = 0) -> list[dict[str, Any]]:
         """`threads.registry[]` as the page reads it, plus `active` (issue #35).
 
@@ -3887,10 +3984,19 @@ class Ripple:
         # (issue #91) — the second number the distribution block needs.
         window = SERIES_WINDOW_SECONDS if window_s is None else max(1.0, float(window_s))
         req_window = self._requests_by_model(window)
+        work_window = self._work_by_model(window)
+        # The fleet sum per model (issue #202): the frontend computes the share
+        # from this and the per-host rows; one model, one number, whatever node
+        # answered. Same span as `requests_window_seconds` — no second key.
+        work_total: dict[str, int] = {}
+        for per_host in work_window.values():
+            for model, tokens in per_host.items():
+                work_total[model] = work_total.get(model, 0) + tokens
         hosts = []
         for h in self.fleet.hosts:
             row = self._node_row(h, targets)
             row["requests_by_model"] = req_window.get(h.cfg.name, {})
+            row["work_by_model"] = work_window.get(h.cfg.name, {})
             # The tachograph (issue #83): the served window only — 180 points by
             # default, never the hour the ring holds. One entry per model that
             # sampled inside it; `None` where a bucket stayed empty, so the page
@@ -4061,6 +4167,10 @@ class Ripple:
             # page prints it next to the column, so "12 requests" has a span and
             # not just a number. The same window the series serves.
             "requests_window_seconds": window,
+            # Fleet work per model (issue #202), the token twin of the rows
+            # above. Same window, so the block can weigh a utility model by
+            # work without inventing a second span.
+            "work_by_model": work_total,
             "threads": {
                 "active": active,
                 "target": targets,

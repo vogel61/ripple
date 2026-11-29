@@ -37,7 +37,8 @@ from tests.support import closed_port
 def write_config(tmp_path: Path, *, placement: dict[str, Any] | None = None,
                  hosts: list[dict[str, Any]] | None = None,
                  affinity: dict[str, Any] | None = None,
-                 defaults: dict[str, Any] | None = None) -> Path:
+                 defaults: dict[str, Any] | None = None,
+                 dashboard: dict[str, Any] | None = None) -> Path:
     """A minimal, loadable configuration with machine state inside `tmp_path`."""
     plc: dict[str, Any] = {
         "loading": {"calibration_file": str(tmp_path / "calibration.yaml")},
@@ -63,6 +64,8 @@ def write_config(tmp_path: Path, *, placement: dict[str, Any] | None = None,
         data["affinity"] = affinity
     if defaults is not None:
         data["defaults"] = defaults
+    if dashboard is not None:
+        data["dashboard"] = dashboard
     path = tmp_path / "config.yaml"
     path.write_text(yaml.safe_dump(data), encoding="utf-8")
     return path
@@ -819,3 +822,55 @@ def test_host_from_block_enforces_the_same_rules(tmp_path):
     assert ok.cluster is True
     assert ok.member_ids["http://192.0.2.9:8000"] == "worker"
     assert ok.node_id == "coord"
+
+
+# -- the dashboard's own switch (issue #202) --------------------------------
+# `dashboard.utility_share` decides the currency of a utility model's
+# distribution block. It is not a routing value: absent means `requests` — the
+# block every existing file shows — and anything else is refused at load the
+# way an unknown `cluster:` is. A switch silently ignored would leave the
+# operator reading a number in a currency he did not choose.
+
+def test_utility_share_defaults_to_requests(tmp_path):
+    """No block, no change: the file written before #202 keeps its block."""
+    cfg = load_config(write_config(tmp_path))
+    assert cfg.dashboard.utility_share == "requests"
+    assert cfg.summary()["dashboard"] == {"utility_share": "requests"}
+
+
+def test_utility_share_work_is_accepted_and_reaches_the_page(tmp_path):
+    """`work` loads, and `/config` — which is `Config.summary()` — carries it."""
+    cfg = load_config(write_config(tmp_path, dashboard={"utility_share": "work"}))
+    assert cfg.dashboard.utility_share == "work"
+    assert cfg.summary()["dashboard"] == {"utility_share": "work"}
+
+
+def test_an_unknown_utility_share_is_refused_naming_the_file(tmp_path):
+    """A value outside the two is a typo, not a third currency.
+
+    The message names the file: with more than one config on a machine,
+    "which file?" is the first question the operator has.
+    """
+    path = write_config(tmp_path, dashboard={"utility_share": "tokens"})
+    with pytest.raises(ConfigError) as exc:
+        load_config(path)
+    message = str(exc.value)
+    assert "dashboard.utility_share must be 'requests' or 'work'" in message
+    assert "got 'tokens'" in message
+    assert str(path) in message
+
+
+@pytest.mark.parametrize("value", [None, 1, True, ["work"], {"k": "work"}])
+def test_a_non_string_utility_share_is_refused(tmp_path, value):
+    """`bool("false")`-style traps do not apply: only the two words are values."""
+    path = write_config(tmp_path, dashboard={"utility_share": value})
+    with pytest.raises(ConfigError, match=r"dashboard\.utility_share must be"):
+        load_config(path)
+
+
+def test_a_dashboard_block_that_is_not_a_mapping_is_refused(tmp_path):
+    path = write_config(tmp_path)
+    path.write_text(path.read_text(encoding="utf-8") + "dashboard:\n  - work\n",
+                    encoding="utf-8")
+    with pytest.raises(ConfigError, match=r"'dashboard' must be a mapping"):
+        load_config(path)

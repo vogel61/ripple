@@ -604,6 +604,25 @@ class UpdateConfig:
 
 
 @dataclass
+class DashboardConfig:
+    """The page's own switches (issue #202), not the routing policy.
+
+    One value so far: which currency a utility model's distribution block
+    speaks. `requests` is the block every existing file shows — the bar, the
+    actual share and the delta over the requests a node served in the window.
+    `work` measures the same three numbers over the tokens the nodes reported
+    for that model, so fifty one-document reranks no longer weigh as much as
+    five fifty-document ones. The target column stays the weight quotient in
+    both cases; only the measured side changes.
+
+    A model without work data in the window falls back to `requests` and says
+    so — the switch is the operator's, never the data's.
+    """
+
+    utility_share: str = "requests"
+
+
+@dataclass
 class FleetConfig:
     """The runtime overlay: hosts added or changed at the page (issue #70).
 
@@ -821,6 +840,10 @@ class Config:
     # The start-up update check (issue #123). ON by default: the dashboard
     # header offers a newer release instead of the operator having to look it up.
     update: UpdateConfig = field(default_factory=UpdateConfig)
+    # The page's own switches (issue #202). Separate from the routing policy:
+    # `dashboard.utility_share` changes what the distribution block measures,
+    # never what the dispatcher does.
+    dashboard: DashboardConfig = field(default_factory=DashboardConfig)
     # The runtime overlay (issue #70): what the operator added or disabled at the
     # page, merged over `hosts` at start-up. See `FleetConfig`.
     fleet: FleetConfig = field(default_factory=FleetConfig)
@@ -1010,6 +1033,9 @@ class Config:
             # The update check (issue #123): whether it runs and where it asks.
             # `/healthz` carries the *result*; this is the setting in force.
             "update": asdict(self.update),
+            # The page's own switches (issue #202): `utility_share` tells the
+            # distribution block which currency a utility model speaks.
+            "dashboard": asdict(self.dashboard),
             # The runtime overlay's own settings (issue #70), never its content:
             # `/config` is the effective configuration, and the overlay's hosts
             # are already part of `hosts` above with their `source`.
@@ -2287,6 +2313,20 @@ def load_config(path: str | Path) -> Config:
                              "update.timeout_seconds", minimum=0.1),
     )
 
+    # The page's own switches (issue #202). Absent means `requests`, the block
+    # every existing file shows; an unknown value is refused at load the way an
+    # unknown `cluster:` is, because a silently ignored switch would leave the
+    # operator reading a number in a currency he did not choose.
+    dash_raw = raw.get("dashboard") or {}
+    if not isinstance(dash_raw, dict):
+        raise ConfigError(f"{p}: 'dashboard' must be a mapping")
+    utility_share = dash_raw.get("utility_share", "requests")
+    if not isinstance(utility_share, str) or utility_share not in ("requests", "work"):
+        raise ConfigError(
+            f"{p}: dashboard.utility_share must be 'requests' or 'work', "
+            f"got {utility_share!r}")
+    dashboard_cfg = DashboardConfig(utility_share=utility_share)
+
     # The runtime overlay (issue #70). Only its own settings are read here; the
     # file itself is merged in `Ripple.__init__` (`apply_overlay`), so
     # `load_config` stays a pure read of the hand-written file — a test that
@@ -2345,6 +2385,7 @@ def load_config(path: str | Path) -> Config:
         hosts=hosts, sites=sites, affinity=aff, placement=plc, discovery=dis,
         proxy=prx, auth=auth, replication=replication, stats=stats_cfg,
         update=update_cfg,
+        dashboard=dashboard_cfg,
         fleet=fleet_cfg, source=p,
         empty_env=empty_env,
     )

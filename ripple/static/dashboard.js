@@ -2317,12 +2317,34 @@ async function loadPolicyOrphans() {
    bleibt der Quotient der Gewichte, damit die Abweichung dieselbe Frage
    beantwortet: „die Gewichte sagen 60/40, der Verkehr läuft 75/25".
 
-   Diese eine Funktion ist die Naht für D5b: die spätere Arbeits-Währung
-   (`work`, aus einer gemessenen Rate) ändert nur den Rückgabewert hier, nicht
-   das Zeilenrendering. */
-const distKey = m => isUtilityModel(m) ? 'requests' : 'slots';
+   Diese eine Funktion ist die Naht für D5b (issue #202): der Betreiber schaltet
+   `dashboard.utility_share: work`, und der Block misst dann die **Token**, die
+   die Knoten selbst gerechnet und gemeldet haben (`hosts[].work_by_model`)
+   statt die Zahl der Anfragen — fünfzig Ein-Dokument-Reranks wiegen so nicht
+   mehr so viel wie fünf Fünfzig-Dokument-Reranks. Die Datenlage schaltet nie
+   von selbst: ohne den Schalter bleibt der Block bei `requests`, und ohne
+   Arbeitsdaten im Fenster fällt er dorthin zurück und sagt es (`distNote`). */
+const distKey = (m, work, wantWork) =>
+  isUtilityModel(m) ? (wantWork && work > 0 ? 'work' : 'requests') : 'slots';
 
-function renderDist(h, s) {
+/* Der Hinweis unter dem Block (D5b): die **Zahl** entscheidet `distKey`, hier
+   wird nur benannt, was sie bedeutet — die Arbeits-Währung selbst oder der
+   Rückfall, wenn der Betreiber `work` gewählt hat und dieses Modell im Fenster
+   keine Arbeit hat. Für die Slot-Währung wird sie nicht gerufen: dort bleiben
+   die drei Sätze von #91/#107, unverändert. */
+function distNote(key, work, wantWork) {
+  if (key === 'work') return {id: 'dist.note_work_key', vars: {n: nf(work)}};
+  if (wantWork) return {id: 'dist.note_no_work', vars: {}};
+  return {id: 'dist.note_requests_key', vars: {}};
+}
+
+/* Die zuletzt gelesene `/config`-Sicht (#202). `render()` reicht sie an
+   `renderDist` durch; der Rückfall hier ist für den direkten Aufruf (der
+   DOM-Stub rendert den Block einzeln) — die Regel selbst bleibt in `distKey`. */
+let distConfig = null;
+
+function renderDist(h, s, c) {
+  const cfg = c || distConfig;
   const th = h.threads || {};
   const total = th.active || 0;
   const slotsTotal = (h.hosts || []).reduce((a, x) => a + (x.max_threads || 0), 0);
@@ -2339,6 +2361,15 @@ function renderDist(h, s) {
   const reqOf = (m, hostName) => Number((nodeReq.get(hostName) || {})[m.id] || 0);
   const reqTip = t('dist.req_window_tip') + '  ' + t('common.source') +
     ': /healthz → hosts[].requests_by_model';
+  /* Arbeit je (Knoten, Modell) im **selben** Fenster (D5b, issue #202): die
+     Token, die der Knoten selbst gerechnet und in `usage` gemeldet hat. Der
+     Flottenstand `healthz.work_by_model` ist dieselbe Summe; gezeichnet wird
+     je Zeile, also ist die Summe der Zeilen der Nenner des Blocks. */
+  const nodeWork = new Map((h.hosts || []).map(x => [x.name, x.work_by_model || {}]));
+  const workOf = (m, hostName) => Number((nodeWork.get(hostName) || {})[m.id] || 0);
+  /* Der Schalter des Betreibers: `work` nur, wenn `/config` ihn trägt. Er
+     kommt mit dem Tick, den die Seite ohnehin holt — nichts wird neu geladen. */
+  const wantWork = (((cfg || {}).dashboard || {}).utility_share === 'work');
   /* Listed is who holds a slot, **or** served traffic in the window, **or** is
      loaded and routable on at least one node (#107). The third case is the
      operator's: `Qwen3.5-9B-oQ4e-mtp` sits resident on both nodes (16.8 GB),
@@ -2367,10 +2398,12 @@ function renderDist(h, s) {
 
   return withWork.map(m => {
     const threadsHere = m.hosts.reduce((a, x) => a + (x.threads || 0), 0);
-    /* Welche Währung dieser Block spricht (D5) und, für `requests`, der Nenner:
-       alle Anfragen dieses Modells im Fenster über die Knoten. */
-    const key = distKey(m);
+    /* Welche Währung dieser Block spricht (D5/D5b) und, für `requests`, der
+       Nenner: alle Anfragen dieses Modells im Fenster über die Knoten; für
+       `work` die Token desselben Fensters. */
     const reqTotal = m.hosts.reduce((a, x) => a + reqOf(m, x.host), 0);
+    const workTotal = m.hosts.reduce((a, x) => a + workOf(m, x.host), 0);
+    const key = distKey(m, workTotal, wantWork);
     /* Ohne belegten Slot gibt es keinen Ist-Anteil: 0 / 0 ist keine Messung,
        sondern eine Division durch null. Dann steht hier der Satz, der das sagt,
        statt „Ist 100,0 %“ und „Ist 0,0 %“. Die Zeilen bleiben trotzdem stehen —
@@ -2388,32 +2421,51 @@ function renderDist(h, s) {
       const tShare = (th.target_share || {})[x.host] ?? 0;
       const aShare = (th.actual_share || {})[x.host] ?? 0;
       const reqs = reqOf(m, x.host);
+      const work = workOf(m, x.host);
       /* Der Ist-Anteil kommt aus der Währung des Blocks: bei `slots` aus dem
          Slot-Anteil des Servers, bei `requests` aus diesem Knoten geteilt
-         durch alle Anfragen des Modells im Fenster. Das Ziel bleibt in beiden
-         Fällen `target_share` — der Quotient der Gewichte. */
+         durch alle Anfragen des Modells im Fenster, bei `work` aus den Token
+         dieses Knotens geteilt durch die Token des Modells (D5b). Das Ziel
+         bleibt in allen Fällen `target_share` — der Quotient der Gewichte. */
       const share = key === 'requests'
         ? (reqTotal > 0 ? reqs / reqTotal : 0)
-        : aShare;
+        : key === 'work'
+          ? (workTotal > 0 ? work / workTotal : 0)
+          : aShare;
       const d = share - tShare;
-      const hasShare = key === 'requests' ? reqTotal > 0 : threadsHere > 0;
+      const hasShare = key === 'requests'
+        ? reqTotal > 0
+        : key === 'work' ? workTotal > 0 : threadsHere > 0;
       /* Der Balken ist der Ist-Anteil der Block-Währung: bei `slots` der Anteil
-         an den belegten Slots, bei `requests` der Anteil an den Anfragen im
-         Fenster. Ohne eine Messung gibt es nichts zu füllen: ein Slot-Modell
-         sagt dann, warum; ein Slot-loses Modell ohne Anfragen trägt den Strich. */
+         an den belegten Slots, bei `requests` der Anteil an den Anfragen, bei
+         `work` der Anteil an den Token im Fenster. Ohne eine Messung gibt es
+         nichts zu füllen: ein Slot-Modell sagt dann, warum; ein Slot-loses
+         Modell trägt den Strich. */
       const track = hasShare
         ? `<span class="dtrack">${hostStripe(byName.get(x.host) || {name: x.host})}<i class="a" style="width:${(share * 100).toFixed(1)}%"></i><i class="tk" style="left:${(tShare * 100).toFixed(1)}%"></i></span>`
-        : key === 'requests'
-          ? '<span class="dist-why">—</span>'
-          : '<span class="dist-why">' + esc(t('dist.no_warm_thread')) + '</span>';
+        : key === 'slots'
+          ? '<span class="dist-why">' + esc(t('dist.no_warm_thread')) + '</span>'
+          : '<span class="dist-why">—</span>';
+      /* Der Tip nennt die Währung und ihre Quelle; für `work` ist es derselbe
+         Satz wie unter dem Block, damit Zelle und Hinweis nicht zwei Meinungen
+         über dieselbe Zahl haben. Nur im `work`-Zweig gerufen: ein Tip, der den
+         Katalog nach einer Währung fragt, die der Block nicht spricht, wäre ein
+         fehlender Eintrag ohne Anlass. */
       const actualTip = key === 'requests'
         ? t('dist.note_requests_key') + '  ' + t('common.source') +
           ': /healthz → hosts[].requests_by_model'
-        : tipText('share_a');
+        : key === 'work'
+          ? t('dist.note_work_key', {n: nf(workTotal)}) + '  ' +
+            t('common.source') + ': /healthz → hosts[].work_by_model'
+          : tipText('share_a');
       const deltaTip = key === 'requests'
         ? t('dist.note_requests_key') + '  ' + t('common.source') +
           ': hosts[].requests_by_model − threads.target_share'
-        : tipText('delta');
+        : key === 'work'
+          ? t('dist.note_work_key', {n: nf(workTotal)}) + '  ' +
+            t('common.source') +
+            ': hosts[].work_by_model − threads.target_share'
+          : tipText('delta');
       const actual = hasShare
         ? '<span class="tip flip" data-tip="' + esc(actualTip) + '">' + pct(share) + '</span>'
         : '—';
@@ -2438,6 +2490,7 @@ function renderDist(h, s) {
       return esc(x.host) + ' ' + nf(n) + ' (' + nf(all ? n / all * 100 : 0, 1) + ' %)';
     }).join(' · ');
 
+    const note = distNote(key, workTotal, wantWork);
     return `
       <div class="dist-block" data-key="${esc(m.id)}">
         <div class="dist-head">
@@ -2447,7 +2500,9 @@ function renderDist(h, s) {
         ${key === 'slots' && threadsHere === 0 ? '<div class="dist-empty">' + t('dist.no_slots') + '</div>' : ''}
         <div class="dist-cols" aria-hidden="true">
           <span class="dc"><b>${esc(t('dist.th_node'))}</b><span class="key">${esc(t('dist.th_node_sub'))}</span></span>
-          <span class="dc"><b>${esc(t(key === 'requests' ? 'dist.th_share_requests' : 'dist.th_share'))}</b><span class="key">${esc(t('dist.th_share_sub'))}</span></span>
+          <span class="dc"><b>${esc(t(key === 'requests' ? 'dist.th_share_requests'
+                                            : key === 'work' ? 'dist.th_share_work'
+                                                             : 'dist.th_share'))}</b><span class="key">${esc(t('dist.th_share_sub'))}</span></span>
           <span class="dc num tip" data-tip="${esc(reqTip)}"><b>${esc(t('dist.th_req'))}</b><span class="key">${esc(t('dist.th_req_sub', {n: nf(win)}))}</span></span>
           <span class="dc num"><b>${esc(t('dist.th_target'))}</b><span class="key">%</span></span>
           <span class="dc num"><b>${esc(t('dist.th_actual'))}</b><span class="key">%</span></span>
@@ -2456,13 +2511,13 @@ function renderDist(h, s) {
         ${rows}
         <div class="dist-note tip" data-tip="${esc(t('dist.requests_tip') + '  ' + t('common.source') + ': /stats → by_host[].requests')}">
           ${esc(t('dist.requests_since', {list: reqLine}))}<br>
-          ${key === 'requests'
-            ? esc(t('dist.note_requests_key'))
-            : threadsHere === 0
-              ? t('dist.note_noslot')
-              : total <= 1
-                ? t('dist.note_one')
-                : esc(t('dist.note_many'))}
+          ${key === 'slots'
+            ? (threadsHere === 0
+                ? t('dist.note_noslot')
+                : total <= 1
+                  ? t('dist.note_one')
+                  : esc(t('dist.note_many')))
+            : esc(t(note.id, note.vars))}
         </div>
       </div>`;
   }).join('');
@@ -5173,12 +5228,15 @@ function renderUpdate(h) {
 /* ── Ein Tick ─────────────────────────────────────────────────────────────── */
 function render(h, s, c) {
   rememberCapability(c);
+  /* Die `/config`-Sicht für den Verteilungs-Block (#202): `renderDist` bekommt
+     sie unten mit, und ein direkter Aufruf (DOM-Stub) findet sie hier. */
+  distConfig = c;
   apply('legend', renderLegend());
   apply('banners', renderBanners(h));
   apply('fleet', renderFleet(h));
   apply('kpis', renderKpis(h, s));
   apply('models', renderModels(h));
-  apply('dist', renderDist(h, s));
+  apply('dist', renderDist(h, s, c));
   apply('threads', renderThreads(h));
   apply('load', renderLoad(h));
   apply('log', renderLog(s));
@@ -5278,6 +5336,10 @@ const ready = (async () => {
    are pure string builders, so a DOM stub can measure what they produce. */
 globalThis.RIPPLE = {
   renderFleet, renderKpis, renderModels, renderDist, renderThreads, renderLog,
+  /* Die Naht des Verteilungs-Blocks (#202): der Key und der Hinweis, den er
+     bedeutet — als öffentliche Fläche, damit ein Test die Regel nennen kann,
+     statt sie im Markup zu suchen. */
+  distKey, distNote,
   /* Der Verlauf (#101): die Kurzform eines Thread-Schlüssels, das Prädikat der
      drei Filter, der eine Schreiber des Filterzustands und die zwei Auswahlen,
      die der Tick aus dem Puffer füllt — gemessen statt am Bild beurteilt. */

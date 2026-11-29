@@ -3,6 +3,29 @@
 All notable changes to this project. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.2.5] - 2026-11-29
+
+One new configuration key and one new observable behaviour — by the version
+table in `docs/release-process.md` that is a minor, and the operator asked for
+0.2.5. The deviation is written down here instead of being discovered later.
+Nothing changes for an installation that does not set the key: the distribution
+block shows the request share exactly as it did in 0.2.4.
+
+### Added
+
+- **A utility model's share can be measured over work, not requests** (GitHub
+  #54). An embedding or reranker never holds a thread slot, so its
+  block in the distribution panel counted requests — and fifty one-document
+  reranks weighed as much as five fifty-document ones. The proxy now reads the
+  `usage.total_tokens` the node itself reports for `/v1/embeddings` and
+  `/v1/rerank` (from the tail of the buffered body, so a 1536-float answer is
+  never parsed whole), sums it per (node, model) in the same 900 s window as the
+  request counter, and serves it as `hosts[].work_by_model` plus a fleet sum in
+  `/healthz`. `dashboard.utility_share: requests | work` decides which currency
+  the block speaks — default `requests`, an unknown value is refused at load, and
+  a model without work data falls back to requests and says so. The target column
+  stays the weight quotient, so the deviation keeps its meaning.
+
 ## [0.2.4] - 2026-11-28
 
 The release candidate, finished: four fixes and the cluster. By the version table

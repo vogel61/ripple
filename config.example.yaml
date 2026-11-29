@@ -249,6 +249,16 @@ update:
                                # need a token on every installation to show a hint.
   timeout_seconds: 3           # short: it is a hint, and it runs in the background.
 
+# The dashboard's own switches (issue #202). This changes what the page
+# *measures*, never where a request is routed.
+dashboard:
+  utility_share: requests      # requests | work. `work` measures an embedding or
+                               # reranker's bar, actual share and delta over the
+                               # tokens the nodes reported instead of the requests
+                               # they served, so a big rerank weighs more than a
+                               # small one; a model without work data in the
+                               # window falls back to `requests` and says so.
+
 # The runtime fleet (issue #70): what the operator adds or disables at the page,
 # merged over `hosts` at start-up. `config.yaml` stays the hand-written baseline
 # and is never written by RIPPLE — this overlay is where a click lands.

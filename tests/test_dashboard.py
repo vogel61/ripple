@@ -108,6 +108,9 @@ def _host(name: str, *, role: str, site: str, address: str, ceiling: int,
         # Requests per (host, model) inside the served window (issue #91) —
         # the second, honest column of the distribution block.
         "requests_by_model": {},
+        # Tokens per (host, model) in the same window (issue #202): what the
+        # node itself counted, the currency of `dashboard.utility_share: work`.
+        "work_by_model": {},
     }
     row.update(extra)
     return row
@@ -199,6 +202,9 @@ def _healthz() -> dict:
         # The span `hosts[].requests_by_model` counts over (issue #91) — the same
         # window the series serves, so the column and the chart agree.
         "requests_window_seconds": 900.0,
+        # The fleet sum of the same work, per model (issue #202). Empty here:
+        # the base fixture is the request-key fleet; the work fixtures fill it.
+        "work_by_model": {},
         "threads": {
             "active": 1,
             "target": {"alpha": 0.6, "beta": 0.4},
@@ -348,6 +354,9 @@ def _config() -> dict:
                   {"id": "sb", "name": "site-b", "networks": ["198.51.100.0/24"]}],
         "proxy": {"retry_other_node": True, "request_log": False,
                   "connect_timeout_seconds": 10},
+        # The page's own switch (issue #202): the requests key, as every file
+        # written before it says by saying nothing.
+        "dashboard": {"utility_share": "requests"},
         "hosts": [{"name": "alpha", "weight": 3.0, "share": 0.6,
                    # The identity both views carry (#131): `/healthz → hosts[]`
                    # reports the observed `node_id`, `/config → hosts[]` the
@@ -2657,6 +2666,127 @@ def test_the_share_header_names_the_key(utility_model):
     assert "<b>Thread share</b>" in blocks[DEEPSEEK]
     assert "<b>Request share</b>" in blocks[EMBED]
     assert "<b>Thread share</b>" not in blocks[EMBED]
+
+
+# -- work, not requests (D5b, issue #202) ----------------------------------
+# The same 30/10 requests as above, but 600 against 10 000 tokens: thirty small
+# calls against ten large ones. The request key says 75/25, the work key
+# 5.7/94.3 — the two numbers the handover names as the acceptance. The target
+# column stays the weight quotient (75/25), so the delta keeps its meaning.
+#
+# The three catalog ids are written by the i18n agent in parallel; this branch
+# does not carry them yet, so the harness injects the canonical English text
+# into its own copy of `en.json` (the page's own fallback would print the id).
+WORK_TEXT = {
+    "dist.th_share_work": "Work share",
+    "dist.note_work_key": ("Measured over work, not requests: {n} tokens in the "
+                           "window, as the nodes reported them."),
+    "dist.note_no_work": ("No work data in the window for this model — the block "
+                          "falls back to the request key."),
+}
+M5_WORK, M3_WORK = 600, 10_000
+
+
+def _healthz_utility_work(*, work: bool = True) -> dict:
+    """`_healthz_utility` plus the tokens the nodes reported (#202)."""
+    h = _healthz_utility()
+    if work:
+        h["hosts"][0]["work_by_model"] = {EMBED: M5_WORK}
+        h["hosts"][1]["work_by_model"] = {EMBED: M3_WORK}
+        h["work_by_model"] = {EMBED: M5_WORK + M3_WORK}
+    return h
+
+
+def _utility_share_fixture(tmp_path, *, share: str, work: bool = True) -> dict:
+    """The page with `dashboard.utility_share` set, through the real tick."""
+    cfg = json.loads(json.dumps(_config()))
+    cfg["dashboard"] = {"utility_share": share}
+    data = _stub_fixture(healthz=_healthz_utility_work(work=work), config=cfg)
+    data["static/i18n/en.json"].update(WORK_TEXT)
+    return _run_stub(tmp_path, data)
+
+
+@pytest.fixture(scope="module")
+def utility_work(tmp_path_factory) -> dict:
+    """`utility_share: work` with work data for the embedding model."""
+    return _utility_share_fixture(tmp_path_factory.mktemp("dashboard-work"),
+                                  share="work")
+
+
+@pytest.fixture(scope="module")
+def utility_work_missing(tmp_path_factory) -> dict:
+    """`utility_share: work`, but the window holds no tokens for the model."""
+    return _utility_share_fixture(tmp_path_factory.mktemp("dashboard-work-empty"),
+                                  share="work", work=False)
+
+
+@pytest.fixture(scope="module")
+def utility_requests_with_work(tmp_path_factory) -> dict:
+    """`utility_share: requests` while work data *is* there — no auto-switch."""
+    return _utility_share_fixture(tmp_path_factory.mktemp("dashboard-work-off"),
+                                  share="requests")
+
+
+def test_work_share_measures_tokens_not_requests(utility_work):
+    """600 of 10 600 tokens is 5.7 %, not the 75 % the request count says.
+
+    The bar, the actual share and the delta come from the work; the target
+    column stays the weight quotient (75/25) and the Requests column still
+    counts requests — the block reports two facts, and only one changed.
+    """
+    blocks = _dist_blocks(utility_work["parts"]["dist"])
+    block = blocks[EMBED]
+    assert "<b>Work share</b>" in block
+    assert "<b>Request share</b>" not in block
+    rows = re.findall(r'<div class="dist-row">(.*?)</div>', block, re.S)
+    assert [_row_host(r) for r in rows] == ["alpha", "beta"]
+    m5, m3 = rows
+    assert "width:5.7%" in m5 and "width:94.3%" in m3
+    # target (weight quotient) and actual (work share) are two different numbers
+    assert ">75.0</span>" in m5 and ">5.7</span>" in m5
+    assert ">25.0</span>" in m3 and ">94.3</span>" in m3
+    assert ">-69.3</span>" in m5 and ">+69.3</span>" in m3
+    # the requests column is untouched: it still counts requests (30 / 10)
+    assert _row_requests(m5) == "30" and _row_requests(m3) == "10"
+    assert "/healthz → hosts[].work_by_model" in m5
+    # the note names the unit and the number the nodes reported
+    assert ("Measured over work, not requests: 10,600 tokens in the window"
+            in block)
+    assert WORK_TEXT["dist.note_no_work"] not in block
+    # a chat model in the same payload keeps its slot key
+    assert "<b>Thread share</b>" in blocks[DEEPSEEK]
+
+
+def test_the_operator_switch_alone_changes_nothing(utility_requests_with_work):
+    """No auto-switch: work data present, `requests` set — the block is the old
+    block, down to the note. The currency is the operator's choice, not the
+    data's."""
+    block = _dist_blocks(utility_requests_with_work["parts"]["dist"])[EMBED]
+    assert "<b>Request share</b>" in block
+    assert "<b>Work share</b>" not in block
+    rows = re.findall(r'<div class="dist-row">(.*?)</div>', block, re.S)
+    m5, m3 = rows
+    assert "width:75.0%" in m5 and "width:25.0%" in m3
+    for row, share in ((m5, "75.0"), (m3, "25.0")):
+        assert row.count(">" + share + "</span>") == 2, row
+        assert ">0.0</span>" in row
+    assert WORK_TEXT["dist.note_work_key"] not in block
+    assert WORK_TEXT["dist.note_no_work"] not in block
+
+
+def test_without_work_the_block_falls_back_and_says_so(utility_work_missing):
+    """`work` is set and the window is empty: the block falls back to the
+    request key and the note says why — it does not draw a zero that would read
+    as idle."""
+    block = _dist_blocks(utility_work_missing["parts"]["dist"])[EMBED]
+    assert "<b>Request share</b>" in block
+    assert "<b>Work share</b>" not in block
+    assert WORK_TEXT["dist.note_no_work"] in block
+    assert WORK_TEXT["dist.note_work_key"] not in block
+    rows = re.findall(r'<div class="dist-row">(.*?)</div>', block, re.S)
+    m5, m3 = rows
+    assert "width:75.0%" in m5 and "width:25.0%" in m3
+    assert ">75.0</span>" in m5 and ">25.0</span>" in m3
 
 
 # -- no full reload ---------------------------------------------------------
