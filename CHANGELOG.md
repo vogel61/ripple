@@ -3,6 +3,67 @@
 All notable changes to this project. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.3.0rc1] - 2026-11-30
+
+A release candidate, published for testing. By the version table in
+`docs/release-process.md` this is a minor — the configuration surface grows a key
+(`hosts[].memory_pressure`) and `/config` grows a field (`nullable`) — but the
+key's effect on placement has been measured against a matrix of fleet shapes, not
+against a live fleet under pressure. Run it, turn the knob, and 0.3.0 follows once
+the mark has been seen to do what the manual says. Nothing changes for an
+installation that does not set the key: the pressure mark is off by default, and
+the parameter table shows the row without an effect.
+
+### Added
+
+- **A host can stop attracting cold loads at a share of its ceiling** (#203).
+  `hosts[].memory_pressure` (and `defaults.memory_pressure`) is a preference, not
+  a limit: from that share of the memory ceiling the host stops being chosen for
+  *new* cold loads, so a load that still fits goes to the roomier node, while a
+  warm thread stays where it is and the 95 % admission guard is untouched. Off by
+  default; the value must lie in `(0, 1]` and not above `hard_threshold`, refused
+  at load and by the endpoint with the loader's own sentence. It is a second sort
+  key *inside* a tier, never a veto — a host that is the only one offering a model
+  still serves it.
+- **The parameter table sets it** (#204). This is the first editable path whose
+  value may be `null`, so the page had to learn to say *off*: the cell reads `off`,
+  the field opens empty, and clearing a field that carries a number writes `null`
+  — the switch works in both directions. `/config` carries the subset of
+  `editable` that may be null (`nullable`), derived from the same allow-list; an
+  explicit off is written to the runtime overlay and stays distinguishable from
+  *no override*, so the row's reset control returns the file's value. Label and
+  help sentence ship in all sixteen catalogs.
+
+### Changed
+
+- **`proxy.request_log` does what its name says** (#140). The switch was parsed
+  and read by nothing; it now gates the one-line-per-request access log at every
+  call site, while the counters in `/stats` keep counting. The help sentence
+  claimed the opposite and was corrected with it.
+- **The balance hysteresis is no longer a page value** (#140).
+  `placement.balance_abs_threshold` and `placement.balance_rel_threshold` remain in
+  the file and still feed `placement.imbalance()`, but no placement is gated on
+  that measure yet, so the page offers no field for them: a knob that changes
+  nothing is a promise the product cannot keep. The two rows stay, read-only.
+- **`discovery.unhealthy_after` left the example and the manual** (#140).
+  `placement.flap_guard_failures` is what decides when a host leaves the pool; a
+  value other than 3 raises a start-up warning, and the key is still parsed so
+  older files keep loading.
+
+### Fixed
+
+- **An unknown top-level key is refused, not dropped** (#200). The loader
+  enumerates the root keys it reads from its own body and answers with the key and
+  the sorted allowed set — the same hole #194 closed one level down, where a host
+  key the parser did not understand was silently discarded. A profile that names a
+  section RIPPLE does not read now stops at load instead of running with a
+  different configuration than the file describes.
+- **The page and the manual name the overlay that exists** (#205).
+  `~/.ripple/runtime.yaml`, not the legacy `fleet.yaml` that has not been written
+  since #78: three strings in sixteen catalogs, five places in the manual, the
+  mock-up payload and two design documents. A reader who sets a value at the page
+  now finds the file that kept it.
+
 ## [0.2.5] - 2026-11-29
 
 One new configuration key and one new observable behaviour — by the version

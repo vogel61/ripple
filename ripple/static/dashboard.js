@@ -3165,6 +3165,13 @@ function paramsPattern(pattern, path) {
 const paramsEditable = (path, editable) =>
   !!path && (editable || []).some(p => paramsPattern(p, path));
 
+/* The subset of `editable` whose value may be `null` (#204). Same pattern
+   grammar, same defensiveness: a backend that does not send `nullable` (an
+   older one) makes every path non-nullable, and the table renders exactly as
+   before — an em dash where the value is missing, no empty field. */
+const paramsNullable = (path, nullable) =>
+  !!path && (nullable || []).some(p => paramsPattern(p, path));
+
 const paramsOverridden = (overrides, path) =>
   !!path && !!overrides && Object.prototype.hasOwnProperty.call(overrides, path);
 
@@ -3216,6 +3223,13 @@ function paramsRow(scope, label, value, o) {
   const path = o.path || '';
   const tip = esc(o.keyed ? t('params.edit_tip') : keyHelp());
   const lock = o.keyed ? '' : ' disabled';
+  /* An explicit `null` on a nullable path is *off*, and `fmtNum(null)` would
+     draw `—` — the field would open on a dash that is not a value. It opens
+     empty instead and says `off` as its placeholder. `data-nullable` marks the
+     *path*, never the current value: without it on a row that carries a number,
+     a set mark could be typed but never cleared back to off — the one-way knob
+     this issue is about, only in the other direction. */
+  const off = !!o.nullable && (o.raw === null || o.raw === undefined);
   let cell = esc(value);
   if (o.edit) {
     const words = o.words || ['common.yes', 'common.no'];
@@ -3228,7 +3242,10 @@ function paramsRow(scope, label, value, o) {
       : '<input class="pedit" type="text" inputmode="decimal" autocomplete="off"' +
         ' spellcheck="false" data-path="' + esc(path) + '" data-kind="num"' +
         ' aria-label="' + esc(label) + '" data-tip="' + tip + '"' +
-        ' value="' + esc(fmtNum(o.raw)) + '"' + lock + '>';
+        ' value="' + (off ? '' : esc(fmtNum(o.raw))) + '"' +
+        (off ? ' placeholder="' + esc(t('common.off')) + '"' : '') +
+        (o.nullable ? ' data-nullable="1"' : '') +
+        lock + '>';
     cell = '<span class="pval">' + cell + '</span> ' + field;
   }
   if (o.why) cell += '<span class="pwhy">' + esc(o.why) + '</span>';
@@ -3265,7 +3282,7 @@ function paramsRow(scope, label, value, o) {
          '<td class="pr" data-label="' + esc(t('params.th_reset')) + '">' + reset + '</td></tr>';
 }
 
-function paramsTableLive(c, overrides, editable) {
+function paramsTableLive(c, overrides, editable, nullable) {
   const rows = [];
   const keyed = !!adminKey();
   const onoff = b => b ? t('common.on') : t('common.off');
@@ -3297,6 +3314,10 @@ function paramsTableLive(c, overrides, editable) {
        the page when its path is in `overrides`. */
     o.edit = paramsEditable(o.path, editable);
     o.over = paramsOverridden(overrides, o.path);
+    /* `null` is a value, not a missing one, only where the server says so
+       (#204). An older backend sends no `nullable`, and every row keeps the
+       formatting it had. */
+    o.nullable = paramsNullable(o.path, nullable);
     rows.push(paramsRow(scope, label, value, o));
   };
 
@@ -3396,6 +3417,14 @@ function paramsTableLive(c, overrides, editable) {
         {path: hp + 'max_inflight_utility', why: restart});
     row(t('params.spill'), fmtNum(host.spill_threshold),
         {path: hp + 'spill_threshold', kind: 'num', raw: host.spill_threshold});
+    /* The pressure mark (#204): the first editable path whose value may be
+       `null`, and `null` means off — so the *caller* owns the words in the
+       cell (`off`), while the field opens empty. The value in force is what
+       `/config` sends, override or file, so a page value and a file value read
+       the same here. */
+    row(t('params.memory_pressure'),
+        host.memory_pressure === null ? t('common.off') : fmtNum(host.memory_pressure),
+        {path: hp + 'memory_pressure', kind: 'num', raw: host.memory_pressure});
     row(t('params.hard'), fmtNum(host.hard_threshold),
         {path: hp + 'hard_threshold', why: restart});
     row(t('params.prefer_resident'), yesno(host.prefer_resident),
@@ -3508,8 +3537,11 @@ function renderParams(c) {
   const cfg = c || {};
   const overrides = cfg.overrides && typeof cfg.overrides === 'object' ? cfg.overrides : null;
   const editable = Array.isArray(cfg.editable) ? cfg.editable : null;
+  /* Absent on an older backend: then no path is nullable and every field is
+     formatted as it was (#204). */
+  const nullable = Array.isArray(cfg.nullable) ? cfg.nullable : null;
   if (!overrides || !editable) return paramsTableLegacy(cfg);
-  return paramsTableLive(cfg, overrides, editable);
+  return paramsTableLive(cfg, overrides, editable, nullable);
 }
 
 /* ── 6.5 schreiben: PATCH je Pfad, DELETE für die Zeile ───────────────────── */
@@ -3595,8 +3627,16 @@ function paramsKey(ev) {
 async function paramsCommit(el) {
   const path = el.getAttribute('data-path');
   const kind = el.getAttribute('data-kind') || 'num';
-  const value = paramsRead(el.value, kind);
-  if (kind === 'num' && !isFinite(value)) {
+  /* An empty field on a nullable path is a *value* — off — and it is sent as
+     JSON `null` (#204). It is not collapsed with the refusal below: `abc` or
+     `off` typed into the same field is still `params.not_a_number` and writes
+     nothing, and an empty field on a path the server did not mark nullable
+     keeps the refusal it always had (`paramsRead('')` is not a number). */
+  const blank = String(el.value === null || el.value === undefined ? '' : el.value).trim() === '';
+  const off = kind === 'num' && blank &&
+    typeof el.hasAttribute === 'function' && el.hasAttribute('data-nullable');
+  const value = off ? null : paramsRead(el.value, kind);
+  if (!off && kind === 'num' && !isFinite(value)) {
     /* Not a number in this language: do not send a null, say it at the field. */
     paramsErr = {path: path, message: t('params.not_a_number', {v: el.value})};
     if (last) apply('params', renderParams(last.c));
@@ -5353,8 +5393,8 @@ globalThis.RIPPLE = {
      Pfadprüfung, das Lesen eines getippten Werts und die drei Aufrufe, die eine
      Zeile auslöst — der Test misst Payload und URL, nicht die Absicht. */
   paramsTableLegacy, paramsTableLive, paramsPattern, paramsEditable,
-  paramsOverridden, paramsRead, paramsSubmit, paramsReset, paramsCommit,
-  paramsKey, paramsWeightQuestion,
+  paramsNullable, paramsOverridden, paramsRead, paramsSubmit, paramsReset,
+  paramsCommit, paramsKey, paramsWeightQuestion,
   /* Der Fahrtenschreiber (#83): die zwei Reihen, ihre Geometrie und der Block,
      den eine Karte zeichnet — die Tests rechnen die gezeichneten Punkte gegen
      die Zahlen des Vertrags, statt ein Bild zu beurteilen. */

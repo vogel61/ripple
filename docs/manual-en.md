@@ -547,6 +547,26 @@ guard starts refusing new work — even though the measured number may still loo
 comfortable. That is not a bug: the guard has to decide before the machine runs
 out, and the estimate is the conservative side.
 
+Beside that refusal sits an optional, softer marker: `memory_pressure`, a per-host
+float that is off unless you set it. When it is set, a new cold load marks a host
+as crowded once `(used_bytes + estimated_size) / ceiling_bytes` reaches the value
+— the node's own estimate of what is resident, plus the model about to be loaded,
+against that node's ceiling. A marked host loses to a roomier one when the two are
+otherwise equally good, and still takes the load when no roomier one is left: a
+preference, never a refusal. It refuses no request, adds no 503, and leaves the
+guard's vetoes, the locks, the pinned models and the utility budget (§5.5) as they
+were. It applies to new cold loads only — a warm thread stays where it is. It is
+not a second marker on the bar; that one stays `hard_threshold`. And `used_bytes`
+is an estimate, not a measurement: no wired pages, no compressor, nothing the
+desktop is using, so a host below the marker is not a host that cannot run out of
+memory. It is routing policy, not a machine fact: the parameter table sets it
+like a host's weight (§5.5), so a change takes effect without a restart. The row
+shows the value in force (`0.75`, or `off` when none is set) and opens an empty
+field where the value is `off`: **an empty field means off**, not *leave it
+alone*, so clearing it switches the preference off and the row's reset control
+brings the `config.yaml` value back. A value set at the page survives a restart
+in the runtime overlay over `config.yaml`; the file itself is never rewritten.
+
 #### `ENTRY`, `WORKER`, and the location
 
 `ENTRY` and `WORKER` are the node's role, written as documentation next to the
@@ -575,7 +595,7 @@ differently on purpose.
   be **disabled**, never removed; the `Remove` button in the Nodes tab is off for
   it and its tooltip says `declared in config.yaml — disable it instead`.
 - `added at the page` — the machine lives in the **runtime overlay**,
-  `~/.ripple/fleet.yaml`, which the Nodes tab writes (§5.6). It exists nowhere
+  `~/.ripple/runtime.yaml`, which the Nodes tab writes (§5.6). It exists nowhere
   else, so it can be removed again, and the overlay is merged over the
   configuration at start-up.
 
@@ -932,13 +952,13 @@ last two show the configuration in force and the one action that needs it:
   `none`. Each row shows the value in effect, where it comes from
   (`config.yaml` or *set at the page*) and a reset control once it has been set
   at the page. **Routing policy can be set here**: a host's weight, spill
-  threshold and residency preference, the thread lifetimes and the match
-  threshold, the rebind bounds, the balance hysteresis. Those values live in
-  `~/.ripple/fleet.yaml`, an overlay over `config.yaml`, and they survive a
-  restart — `config.yaml` is never rewritten. The same block carries each host's
-  utility budget: `hosts[].max_inflight_utility` is the hard cap for embeddings
-  and reranks alone, separate from `max_inflight`, so a bulk ingest fills its
-  own budget instead of the one a conversation waits on. Empty follows
+  threshold, memory pressure mark and residency preference, the thread lifetimes
+  and the match threshold, the rebind bounds. Those
+  values live in `~/.ripple/runtime.yaml`, an overlay over `config.yaml`, and they
+  survive a restart — `config.yaml` is never rewritten. The same block carries
+  each host's utility budget: `hosts[].max_inflight_utility` is the hard cap for
+  embeddings and reranks alone, separate from `max_inflight`, so a bulk ingest
+  fills its own budget instead of the one a conversation waits on. Empty follows
   `max_inflight`; a value above it is refused when the file is loaded, and the
   row shows the number in effect, never `null`. A weight change asks first: it
   applies to new threads only, and the question names how many running threads
@@ -1044,7 +1064,7 @@ site, role `worker`). Only the confirmation writes them.
 **The confirmation.** `Add node` asks once, naming exactly what it is about to
 do — `Add node-c (http://192.0.2.30:8000) to the fleet? weight 1 · site hub ·
 role worker` — and then writes. The node lands in the overlay
-(`~/.ripple/fleet.yaml`), appears on the fleet card with `added at the page`
+(`~/.ripple/runtime.yaml`), appears on the fleet card with `added at the page`
 (§5.1), and from that moment takes part in placement like any other node. Its
 weight enters the total, so the other nodes' target shares drop accordingly.
 
@@ -1924,11 +1944,11 @@ the node's work, not RIPPLE's decisions.
 
 **Overlay.** The operator state RIPPLE keeps *on top of* oMLX without writing into
 it: maintenance windows, model policy and locks, and the fleet itself —
-`~/.ripple/maintenance.yaml`, `models.yaml`, `fleet.yaml`. It is an overlay in the
+`~/.ripple/maintenance.yaml`, `models.yaml`, `runtime.yaml`. It is an overlay in the
 literal sense — RIPPLE reads it before it routes, oMLX never sees it — which is
 why switching a model off, putting a node into maintenance or adding a machine is
 always reversible and never changes the oMLX installation. `config.yaml` is the
-baseline underneath it and is never written back to; a node in `fleet.yaml` is one
+baseline underneath it and is never written back to; a node in `runtime.yaml` is one
 that only exists there, which is why it can be removed again and why the fleet
 card marks it `added at the page` (§5.1).
 

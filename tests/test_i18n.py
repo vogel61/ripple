@@ -182,7 +182,7 @@ def test_the_english_parameter_help_is_the_schema_text_word_for_word(en):
 
     ids = {k[len("params.help."):]: v for k, v in en.items() if k.startswith("params.help.")}
     assert ids == FIELD_HELP
-    assert len(FIELD_HELP) == 30
+    assert len(FIELD_HELP) == 31
 
 
 def test_every_catalog_names_all_seven_shapes_in_the_legend_note():

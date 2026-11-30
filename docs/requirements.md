@@ -162,6 +162,7 @@ configuration.
 | `api_key` | string | upstream auth | both nodes accept the same key (measured) |
 | `max_inflight` | int | hard upper bound | prevents overload (FA-5) |
 | `spill_threshold` | int | from when full | spillover decision (FA-5) |
+| `memory_pressure` | float, optional | cold-load pressure mark | preference, not a limit: a host above it loses to a roomier one; unset = off (FA-18) |
 | `models[]` | list | **allow-list** | this host may only serve these models |
 | `warmup[]` | list | **accepted, inert** — FA-16 is not implemented; a non-empty list warns at startup | none; the key exists so an old config still parses |
 
@@ -870,6 +871,22 @@ ceiling.
 Stages 2 and 4 are both loads: the client waits for a load either way. Stage 2 is the
 one that carries no promise — it is reported with the same `cold_load` token as stage 3.
 
+**Memory pressure is a preference beside the veto (#203).**
+`hosts[].memory_pressure` is an optional float, unset by default and off while
+unset. When it is set, a cold load also marks a host whose
+`(used_bytes + estimated_size(new)) / ceiling_bytes` reaches it. A marked host
+loses to an unmarked host in the same stage of the hierarchy above; if every
+candidate in that stage is marked, the load still goes to one of them. It is not
+a second admission limit and it changes no stage: it produces no refusal and no
+503, and leaves the vetoes, the locks, the pinned handling and the utility budget
+untouched. It applies to new cold loads only; a warm thread is unaffected.
+`used_bytes` is oMLX's `current_model_memory` estimate, not a measurement, and it
+contains no wired pages, compressor or desktop apps — the knob is not OOM
+protection. It is page policy like a host's weight: `POLICY_EDITABLE` carries it
+as a nullable float, so the parameter table sets it without a restart, clearing
+the field writes `null` (off) rather than a zero, and the overlay keeps an
+explicit off distinguishable from no override at all.
+
 The refusal stages are mandatory: **where a forecast exists**, the balancer must never
 silently evict a running session to serve a request. Without a forecast (stage 2) it
 cannot tell, and it does not pretend to — the load is allowed and the absence of a
@@ -926,7 +943,8 @@ nor a swapped machine can be slipped in.
    config change.
 2. Then the configured order.
 3. **Re-resolution only on demand:** if the health check of a resolved
-   host fails `unhealthy_after` times in a row (default 3), the address list is
+   host fails hard, or fails `placement.flap_guard_failures` times in a row
+   (default 3) and the host is declared `down`, the address list is
    tried again. Reason: at proxy start a machine may not yet be
    up; without this step it would stay dead for the process lifetime.
    Every switch is logged as `addr_switch` with old and new address.

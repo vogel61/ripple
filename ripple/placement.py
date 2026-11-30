@@ -22,6 +22,16 @@ host that would have to drop one is out of the candidate set entirely, and the
 request is only refused when no host is left — with the reason `model_locked`,
 which names the model and the host it protects.
 
+The one thing that is *not* a veto is fullness (GitHub #55, issue #203). The
+guard above answers "does this load fit at all"; between that and "the node is
+nearly full" the preferred host used to keep taking cold loads until it sat at
+`hard_threshold`. `hosts[].memory_pressure` is the optional share from which a
+host stops attracting new bytes: `choose()` then prefers a roomier candidate
+**of the same tier**, which keeps the tier order (an unmarked `evict_idle` never
+beats a marked `cold_load`) and stays independent of the binding strategy. It
+only ever moves a placement between equals — when every host is above its line,
+the ordering decides exactly as before.
+
 A third decision lives here since issue #80: `plan_rebind` is the **optimizer's**
 verdict about moving an *idle* thread between hosts. It is not taken in the
 request path — the thread a request is being admitted for is busy by definition,
@@ -81,6 +91,11 @@ class Candidate:
     # A finished conversation on this host that may give up its slot for the
     # request in hand. Never a thread with a request in flight.
     evict_thread: Thread | None = None
+    # Measured-plus-new bytes over the ceiling, when the host declares
+    # `memory_pressure` and this request would cross it (issue #203). A *ratio*,
+    # not a verdict: the candidate stays in the tier it earned and `choose()`
+    # only prefers a roomier host of the same tier. None = no opinion.
+    pressure: float | None = None
 
     @property
     def reason(self) -> str:
@@ -115,6 +130,11 @@ def residency_tier(host: HostRuntime, model: str, cfg: Config,
     the request there, and the deficit decides. The model is already loaded, so
     no bytes have to be found for it and no eviction is forecast — the guard
     below stays exactly as it is for every other host.
+
+    Since issue #203 a cold-load candidate may also carry `pressure`: the
+    measured-plus-new share of the ceiling, when the host declares
+    `memory_pressure` and this request would cross it. It is an opinion for
+    `choose()` to weigh within the tier, never a tier and never a refusal.
     """
     info = host.models.get(model)
     resident = info is not None and info.loaded
@@ -159,10 +179,44 @@ def residency_tier(host: HostRuntime, model: str, cfg: Config,
     forecast = sum(engine_size(rows) for rows in groups.values())
     # A profile of an engine that is already warm borrows its memory: those
     # bytes are resident, and the request adds none of its own.
-    if (info.source_model_id or info.id) not in groups:
+    adds_bytes = (info.source_model_id or info.id) not in groups
+    if adds_bytes:
         forecast += info.estimated_size
+
+    # Memory pressure (issue #203) — a preference about *new* bytes, never a
+    # veto. The basis is `used_bytes`, oMLX's own `current_model_memory`: still
+    # an estimate, and it holds no wired pages, no compressor and no desktop
+    # apps, so this is not OOM protection — it only asks whether a node that is
+    # already this full should attract one more load. (`used_bytes_measured` is
+    # the other base and must not be mixed in: docs/dashboard-design.md §5.)
+    #
+    # Measured *plus* the new bytes: at 73.6 % a measured-only check still lets
+    # the stack grow one small load at a time, which is the reported bug. A
+    # profile of a warm engine adds no bytes at all and therefore gets no
+    # opinion — the very condition the forecast uses, so the #195 double count
+    # cannot come back in through this door.
+    pressure: float | None = None
+    if (adds_bytes and host.cfg.memory_pressure is not None
+            and host.used_bytes is not None):
+        ratio = (host.used_bytes + info.estimated_size) / host.ceiling_bytes
+        if ratio >= host.cfg.memory_pressure:
+            pressure = ratio
+
+    def mark(cand: Candidate) -> Candidate:
+        """Carry the pressure opinion on the candidate, with its sentence.
+
+        The candidate keeps the tier it earned: the mark is read by `choose()`
+        inside that tier and nowhere else, so it can never turn into the veto
+        this issue forbids.
+        """
+        if pressure is not None:
+            cand.pressure = pressure
+            sentence = f"pressure {pressure:.2f} >= {host.cfg.memory_pressure:.2f}"
+            cand.note = f"{cand.note}; {sentence}" if cand.note else sentence
+        return cand
+
     if forecast <= target:
-        return Candidate(host=host, tier=TIER_COLD_LOAD)
+        return mark(Candidate(host=host, tier=TIER_COLD_LOAD))
 
     # Which engines would oMLX evict? LRU by the engine's last touch: an engine
     # unloads as a unit, so its warm profiles go with it and a group is only as
@@ -204,7 +258,7 @@ def residency_tier(host: HostRuntime, model: str, cfg: Config,
         if m.pinned or busy:
             return Candidate(host=host, tier=TIER_CONFLICT, evicts=evicts,
                              note=f"would evict {'pinned' if m.pinned else 'active'} {m.id}")
-    return Candidate(host=host, tier=TIER_EVICT_IDLE, evicts=evicts)
+    return mark(Candidate(host=host, tier=TIER_EVICT_IDLE, evicts=evicts))
 
 
 # --------------------------------------------------------------------------
@@ -556,6 +610,32 @@ def choose(fleet: Fleet, cfg: Config, registry: ThreadRegistry, model: str, *,
                         error_message=f"no host can take {model!r} without evicting a running "
                                       f"thread — {detail}")
 
+    # Memory pressure is a preference, never a veto (issue #203).
+    #
+    # It is deliberately *not* a new tier between `cold_load` and `evict_idle`:
+    # `choose()` keeps only the best tier a few lines below, so a new constant
+    # would turn "this host is nearly full" into "this host is out" — the very
+    # veto the issue forbids — and it would need `_needs_cold_load` extended or
+    # a cold load would run without its probe suspension (the 14.11. incident).
+    # Nor is it a `_deficit` offset: the deficit returns 0.1–0.8 slots, so a
+    # 10:1 weight would decide every placement, and `consistent_hash`/
+    # `least_threads` ignore the deficit entirely.
+    #
+    # So: narrow *within* the winning tier, before the spill narrowing and
+    # before the strategy runs. An unmarked `evict_idle` still loses to a marked
+    # `cold_load` (tier semantics stay), and `if roomy` is the "never a veto"
+    # clause — when every host of that tier is under pressure, nothing is
+    # dropped and the existing ordering decides.
+    pressure_skipped: list[Candidate] = []
+    all_pressured = bool(usable) and all(c.pressure for c in usable)
+    if any(c.pressure for c in usable):
+        best_any = min(c.tier for c in usable)
+        same = [c for c in usable if c.tier == best_any]
+        roomy = [c for c in same if not c.pressure]
+        if roomy and len(roomy) < len(same):
+            pressure_skipped = [c for c in same if c.pressure]
+            usable = [c for c in usable if c.tier != best_any] + roomy
+
     # FA-5: prefer hosts below the spill threshold; if none is, take the one
     # with the largest relative headroom (inflight+1)/weight.
     open_cands = [c for c in usable if c.host.inflight < c.host.cfg.spill_threshold]
@@ -598,6 +678,17 @@ def choose(fleet: Fleet, cfg: Config, registry: ThreadRegistry, model: str, *,
         note = "all hosts at spill_threshold"
     if chosen.tier == TIER_EVICT_IDLE:
         note = (note + "; " if note else "") + f"evicts idle {', '.join(chosen.evicts)}"
+    if pressure_skipped:
+        # Issue #203: the operator must see that a host was passed over for
+        # being nearly full — the candidate's own note carries the ratio.
+        note = (note + "; " if note else "") + "skipped " + ", ".join(
+            f"{c.host.cfg.name} above memory_pressure "
+            f"({c.pressure:.2f} >= {c.host.cfg.memory_pressure:.2f})"
+            for c in pressure_skipped)
+    if all_pressured and chosen.pressure is not None:
+        # Every candidate is over its own line: the preference had nobody to
+        # steer to, so the existing ordering decided. Say so, never silently.
+        note = (note + "; " if note else "") + "all candidates above memory_pressure"
     applied = {name: round(penalty, 2) for name, penalty in biases.items() if penalty}
     if applied:
         # FA-14: a placement that was decided by prefill cost must say so.

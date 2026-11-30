@@ -3395,7 +3395,8 @@ class Ripple:
                         thread=thread.label if thread else None,
                         thread_source=_thread_source(thread, source), client=client,
                         note=("stream " + (reason if reason else "")).strip(),
-                        decision=decision_note)
+                        decision=decision_note,
+                        enabled=self.cfg.proxy.request_log)
             self.stats.decision(model=model, host=host.cfg.name, reason=reason,
                                 prompt_chars=prompt_chars, prompt_tokens=prompt_tokens,
                                 duration_ms=duration_ms,
@@ -3431,7 +3432,8 @@ class Ripple:
                     duration_ms=duration_ms, status=status,
                     thread=thread.label if thread else None,
                     thread_source=_thread_source(thread, source), client=client,
-                    decision=decision_note)
+                    decision=decision_note,
+                    enabled=self.cfg.proxy.request_log)
         self.stats.decision(model=model, host=host.cfg.name, reason=reason,
                             prompt_chars=prompt_chars, prompt_tokens=prompt_tokens,
                             duration_ms=duration_ms,
@@ -3813,7 +3815,8 @@ class Ripple:
         log_request(model=model, host=None, reason=reason, prompt_chars=prompt_chars,
                     prompt_tokens=prompt_tokens,
                     duration_ms=duration_ms, status=status, thread=thread,
-                    thread_source=thread_source, client=client, note=message)
+                    thread_source=thread_source, client=client, note=message,
+                    enabled=self.cfg.proxy.request_log)
         self.stats.decision(model=model, host=None, reason=reason,
                             prompt_chars=prompt_chars, prompt_tokens=prompt_tokens,
                             duration_ms=duration_ms,

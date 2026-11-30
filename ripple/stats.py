@@ -551,8 +551,14 @@ def log_request(*, model: str, host: str | None, reason: str, prompt_chars: int,
                 duration_ms: float, status: int, thread: str | None = None,
                 thread_source: str | None = None, client: str | None = None,
                 prompt_tokens: int = 0, note: str | None = None,
-                decision: str | None = None) -> None:
+                decision: str | None = None, enabled: bool = True) -> None:
     """Exactly one line per request (FA-14). No prompt content, no keys.
+
+    `enabled` is `proxy.request_log` (issue #140): off means the line is not
+    written at all, while the counters that `/stats` reads are untouched —
+    those are updated by the caller, not here. The switch is a parameter and
+    not a logger level on purpose: `ripple.request` is the name other code
+    may log through, and a level change on it would silence those too.
 
     `client` is the address the request came from — the transport peer, or the
     `X-Forwarded-For` entry a *trusted* proxy appended (see
@@ -576,6 +582,8 @@ def log_request(*, model: str, host: str | None, reason: str, prompt_chars: int,
     spill, an evicted thread. Without it a decision that the bias made is only
     visible as a counter, not as a reason.
     """
+    if not enabled:
+        return
     log.info(
         "model=%s host=%s reason=%s client=%s thread=%s thread_source=%s "
         "prompt_chars=%d prompt_tokens=%d duration_ms=%.1f status=%d%s%s",

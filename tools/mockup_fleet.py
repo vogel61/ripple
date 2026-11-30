@@ -314,7 +314,7 @@ def healthz(now: float | None = None, commit: str = "0000000",
         # The models whose lock is stored (#21/#118): one that protects what is
         # resident, one whose promise no node can keep (#126).
         "locks": sorted([ATLAS32, ATLAS140]),
-        "fleet": {"overlay_file": "~/.ripple/fleet.yaml", "overlay_persist": True,
+        "fleet": {"overlay_file": "~/.ripple/runtime.yaml", "overlay_persist": True,
                   "overlay_error": None, "overlay_hosts": [],
                   "overlay_overrides": {}, "drain_seconds": 120.0},
         "requests_window_seconds": 900.0,
@@ -563,6 +563,11 @@ def config() -> dict:
              "max_inflight": 6, "max_inflight_utility": 6,
              "max_threads": 20, "spill_threshold": 4,
              "hard_threshold": 0.95, "prefer_resident": True, "pp_tps": PP_A,
+             # Both states in one picture (#204): node-a carries a page value
+             # (`overrides` below says so, so the row shows *set at the page*
+             # and a reset control), node-b carries `null` with no override —
+             # the row then reads *config.yaml* and its cell says `off`.
+             "memory_pressure": 0.75,
              "tg_tps": TG_A, "models": [], "api_key": "set",
              "replication": {"address": "not configured", "ssh_user": "not configured",
                              "model_roots": [], "api_key": "none"}},
@@ -573,6 +578,7 @@ def config() -> dict:
              "max_inflight": 6, "max_inflight_utility": 6,
              "max_threads": 20, "spill_threshold": 3,
              "hard_threshold": 0.95, "prefer_resident": True, "pp_tps": PP_B,
+             "memory_pressure": None,
              "tg_tps": TG_B, "models": [], "api_key": "set",
              "replication": {"address": "not configured", "ssh_user": "not configured",
                              "model_roots": [], "api_key": "none"}},
@@ -586,16 +592,21 @@ def config() -> dict:
         "discovery": {"interval_seconds": 10.0, "timeout_seconds": 5.0,
                       "unhealthy_after": 3, "warmup_timeout_seconds": 300.0},
         "editable": ["hosts.*.weight", "hosts.*.spill_threshold",
-                     "hosts.*.prefer_resident", "affinity.ttl_seconds",
+                     "hosts.*.prefer_resident", "hosts.*.memory_pressure",
+                     "affinity.ttl_seconds",
                      "affinity.match_threshold", "affinity.ephemeral_window_seconds",
                      "placement.rebind.enabled", "placement.rebind.max_per_hour",
                      "placement.rebind.safety_factor",
-                     "placement.rebind.per_thread_cooldown_seconds",
-                     "placement.balance_abs_threshold",
-                     "placement.balance_rel_threshold"],
-        "fleet": {"file": "~/.ripple/fleet.yaml", "persist": True,
+                     "placement.rebind.per_thread_cooldown_seconds"],
+        # The nullable subset of `editable` (#204): the page opens such a field
+        # empty and its cell says `off`, which is what node-b shows.
+        "nullable": ["hosts.*.memory_pressure"],
+        "fleet": {"file": "~/.ripple/runtime.yaml", "persist": True,
                   "drain_seconds": 120.0, "drain_poll_seconds": 0.25},
-        "overrides": {},
+        # One value set at the page, so the picture shows both origins (#204):
+        # node-a's pressure mark comes from the overlay and carries a reset
+        # control, node-b's row still says `config.yaml`.
+        "overrides": {"hosts." + NODE_A + ".memory_pressure": 0.75},
         "placement": {"binding_strategy": "deficit", "balance_abs_threshold": 1.0,
                       "balance_rel_threshold": 1.5,
                       "rebind": {"enabled": True, "min_idle_seconds": 0.0,

@@ -207,7 +207,6 @@ replication:
 discovery:
   interval_seconds: 10
   timeout_seconds: 5
-  unhealthy_after: 3           # consecutive failures before re-probing the address list
 
 # Proxying (FA-8, FA-9, FA-10)
 proxy:

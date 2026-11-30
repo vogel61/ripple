@@ -522,15 +522,18 @@ CONFIG_HOST = {"error": {
 
 
 # -- the parameter block's payload (issue #78) ------------------------------
-# The twelve paths an operator may set at the page, exactly as the contract
+# The eleven paths an operator may set at the page, exactly as the contract
 # names them. `hosts.*.weight` is a family: it covers every host row, and the
-# concrete path of `alpha` is `hosts.alpha.weight`.
+# concrete path of `alpha` is `hosts.alpha.weight`. `memory_pressure`
+# (#204) is the one path whose value may be `null`, so it is also in `nullable`.
+# The two balance thresholds left this list in #140: their rows stay in the
+# table, read-only, because nothing gates a placement on `imbalance()` yet.
 CONFIG_EDITABLE = [
     "hosts.*.weight", "hosts.*.spill_threshold", "hosts.*.prefer_resident",
+    "hosts.*.memory_pressure",
     "affinity.ttl_seconds", "affinity.match_threshold", "affinity.ephemeral_window_seconds",
     "placement.rebind.enabled", "placement.rebind.max_per_hour",
     "placement.rebind.safety_factor", "placement.rebind.per_thread_cooldown_seconds",
-    "placement.balance_abs_threshold", "placement.balance_rel_threshold",
 ]
 # The loader's own sentence for a value it refuses — the page shows it verbatim,
 # so the test compares against this string and not against a translation.
@@ -555,8 +558,13 @@ def _config_live() -> dict:
     """
     cfg = json.loads(json.dumps(_config()))
     cfg["hosts"][0]["weight"] = 2.0
+    # #204: the pressure mark is off in the file, and it is the one nullable
+    # path — so this payload carries the empty-field case as well as the
+    # overridden weight.
+    cfg["hosts"][0]["memory_pressure"] = None
     cfg["overrides"] = {"hosts.alpha.weight": 2.0}
     cfg["editable"] = CONFIG_EDITABLE
+    cfg["nullable"] = ["hosts.*.memory_pressure"]
     return cfg
 
 
@@ -8489,20 +8497,24 @@ def test_only_an_overridden_row_says_where_it_comes_from_and_offers_reset(params
 
 
 def test_a_path_outside_editable_gets_no_input(params_run):
-    """Twelve paths are editable in this payload — twelve fields, no more. A row
-    the server did not list keeps its value as text: the page does not invent a
-    field for a path the backend would refuse."""
+    """Eleven paths are editable in this payload — eleven fields, no more. A
+    row the server did not list keeps its value as text: the page does not invent
+    a field for a path the backend would refuse."""
     block = params_run["params"]["block"]
     _head, rows = _params_cells(block)
     fields = [row for row in rows if "pedit" in row[2]]
-    assert len(fields) == 12, len(fields)
+    assert len(fields) == 11, len(fields)
     for path in CONFIG_EDITABLE:
         concrete = path.replace("*", "alpha") if path.startswith("hosts.") else path
         assert any('data-path="%s"' % concrete in row[2] for row in fields), path
     # a row that is not editable keeps its value and no field
-    for label in ("binding strategy", "connect timeout", "prefill rate (cost model)"):
+    for label in ("binding strategy", "connect timeout", "prefill rate (cost model)",
+                  "balance_abs_threshold", "balance_rel_threshold"):
         row = [r for r in rows if _cell_text(r[1]).strip() == label]
         assert row and "pedit" not in row[0][2], label
+        # …and the row is still there, with its value as text — #140 takes the
+        # input away, not the row.
+        assert _cell_text(row[0][2]).strip(), label
 
 
 def test_a_restart_bound_row_carries_its_reason_and_no_input(params_run, en):
@@ -8587,6 +8599,308 @@ def test_reset_is_a_delete_without_a_body(params_run):
     assert run["reset"]["ok"] is True
 
 
+# ── 6.5 the nullable row (#204) ─────────────────────────────────────────────
+# `hosts.*.memory_pressure` is the first editable path whose value may be
+# `null`, and `null` means *off*. Three things are measured, none of them by
+# looking at a picture: the row and the empty field the table draws for a null,
+# the request `paramsCommit` builds for a typed number and for a cleared field,
+# and the refusal that must survive beside it — `abc` is a typo, `''` on a
+# nullable path is a value, and the two must not be collapsed.
+
+#: The harness below runs the real `dashboard.js` and calls `paramsCommit` with
+#: a field the way `paramsRow` builds it: the path, the kind, the text the
+#: operator typed, and `data-nullable` where the row carries it. Every request
+#: the page builds is recorded, body included — that is how "writes nothing"
+#: is measured instead of assumed.
+PARAMS_COMMIT_HARNESS = r"""
+'use strict';
+const fs = require('fs'), vm = require('vm');
+const jsPath = process.argv[2], fixturePath = process.argv[3];
+const fixture = JSON.parse(fs.readFileSync(fixturePath, 'utf8'));
+const requests = [];
+const elements = new Map();
+
+function makeEl(tag) {
+  const el = {tag: tag || 'div', value: '', childNodes: [], attributes: [], html: ''};
+  Object.defineProperty(el, 'innerHTML', {
+    get() { return el.html; }, set(v) { el.html = String(v); },
+  });
+  if (tag === 'template') el.content = {childNodes: []};
+  el.appendChild = () => {}; el.removeChild = () => {}; el.replaceChild = () => {};
+  el.setAttribute = () => {}; el.getAttribute = () => null; el.removeAttribute = () => {};
+  el.addEventListener = () => {};
+  return el;
+}
+const document = {
+  body: makeEl('body'),
+  getElementById(id) {
+    if (!elements.has(id)) elements.set(id, makeEl('div'));
+    return elements.get(id);
+  },
+  querySelector() { return null; },
+  addEventListener() {},
+  createElement(tag) { return makeEl(tag); },
+  importNode(node) { return node; },
+};
+
+async function fetchStub(url, init) {
+  const method = (init && init.method) || 'GET';
+  const path = String(url).split('?')[0];
+  requests.push({method: method, url: path,
+                 body: init && init.body ? JSON.parse(init.body) : null});
+  if (method === 'PATCH') {
+    const sent = JSON.parse(init.body);
+    const body = {path: path.replace('/admin/config/', ''), value: sent.value,
+                  source: 'overlay', effective: sent.value};
+    return {ok: true, status: 200, json: async () => body,
+            text: async () => JSON.stringify(body)};
+  }
+  const body = fixture[path.replace(/^\//, '')];
+  if (body === undefined) throw new Error('no fixture for ' + url);
+  return {ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body)};
+}
+
+const sandbox = {
+  Date,
+  document,
+  location: new Proxy({}, {get() { throw new Error('the page must not navigate'); }}),
+  window: {confirm: () => true, addEventListener() {}, removeEventListener() {}},
+  sessionStorage: {getItem: k => (k === 'ripple_admin' ? 'test-admin-key' : null),
+                   setItem() {}, removeItem() {}},
+  fetch: fetchStub,
+  setInterval: () => 0,
+  setTimeout: fn => { if (typeof fn === 'function') fn(); return 0; },
+  clearTimeout: () => {},
+  console,
+};
+sandbox.globalThis = sandbox;
+
+/* A field as `paramsRow` writes it: the attributes the commit reads and the
+   text in it. `nullable` is `data-nullable` — the server's `nullable` list, not
+   the path's name, decides whether an empty string is a value. */
+function field(path, value, nullable) {
+  const attrs = {'data-path': path, 'data-kind': 'num'};
+  return {
+    value: value,
+    getAttribute: k => (attrs[k] === undefined ? null : attrs[k]),
+    hasAttribute: k => (k === 'data-nullable' ? !!nullable : false),
+  };
+}
+
+(async () => {
+  vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(jsPath, 'utf8'), sandbox, {filename: jsPath});
+  const api = sandbox.RIPPLE;
+  await api.ready;
+  const out = {};
+  const run = async (name, path, value, nullable) => {
+    const mark = requests.length;
+    const result = await api.paramsCommit(field(path, value, nullable));
+    out[name] = {result: result, requests: requests.slice(mark)};
+  };
+  await run('typed', 'hosts.alpha.memory_pressure', '0.75', true);
+  await run('cleared', 'hosts.alpha.memory_pressure', '', true);
+  await run('blank', 'hosts.alpha.memory_pressure', '   ', true);
+  await run('abc', 'hosts.alpha.memory_pressure', 'abc', true);
+  await run('off_word', 'hosts.alpha.memory_pressure', 'off', true);
+  await run('weight_empty', 'hosts.alpha.weight', '', false);
+
+  /* The same row rendered twice: `null` without an override is the file's
+     value (*config.yaml*, `off`), `null` **with** one is the page's (*set at
+     the page*, and the reset control is the only way back). */
+  const cfg = JSON.parse(JSON.stringify(fixture.config));
+  cfg.hosts = [Object.assign({}, cfg.hosts[0], {name: 'beta', memory_pressure: null})];
+  const row = overrides => api.paramsTableLive(cfg, overrides, cfg.editable, cfg.nullable);
+  out.row_off = row({});
+  out.row_page = row({'hosts.beta.memory_pressure': null});
+  /* An older backend: no `nullable` key at all. The same null must then render
+     exactly as before — `fmtNum(null)` is an em dash, and no field claims to
+     be nullable. */
+  out.row_legacy = api.paramsTableLive(cfg, {}, cfg.editable, undefined);
+
+  process.stdout.write(JSON.stringify(out));
+})().catch(err => {
+  process.stderr.write(String(err && err.stack ? err.stack : err) + '\n');
+  process.exit(1);
+});
+"""
+
+
+def _config_memory_states() -> dict:
+    """`/config` with both states of the nullable value, in one payload.
+
+    `alpha` carries `0.75` **and** an entry in `overrides` (set at the page,
+    reset control); `beta` carries `null` and no entry (config.yaml, cell
+    `off`). One host alone could not tell the two origins apart.
+    """
+    cfg = json.loads(json.dumps(_config_live()))
+    cfg["hosts"][0]["memory_pressure"] = 0.75
+    cfg["overrides"] = {"hosts.alpha.memory_pressure": 0.75}
+    second = json.loads(json.dumps(cfg["hosts"][0]))
+    second.update({"name": "beta", "node_id": "node-beta",
+                   "weight": 2.0, "share": 0.4, "memory_pressure": None})
+    cfg["hosts"].append(second)
+    return cfg
+
+
+@pytest.fixture(scope="module")
+def params_memory(tmp_path_factory) -> dict:
+    """The real page on a `/config` with a page-set and an off pressure mark."""
+    return _run_stub(tmp_path_factory.mktemp("dashboard-nullable"),
+                     _stub_fixture(config_live=_config_memory_states()))
+
+
+@pytest.fixture(scope="module")
+def params_commit(tmp_path_factory) -> dict:
+    """The real `paramsCommit` against a fake backend, request bodies included."""
+    if NODE is None:
+        pytest.skip("node is not installed — the request measurement needs it")
+    work = tmp_path_factory.mktemp("dashboard-commit")
+    fixture = work / "fixture.json"
+    fixture.write_text(json.dumps({"healthz": _healthz(), "stats": _stats(),
+                                   "config": _config_live(), **_catalogs()}),
+                       encoding="utf-8")
+    harness = work / "params_harness.js"
+    harness.write_text(PARAMS_COMMIT_HARNESS, encoding="utf-8")
+    proc = subprocess.run([NODE, str(harness), str(STATIC / "dashboard.js"), str(fixture)],
+                          capture_output=True, text=True, timeout=120)
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(proc.stdout)
+
+
+def _row_with_path(markup: str, path: str) -> str:
+    """The raw `<tr>` whose value cell carries `data-path` — one row per path."""
+    body = markup[markup.index("<tbody>"):markup.index("</tbody>")]
+    found = [row for row in re.findall(r"<tr[^>]*>(.*?)</tr>", body, re.S)
+             if 'data-path="%s"' % path in row]
+    assert len(found) == 1, (path, len(found))
+    return found[0]
+
+
+def _value_cell(row: str) -> str:
+    """The third cell of a row (scope, parameter, value, source, reset)."""
+    return re.findall(r"<td[^>]*>(.*?)</td>", row, re.S)[2]
+
+
+def test_the_pressure_row_exists_for_every_host_and_says_off_where_it_is_off(
+        params_memory, en):
+    """One row per host, and the off state is a word, not a dash.
+
+    `fmtNum(null)` is `—`, which is what the field used to open on: a mark that
+    is not a value. The cell now says `off` (the caller owns that text) and the
+    field opens empty with `off` as its placeholder and `data-nullable` as the
+    one thing the commit reads.
+    """
+    block = params_memory["params"]["block"]
+    _head, rows = _params_cells(block)
+    label = en["params.memory_pressure"]
+    assert [_cell_text(row[1]).strip() for row in rows].count(label) == 2
+
+    off = _value_cell(_row_with_path(block, "hosts.beta.memory_pressure"))
+    assert en["common.off"] in _cell_text(off)
+    assert "—" not in _cell_text(off), "the cell still reads the em dash"
+    assert 'value=""' in off
+    assert 'placeholder="%s"' % en["common.off"] in off
+    assert 'data-nullable="1"' in off
+
+    # …and the value that is set keeps the number, in the cell and in the field
+    set_row = _row_with_path(block, "hosts.alpha.memory_pressure")
+    cell = _value_cell(set_row)
+    assert "0.75" in _cell_text(cell)
+    assert 'value="0.75"' in cell
+    # `data-nullable` marks the *path*, not the current value. Without it on a
+    # row that carries a number, a set mark could be typed but never cleared
+    # back to off — the one-way knob this issue is about, in the other direction.
+    assert 'data-nullable="1"' in cell
+    assert "placeholder=" not in cell
+    # set at the page: the chip and the reset control that undoes it
+    assert 'class="psrc page"' in set_row
+    assert 'class="btn pbtn"' in set_row
+    # …while the off row comes from the file and has no control
+    assert en["params.src_file"] in _row_with_path(block, "hosts.beta.memory_pressure")
+    assert "pbtn" not in _row_with_path(block, "hosts.beta.memory_pressure")
+
+
+def test_a_null_override_is_set_at_the_page_and_offers_the_way_back(params_commit, en):
+    """A `null` in `overrides` is an override, not an absent one.
+
+    `paramsOverridden` asks `hasOwnProperty`, so the row carries the page chip
+    and the reset control — the only way back to the file's value. With no
+    override the same `null` is the file's own `off`.
+    """
+    off = _value_cell(_row_with_path(params_commit["row_off"], "hosts.beta.memory_pressure"))
+    assert 'class="psrc page"' not in params_commit["row_off"]
+    assert "pbtn" not in params_commit["row_off"]
+    assert 'value=""' in off and 'data-nullable="1"' in off
+
+    page = params_commit["row_page"]
+    row = _row_with_path(page, "hosts.beta.memory_pressure")
+    assert 'class="psrc page"' in row
+    assert 'class="btn pbtn"' in row
+    assert 'value=""' in _value_cell(row)
+    assert en["params.reset"] in row
+
+
+def test_without_a_nullable_key_the_row_renders_exactly_as_before(params_commit):
+    """An older backend sends `editable` but no `nullable`: no empty field.
+
+    `fmtNum(null)` keeps writing the em dash and no input claims to be nullable
+    — the defensive read of `c.nullable` is what makes the upgrade invisible to
+    a page talking to a server that predates #204.
+    """
+    cell = _value_cell(_row_with_path(params_commit["row_legacy"], "hosts.beta.memory_pressure"))
+    assert 'value="—"' in cell
+    assert "data-nullable" not in cell
+    assert "placeholder" not in cell
+
+
+def test_typing_a_number_writes_it(params_commit):
+    """`0.75` is a PATCH of the path with the number and `confirm: false`."""
+    run = params_commit["typed"]
+    patches = [r for r in run["requests"] if r["method"] == "PATCH"]
+    assert len(patches) == 1, run["requests"]
+    assert patches[0]["url"] == "/admin/config/hosts.alpha.memory_pressure"
+    assert patches[0]["body"] == {"value": 0.75, "confirm": False}
+    assert run["result"]["ok"] is True and run["result"]["applied"] is True
+
+
+def test_clearing_the_field_writes_json_null(params_commit):
+    """An empty field on a nullable path is *off*, and off is JSON `null`.
+
+    Empty and whitespace-only are the same thing to an operator who selected
+    the text and pressed delete — both are `null`, neither is `0`.
+    """
+    for name in ("cleared", "blank"):
+        run = params_commit[name]
+        patches = [r for r in run["requests"] if r["method"] == "PATCH"]
+        assert len(patches) == 1, (name, run["requests"])
+        assert patches[0]["url"] == "/admin/config/hosts.alpha.memory_pressure", name
+        assert patches[0]["body"] == {"value": None, "confirm": False}, name
+        assert run["result"]["ok"] is True, name
+
+
+def test_a_word_is_refused_at_the_field_and_writes_nothing(params_commit):
+    """`abc` and `off` are not values: the sentence stays, the fleet is untouched.
+
+    This is the case that must not be collapsed with the empty field — `off` is
+    a word an operator might type, and it has to be told apart from clearing.
+    """
+    for name, word in (("abc", "abc"), ("off_word", "off")):
+        run = params_commit[name]
+        assert run["requests"] == [], (name, run["requests"])
+        assert run["result"]["ok"] is False and run["result"]["status"] == 0, name
+        assert word in run["result"]["message"], (name, run["result"]["message"])
+        assert "is not a number" in run["result"]["message"], name
+
+
+def test_an_empty_field_on_a_non_nullable_path_is_still_refused(params_commit):
+    """A weight of `''` is a typo, not a reset — the old refusal stands."""
+    run = params_commit["weight_empty"]
+    assert run["requests"] == [], run["requests"]
+    assert run["result"]["ok"] is False and run["result"]["status"] == 0
+    assert "is not a number" in run["result"]["message"]
+
+
 def test_without_a_key_the_fields_are_off_and_the_block_says_why(params_run, en):
     """Same rule as the other operator blocks: no key, no field — and the
     sentence that explains it, not a dead control."""
@@ -8595,7 +8909,7 @@ def test_without_a_key_the_fields_are_off_and_the_block_says_why(params_run, en)
     assert en["key.help"] in _cell_text(block)
     _head, rows = _params_cells(block)
     fields = [row for row in rows if "pedit" in row[2]]
-    assert len(fields) == 12
+    assert len(fields) == 11
     for row in fields:
         assert " disabled" in row[2], row[2][:80]
     resets = [row for row in rows if "pbtn" in row[4]]

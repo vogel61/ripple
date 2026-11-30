@@ -1336,7 +1336,7 @@ in Kraft**, seine **Herkunft** (`config.yaml` oder `am Feld gesetzt`) und ein
   zusammengefasst: der Satz, den der Lader geschrieben hat, steht neben dem
   Feld, in der Zeile, zu der er gehört.
 - **Zurücksetzen** ist ein `DELETE` auf denselben Pfad. Es entfernt den Eintrag
-  aus dem Overlay (`~/.ripple/fleet.yaml`); `config.yaml` bleibt unverändert die
+  aus dem Overlay (`~/.ripple/runtime.yaml`); `config.yaml` bleibt unverändert die
   Basis. Danach liest der bestehende 2-s-Takt `/config` neu — kein zweiter
   Auffrischweg, und keine zwei Sekunden mit einer Zeile, die es nicht mehr gibt.
 - **Identität und Transport haben kein Feld, sondern einen Grund.** `listen`,

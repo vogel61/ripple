@@ -32,7 +32,7 @@ import pytest
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from ripple.config import HostConfig, host_block  # noqa: E402
+from ripple.config import EDITABLE_PATHS, HostConfig, host_block  # noqa: E402
 from tools import mockup_fleet as fleet  # noqa: E402
 from tools import mockup_snapshot as ms  # noqa: E402
 
@@ -208,6 +208,40 @@ def test_the_parameter_table_carries_every_field_the_live_one_does():
     shim = fleet.config()["hosts"][0]
     missing = sorted(set(live) - set(shim))
     assert missing == [], f"the shim's /config host row misses {missing}"
+
+
+def test_the_shims_editable_list_is_the_allow_list():
+    """The shim's `editable` is a hand-kept copy of `POLICY_EDITABLE` (#204).
+
+    A path on the allow-list and not in the copy has no field in the picture the
+    manual shows; a path in the copy and not on the list invents a control the
+    page would refuse. Both directions are compared, not just the count — that
+    is the drift this test exists for.
+    """
+    shim = fleet.config()["editable"]
+    assert sorted(shim) == sorted(EDITABLE_PATHS)
+
+
+def test_the_parameter_table_shows_both_states_of_a_nullable_value():
+    """#204: one node *set at the page* with a reset control, one *off*.
+
+    `memory_pressure` is the first path whose value may be `null`, and the
+    picture has to teach the convention: `node-a` carries a value **and** an
+    entry in `overrides` (so the row says *set at the page* and offers the
+    reset), `node-b` carries `null` and no entry (so the row says `config.yaml`
+    and its cell reads `off`). A picture with only one of the two states would
+    leave the reader guessing what an empty field means.
+    """
+    view = fleet.config()
+    rows = {host["name"]: host for host in view["hosts"]}
+    a, b = rows[fleet.NODE_A], rows[fleet.NODE_B]
+    assert a["memory_pressure"] == 0.75
+    assert b["memory_pressure"] is None
+    assert view["overrides"] == {"hosts.%s.memory_pressure" % fleet.NODE_A: 0.75}
+    assert "hosts.*.memory_pressure" in view["editable"]
+    # The nullable subset of the same list — the page draws the empty field and
+    # the `off` placeholder from this key, not from the path's name.
+    assert view["nullable"] == ["hosts.*.memory_pressure"]
 
 
 def test_the_memory_bar_adds_up_to_the_models_it_sits_above():

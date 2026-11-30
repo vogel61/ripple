@@ -7,10 +7,13 @@ Live state and measurements are never written back into it.
 
 from __future__ import annotations
 
+import ast
+import inspect
 import ipaddress
 import logging
 import os
 import re
+import textwrap
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -231,6 +234,12 @@ class HostConfig:
     max_threads: int = 20         # thread slots (FA-19)
     spill_threshold: int = 3      # considered full from here on (FA-5)
     hard_threshold: float = 0.95  # admission target for FA-18
+    #: Where this host stops *attracting* new cold loads (issue #203). `None` is
+    #: off and is what every file written before this field existed means. A
+    #: value in `(0, 1]`, at most `hard_threshold`: above that the guard's
+    #: forecast would refuse the load first and the preference would be dead.
+    #: It steers bytes, it never vetoes one — see `placement.choose()`.
+    memory_pressure: float | None = None
     pp_tps: float | None = None   # measured cold prefill tok/s (rebind cost model)
     tg_tps: float | None = None   # measured idle decode tok/s — the capability, not
                                   # the moment: live rates follow the current load
@@ -683,8 +692,8 @@ class ProxyConfig:
 # The sentences are data, not code: no formatting, no interpolation, nothing
 # but the plain text. The sources are the field comments above, the module
 # docstrings and `docs/model-policy.md` / `docs/dashboard-design.md`; where a
-# field is accepted but not read (the balance hysteresis, `request_log`), the
-# sentence says so instead of describing a behaviour that does not exist.
+# field is accepted but not read (the balance hysteresis), the sentence says so
+# instead of describing a behaviour that does not exist.
 FIELD_HELP: dict[str, str] = {
     # global: identity and transport, restart-bound
     "listen": "The address and port the proxy binds; it is opened once at "
@@ -778,8 +787,8 @@ FIELD_HELP: dict[str, str] = {
                               "is tried once on another host; off means the client "
                               "sees the upstream error instead of a second attempt.",
     "proxy.request_log": "The switch for the one-line-per-request access log (no "
-                         "prompt content, no keys); nothing in the proxy reads it "
-                         "today, so changing it alters no output.",
+                         "prompt content, no keys); off silences the `ripple.request` "
+                         "lines, while the counters in `/stats` keep counting.",
     "proxy.connect_timeout_seconds": "The connect timeout towards a host (also "
                                      "used for write and pool); a shorter value "
                                      "hands a dead node to the retry sooner, a "
@@ -807,6 +816,10 @@ FIELD_HELP: dict[str, str] = {
                                "preferred candidate; off keeps the host in play but "
                                "lets the deficit decide, so warmth alone no longer "
                                "attracts work.",
+    "hosts.*.memory_pressure": "The share of the ceiling from which this host stops "
+                               "attracting new cold loads, so a load that still fits "
+                               "goes to a roomier node; empty is off, and a value "
+                               "above `hard_threshold` is refused.",
     "hosts.*.models": "The allow-list of models this host may serve; empty means "
                       "everything it offers, and a model outside the list is never "
                       "placed here.",
@@ -972,7 +985,9 @@ class Config:
         overlay. Identity and transport still mean editing `config.yaml` and
         restarting (FA-3), and the `editable` list below is what tells the page
         which is which: a path on it may be PATCHed, everything else is shown
-        with its reason instead of an input.
+        with its reason instead of an input. `nullable` is its subset of paths
+        whose value may be `null` (#204): the page opens such a field empty and
+        sends `null` when the operator clears it — *off*, not "unchanged".
         """
         def host_view(h: HostConfig) -> dict[str, Any]:
             declared = self.site_of(h)
@@ -1002,6 +1017,9 @@ class Config:
                 "spill_threshold": h.spill_threshold,
                 "hard_threshold": h.hard_threshold,
                 "prefer_resident": h.prefer_resident,
+                # Where the pressure preference starts, or null for off
+                # (issue #203). Null is a value the page has to show.
+                "memory_pressure": h.memory_pressure,
                 "pp_tps": h.pp_tps,
                 "tg_tps": h.tg_tps,
                 "models": list(h.models),
@@ -1049,6 +1067,11 @@ class Config:
             # The paths that may be set at the page at all. `*` stands for a
             # host name, and a path that is not on this list has no input.
             "editable": list(EDITABLE_PATHS),
+            # The subset of `editable` whose value may be `null` (#204): the
+            # type carries a trailing `?`. Same `hosts.*.x` spelling, derived
+            # from the one list — never a second allow-list, so a path cannot
+            # be nullable here and plain there.
+            "nullable": [path for path, kind in POLICY_EDITABLE if kind.endswith("?")],
             # What each row means, from `FIELD_HELP` (issue #139): the sentence
             # lives with the schema because a renamed field must carry its
             # explanation in the same commit, while text typed into the page
@@ -1080,7 +1103,7 @@ _HOST_KEYS: frozenset[str] = frozenset({
     "backend", "api_key", "api_key_file", "max_inflight",
     "max_inflight_utility", "max_threads", "spill_threshold", "hard_threshold",
     "models", "warmup", "prefer_resident", "replication", "pp_tps", "tg_tps",
-    "cluster", "member_ids",
+    "cluster", "member_ids", "memory_pressure",
 })
 
 
@@ -1249,6 +1272,12 @@ def _parse_host(raw: dict[str, Any], defaults: dict[str, Any], idx: int) -> Host
         spill_threshold=_int(merged.get("spill_threshold", 3), f"host {name}: spill_threshold"),
         hard_threshold=_num(merged.get("hard_threshold", 0.95),
                             f"host {name}: hard_threshold", minimum=0.0),
+        # Off unless declared (issue #203). `null` and an absent key both mean
+        # off, so the coercion is skipped rather than fed to `_num()` — which
+        # would read `None` as "not a number" and refuse a documented value.
+        memory_pressure=(
+            _num(merged["memory_pressure"], f"host {name}: memory_pressure")
+            if merged.get("memory_pressure") is not None else None),
         models=[str(m) for m in models],
         warmup=[str(m) for m in warmup],
         prefer_resident=bool(merged.get("prefer_resident", True)),
@@ -1272,6 +1301,20 @@ def _parse_host(raw: dict[str, Any], defaults: dict[str, Any], idx: int) -> Host
             f"must not exceed max_inflight ({host.max_inflight})")
     if host.hard_threshold > 1.0:
         raise ConfigError(f"host {name}: hard_threshold must be <= 1.0")
+    # A preference above the admission target is not a preference (issue #203):
+    # the forecast would evict/refuse first, so the knob would be read by
+    # nothing (#140). Refused here rather than clamped — a value the operator
+    # typed and RIPPLE silently lowered is the same class of lie.
+    if host.memory_pressure is not None:
+        if not 0.0 < host.memory_pressure <= 1.0:
+            raise ConfigError(
+                f"host {name}: memory_pressure must be in (0, 1], "
+                f"got {host.memory_pressure}")
+        if host.memory_pressure > host.hard_threshold:
+            raise ConfigError(
+                f"host {name}: memory_pressure ({host.memory_pressure}) must not "
+                f"exceed hard_threshold ({host.hard_threshold}) — the cold-load "
+                f"guard would refuse the load before the preference could steer it")
     return host
 
 
@@ -1341,6 +1384,10 @@ POLICY_EDITABLE: tuple[tuple[str, str], ...] = (
     ("hosts.*.weight", "float"),
     ("hosts.*.spill_threshold", "int"),
     ("hosts.*.prefer_resident", "bool"),
+    # #203: a preference, so it is a page value like weight — not a limit.
+    # The `?` is the #204 contract: the value may be `null`, and an empty field
+    # on the page means exactly that (`off`), not "leave it alone".
+    ("hosts.*.memory_pressure", "float?"),
     # per thread: how a conversation is recognised and when its slot frees
     ("affinity.ttl_seconds", "int"),
     ("affinity.match_threshold", "float"),
@@ -1350,9 +1397,10 @@ POLICY_EDITABLE: tuple[tuple[str, str], ...] = (
     ("placement.rebind.max_per_hour", "int"),
     ("placement.rebind.safety_factor", "float"),
     ("placement.rebind.per_thread_cooldown_seconds", "float"),
-    # balance: hysteresis, visible in the ledger within minutes
-    ("placement.balance_abs_threshold", "float"),
-    ("placement.balance_rel_threshold", "float"),
+    # balance: *not* a page value (issue #140). The keys stay and
+    # `placement.imbalance()` still measures with them, but nothing gates a
+    # placement on that measure yet (#146), so a field here would promise a
+    # change no request can show. The rows stay in the table, read-only.
 )
 EDITABLE_PATHS: tuple[str, ...] = tuple(path for path, _ in POLICY_EDITABLE)
 _POLICY_KINDS: dict[str, str] = dict(POLICY_EDITABLE)
@@ -1541,7 +1589,7 @@ def policy_baseline(cfg: Config) -> dict[str, Any]:
     """
     out: dict[str, Any] = {}
     for host in cfg.hosts:
-        for field in ("weight", "spill_threshold", "prefer_resident"):
+        for field in ("weight", "spill_threshold", "prefer_resident", "memory_pressure"):
             out[f"hosts.{host.name}.{field}"] = getattr(host, field)
     for path in EDITABLE_PATHS:
         if path.startswith("hosts."):
@@ -1577,9 +1625,12 @@ def _plain(node: Any) -> Any:
 # `config.yaml`.
 OVERLAY_VERSION = 1
 # The per-host decisions an override may carry. `enabled` and `site` keep the
-# meaning they had in #70; the other three are the per-host policy of #78 —
-# never an address, a key, a node_id or a limit.
-OVERLAY_KEYS = ("enabled", "weight", "site", "spill_threshold", "prefer_resident")
+# meaning they had in #70; the others are the per-host policy of #78/#203 —
+# never an address, a key, a node_id or a limit. `memory_pressure` has to be
+# here as well as in `POLICY_EDITABLE`: the page would otherwise accept the
+# edit and the overlay drop it on the next start (#140).
+OVERLAY_KEYS = ("enabled", "weight", "site", "spill_threshold", "prefer_resident",
+                "memory_pressure")
 DEFAULT_FLEET_FILE = "~/.ripple/runtime.yaml"
 # Before #78 the file was `fleet.yaml` and held only the fleet. It is read once
 # under the old name so an upgrade does not lose a node the operator added; the
@@ -1780,6 +1831,9 @@ def host_block(host: HostConfig) -> dict[str, Any]:
         "spill_threshold": host.spill_threshold,
         "hard_threshold": host.hard_threshold,
         "prefer_resident": bool(host.prefer_resident),
+        # The declaration, not a resolved number (issue #203): `None` is off and
+        # has to survive the round trip as `None`, never as `0`.
+        "memory_pressure": host.memory_pressure,
     }
     if host.node_id:
         block["node_id"] = host.node_id
@@ -1991,8 +2045,9 @@ def apply_overlay(cfg: Config, overlay: FleetOverlay) -> list[str]:
 
     * an override touches only the operator decisions of a host that
       `config.yaml` declares: `enabled`, `site` (as in #70) and the policy
-      fields `weight`, `spill_threshold`, `prefer_resident` (#78), each
-      validated by the loader's own host parser. A name the config does not
+      fields `weight`, `spill_threshold`, `prefer_resident` (#78) and
+      `memory_pressure` (#203), each validated by the loader's own host
+      parser. A name the config does not
       know is a warning and nothing else: an override can never *create* a
       host, because then a typo in the overlay would silently add a machine;
     * an overlay host is appended whole and marked `source: "overlay"`. A name
@@ -2042,7 +2097,8 @@ def apply_overlay(cfg: Config, overlay: FleetOverlay) -> list[str]:
         cfg.hosts.append(host)
         # The block is this node's baseline: `hosts.nodes` is the file it lives
         # in, so a reset at the page returns to what that block says.
-        for field in ("weight", "spill_threshold", "prefer_resident"):
+        for field in ("weight", "spill_threshold", "prefer_resident",
+                      "memory_pressure"):
             cfg.baseline.setdefault(f"hosts.{name}.{field}", getattr(host, field))
         log.info("fleet_overlay_host name=%s addresses=%s node_id=%s enabled=%s",
                  host.name, ",".join(host.addresses), host.node_id, host.enabled)
@@ -2223,6 +2279,36 @@ def _parse_placement(raw: dict[str, Any]) -> PlacementConfig:
     return plc
 
 
+def _top_level_keys() -> frozenset[str]:
+    """The root keys `load_config` reads, enumerated from its own body (#200).
+
+    The loader is the single source of truth: this walks `load_config`'s source
+    and collects every literal key it takes from `raw` (`raw.get("…")` or
+    `raw["…"]`), so a section added to the parse is allowed without a second
+    edit here. A hand-kept literal would be the second place to forget, and the
+    stale entry would refuse a key the loader has just learned to read.
+
+    `defaults` is in the set but its contents are not checked here: the block is
+    merged into every host, and #194's host check already refuses a key there
+    that no host understands.
+    """
+    tree = ast.parse(textwrap.dedent(inspect.getsource(load_config)))
+    keys: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            func = node.func
+            if (isinstance(func, ast.Attribute) and func.attr == "get"
+                    and isinstance(func.value, ast.Name) and func.value.id == "raw"
+                    and node.args and isinstance(node.args[0], ast.Constant)
+                    and isinstance(node.args[0].value, str)):
+                keys.add(node.args[0].value)
+        elif (isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name)
+              and node.value.id == "raw" and isinstance(node.slice, ast.Constant)
+              and isinstance(node.slice.value, str)):
+            keys.add(node.slice.value)
+    return frozenset(keys)
+
+
 def load_config(path: str | Path) -> Config:
     p = Path(path).expanduser()
     if not p.is_file():
@@ -2233,6 +2319,20 @@ def load_config(path: str | Path) -> Config:
         raise ConfigError(f"YAML error in {p}: {exc}") from exc
     if not isinstance(raw, dict):
         raise ConfigError(f"{p}: root must be a mapping")
+
+    # A top-level key the loader does not read is a declaration the file makes
+    # and the process drops (issue #200) — the same hole #194 closed one level
+    # down. Refused before anything is read, and before `${VAR}` expansion, so
+    # the file's own sentence wins over whatever the parse would do with it.
+    allowed = _top_level_keys()
+    # `key=str` so a YAML key that is not a string (an unquoted `1:`) is still
+    # reported instead of crashing the sort.
+    unknown = sorted(set(raw) - allowed, key=str)
+    if unknown:
+        raise ConfigError(
+            f"unknown top-level key{'s' if len(unknown) > 1 else ''} "
+            f"{', '.join(repr(k) for k in unknown)} — allowed keys: "
+            f"{', '.join(sorted(allowed))}")
 
     empty_env: list[tuple[str, str]] = []
     raw = _expand(raw, empty_env)

@@ -27,11 +27,12 @@ import pytest
 import yaml
 
 from ripple.config import (EDITABLE_PATHS, FIELD_HELP, ConfigError, FleetOverlay,
-                           apply_overlay, empty_env_warning, load_config, load_overlay,
-                           policy_assign, policy_read, policy_refusal, policy_target,
-                           policy_value, save_overlay)
+                           ProxyConfig, apply_overlay, empty_env_warning, load_config,
+                           load_overlay, policy_assign, policy_read, policy_refusal,
+                           policy_target, policy_value, save_overlay)
 
-from tests.support import closed_port
+from tests.support import (chat_body, closed_port, host_config, make_config, prompt_for,
+                           stub_model_loaded)
 
 
 def write_config(tmp_path: Path, *, placement: dict[str, Any] | None = None,
@@ -195,6 +196,7 @@ VALID_VALUES: dict[str, Any] = {
     "hosts.*.weight": 2.5,
     "hosts.*.spill_threshold": 2,
     "hosts.*.prefer_resident": False,
+    "hosts.*.memory_pressure": 0.7,
     "affinity.ttl_seconds": 900,
     "affinity.match_threshold": 0.8,
     "affinity.ephemeral_window_seconds": 30,
@@ -202,14 +204,20 @@ VALID_VALUES: dict[str, Any] = {
     "placement.rebind.max_per_hour": 6,
     "placement.rebind.safety_factor": 2.0,
     "placement.rebind.per_thread_cooldown_seconds": 120.0,
-    "placement.balance_abs_threshold": 2.0,
-    "placement.balance_rel_threshold": 1.2,
 }
 
 
-def test_the_allow_list_is_exactly_the_twelve_policy_paths():
-    """The list is the contract: policy, never identity or transport."""
-    assert len(EDITABLE_PATHS) == 12
+def test_the_allow_list_is_exactly_the_eleven_policy_paths():
+    """The list is the contract: policy, never identity or transport.
+
+    Eleven since #140: the two balance thresholds left it. The keys still
+    parse, `placement.imbalance()` still measures with them and the table
+    still shows the rows — but no placement is gated on the measure yet, so
+    an input would promise a change no request can show.
+    """
+    assert len(EDITABLE_PATHS) == 11
+    assert "placement.balance_abs_threshold" not in EDITABLE_PATHS
+    assert "placement.balance_rel_threshold" not in EDITABLE_PATHS
     assert set(EDITABLE_PATHS) == set(VALID_VALUES)
     for path in EDITABLE_PATHS:
         assert path not in ("listen_port", "log_file", "log_level", "auth.admin_key")
@@ -241,14 +249,17 @@ def test_every_editable_field_accepts_a_value_and_lands_in_the_right_place(
 REFUSED: list[tuple[str, Any]] = [
     ("hosts.alpha.weight", -1),
     ("hosts.alpha.spill_threshold", 99),
+    ("hosts.alpha.memory_pressure", 0.99),      # above the default hard_threshold
+    ("hosts.alpha.memory_pressure", 0),         # off is null, never zero
+    ("hosts.alpha.memory_pressure", -0.1),
     ("affinity.ttl_seconds", 0),
     ("affinity.match_threshold", 1.5),
     ("affinity.ephemeral_window_seconds", -1),
     ("placement.rebind.max_per_hour", -1),
     ("placement.rebind.safety_factor", -1),
     ("placement.rebind.per_thread_cooldown_seconds", -1),
-    ("placement.balance_abs_threshold", "soon"),
-    ("placement.balance_rel_threshold", -1),
+    # The balance thresholds are not here any more (#140): the page has no
+    # `policy_value` path to them, so there is no page sentence to compare.
 ]
 
 
@@ -282,6 +293,9 @@ def test_a_boolean_field_wants_a_real_boolean(tmp_path):
     "hosts.alpha.api_key", "hosts.alpha.addresses", "hosts.alpha.node_id",
     "hosts.alpha.max_threads", "hosts.alpha.models",
     "affinity.header", "placement.binding_strategy", "placement.loader",
+    # #140: the balance hysteresis left the page. `PATCH` on either path is
+    # now the same 403 as on `listen_port`, with the loader's own sentence.
+    "placement.balance_abs_threshold", "placement.balance_rel_threshold",
     "nonsense.path",
 ])
 def test_a_path_outside_the_allow_list_is_refused_with_a_reason(path):
@@ -290,6 +304,32 @@ def test_a_path_outside_the_allow_list_is_refused_with_a_reason(path):
     reason = policy_refusal(path)
     assert path in reason
     assert "config.yaml" in reason or "restart" in reason or "admin/nodes" in reason
+
+
+def test_a_balance_threshold_keeps_its_key_and_its_sentence_but_not_its_input(tmp_path):
+    """#140: off the page, still in the file — and still explained.
+
+    The measure is what #146 needs, so neither the key nor the sentence goes
+    anywhere: only the input does. A refusal has to name the path, because
+    the row is still in the table and the operator has to be told why it has
+    no field.
+    """
+    cfg = load_config(write_config(tmp_path))
+    for path in ("placement.balance_abs_threshold", "placement.balance_rel_threshold"):
+        assert path not in EDITABLE_PATHS
+        assert policy_target(path) is None
+        assert policy_refusal(path) == (f"{path}: not a routing-policy value — "
+                                        f"edit config.yaml and restart")
+        assert path in FIELD_HELP
+        # The sentence is the operator's, unchanged: both halves still say the
+        # check is computed and gates no placement.
+        assert ("gates no placement" in FIELD_HELP[path]
+                or "moves nothing" in FIELD_HELP[path]), FIELD_HELP[path]
+        with pytest.raises(ConfigError, match="not an editable configuration path"):
+            policy_read(cfg, path)
+    # …and the values themselves are still the loader's, unchanged.
+    assert cfg.placement.balance_abs_threshold == 1.0
+    assert cfg.placement.balance_rel_threshold == 1.5
 
 
 def test_the_refusal_names_identity_and_transport_as_such():
@@ -413,6 +453,63 @@ def test_the_config_view_says_what_is_editable_and_what_is_overridden(tmp_path):
     assert "hosts.*.weight" in view["editable"]
     assert "listen_port" not in view["editable"]
     assert view["affinity"]["ttl_seconds"] == 900
+
+
+def test_the_config_view_says_which_paths_may_be_null(tmp_path):
+    """#204: `nullable` is the subset of `editable` whose type ends in `?`.
+
+    Derived from the one allow-list, in the same `hosts.*.x` spelling, so the
+    page has one pattern grammar and there is no second place to forget a path.
+    """
+    cfg = load_config(write_config(tmp_path))
+    view = cfg.summary()
+    assert view["nullable"] == ["hosts.*.memory_pressure"]
+    assert set(view["nullable"]) <= set(view["editable"])
+    assert view["editable"] == list(EDITABLE_PATHS)
+
+
+def test_an_explicit_null_is_a_value_only_where_the_path_is_nullable(tmp_path):
+    """`memory_pressure=None` is *off*; `weight=None` is the loader's refusal.
+
+    #204 changes no write path: `policy_value` runs the loader's own parser over
+    the block, and that parser already tells the two apart. Pinned here so a
+    later "accept `null` everywhere" cannot slip in unnoticed.
+    """
+    cfg = load_config(write_config(tmp_path))
+    assert policy_value(cfg, "hosts.alpha.memory_pressure", None) is None
+    with pytest.raises(ConfigError) as err:
+        policy_value(cfg, "hosts.alpha.weight", None)
+    assert str(err.value) == "host alpha: weight must be a number, got None"
+
+
+def test_an_explicit_off_survives_a_restart_and_is_not_no_override(tmp_path):
+    """The overlay keeps `memory_pressure: null` as a value (#204).
+
+    `null` written at the page is *off* and has to come back as off; "no
+    override" is the absence of the path. The two must stay distinguishable,
+    because only the path in `overrides` draws the reset control that undoes it.
+    """
+    path = write_config(tmp_path)
+    cfg = load_config(path)
+    overlay = FleetOverlay(path=tmp_path / "runtime.yaml")
+    apply_overlay(cfg, overlay)
+    assert overlay.paths() == {}
+
+    dotted = "hosts.alpha.memory_pressure"
+    overlay.set_path(dotted, policy_value(cfg, dotted, None))
+    assert overlay.paths() == {dotted: None}
+    save_overlay(overlay)
+
+    raw = yaml.safe_load((tmp_path / "runtime.yaml").read_text(encoding="utf-8"))
+    assert raw["hosts"]["overrides"] == {"alpha": {"memory_pressure": None}}
+
+    fresh = load_config(path)
+    assert apply_overlay(fresh, load_overlay(tmp_path / "runtime.yaml")) == []
+    host = fresh.host("alpha")
+    assert host is not None and host.memory_pressure is None
+    assert dotted in fresh.overrides and fresh.overrides[dotted] is None
+    # …and `/config` says so: the page reads the origin from this map.
+    assert fresh.summary()["overrides"] == {dotted: None}
 
 
 def test_a_disabled_host_has_no_share_of_new_threads(tmp_path):
@@ -874,3 +971,301 @@ def test_a_dashboard_block_that_is_not_a_mapping_is_refused(tmp_path):
                     encoding="utf-8")
     with pytest.raises(ConfigError, match=r"'dashboard' must be a mapping"):
         load_config(path)
+
+
+# -- memory pressure is a preference (GitHub #55, internal #203) -------------
+# The eviction guard is a veto: it refuses a cold load that would cross
+# `hard_threshold × ceiling`, and between "fits" and "nearly full" the preferred
+# node keeps accepting new bytes. `hosts[].memory_pressure` is the optional
+# share from which a host stops *attracting* new bytes — off by default, so
+# every file written before it behaves exactly as before.
+#
+# Two things are easy to get wrong and are pinned here: `null` means off (not
+# zero), and a value above `hard_threshold` is refused instead of being read by
+# nothing (the #140 class of knob).
+
+def _pressure_host(**extra: Any) -> dict[str, Any]:
+    block: dict[str, Any] = {"name": "alpha",
+                             "addresses": ["http://127.0.0.1:8000"], "weight": 1}
+    block.update(extra)
+    return block
+
+
+def test_memory_pressure_is_off_by_default(tmp_path):
+    """Absent, and an explicit `null`, both load as None — never as 0."""
+    cfg = load_config(write_config(tmp_path))
+    assert cfg.host("alpha").memory_pressure is None
+
+    declared_null = load_config(write_config(
+        tmp_path, hosts=[_pressure_host(memory_pressure=None)]))
+    assert declared_null.host("alpha").memory_pressure is None
+    # …and the page shows the null it means, not a zero.
+    assert declared_null.summary()["hosts"][0]["memory_pressure"] is None
+
+
+def test_memory_pressure_is_accepted_in_a_host_block_and_in_defaults(tmp_path):
+    """`defaults:` is merged into every host, so the key works there too."""
+    per_host = load_config(write_config(
+        tmp_path, hosts=[_pressure_host(memory_pressure=0.8)]))
+    assert per_host.host("alpha").memory_pressure == pytest.approx(0.8)
+    assert per_host.summary()["hosts"][0]["memory_pressure"] == pytest.approx(0.8)
+
+    from_defaults = load_config(write_config(tmp_path,
+                                             defaults={"memory_pressure": 0.6}))
+    assert from_defaults.host("alpha").memory_pressure == pytest.approx(0.6)
+
+    # A host block overrides the default, as every other merged key does.
+    overridden = load_config(write_config(
+        tmp_path, defaults={"memory_pressure": 0.6},
+        hosts=[_pressure_host(memory_pressure=0.9)]))
+    assert overridden.host("alpha").memory_pressure == pytest.approx(0.9)
+
+
+def test_memory_pressure_above_hard_threshold_is_refused(tmp_path):
+    """Above the guard's target the knob could never fire — refuse, don't clamp.
+
+    With `hard_threshold: 0.9` the forecast vetoes at 90 %, so a preference at
+    0.95 would be read by nothing: the guard decides first, exactly the dead
+    knob of #140. The boundary itself is legal, because there the preference
+    and the veto agree.
+    """
+    with pytest.raises(ConfigError, match=r"memory_pressure \(0.95\) must not exceed "
+                                         r"hard_threshold \(0.9\)"):
+        load_config(write_config(tmp_path, hosts=[
+            _pressure_host(memory_pressure=0.95, hard_threshold=0.9)]))
+
+    at_the_boundary = load_config(write_config(tmp_path, hosts=[
+        _pressure_host(memory_pressure=0.9, hard_threshold=0.9)]))
+    assert at_the_boundary.host("alpha").memory_pressure == pytest.approx(0.9)
+
+
+@pytest.mark.parametrize("value", [0, 0.0, -0.5, 1.5, "high"])
+def test_a_memory_pressure_outside_the_range_is_refused(tmp_path, value):
+    """`(0, 1]` — zero is not "off" (null is), and 1.5 is not a share."""
+    with pytest.raises(ConfigError, match="memory_pressure must be"):
+        load_config(write_config(tmp_path, hosts=[_pressure_host(memory_pressure=value)]))
+
+
+def test_a_typo_beside_memory_pressure_is_still_refused(tmp_path):
+    """The field joins `_HOST_KEYS`; the unknown-key guard keeps working."""
+    with pytest.raises(ConfigError, match=r"host alpha: unknown key "
+                                         r"'memory_pressure_percent'"):
+        load_config(write_config(tmp_path, hosts=[
+            _pressure_host(memory_pressure=0.8, memory_pressure_percent=80)]))
+
+
+def test_memory_pressure_is_a_page_value_that_round_trips(tmp_path):
+    """Set at the page, survives `runtime.yaml`, and resets to the file's value.
+
+    The overlay is the only place a page edit lives: if `memory_pressure` were
+    in `POLICY_EDITABLE` but not in `OVERLAY_KEYS`, the edit would be accepted
+    and silently dropped on the next start — the #140 bug again.
+    """
+    path = write_config(tmp_path, hosts=[_pressure_host(memory_pressure=0.8)])
+    cfg = load_config(path)
+    overlay = FleetOverlay(path=tmp_path / "runtime.yaml")
+    assert apply_overlay(cfg, overlay) == []
+    assert cfg.baseline["hosts.alpha.memory_pressure"] == pytest.approx(0.8)
+
+    # The page: JSON 0.6, validated by the loader's own parser.
+    overlay.set_path("hosts.alpha.memory_pressure",
+                     policy_value(cfg, "hosts.alpha.memory_pressure", 0.6))
+    save_overlay(overlay)
+
+    raw = yaml.safe_load((tmp_path / "runtime.yaml").read_text(encoding="utf-8"))
+    assert raw["hosts"]["overrides"] == {"alpha": {"memory_pressure": 0.6}}
+
+    # A restart: the same file, a fresh Config.
+    fresh = load_config(path)
+    assert apply_overlay(fresh, load_overlay(tmp_path / "runtime.yaml")) == []
+    assert fresh.host("alpha").memory_pressure == pytest.approx(0.6)
+    assert fresh.overrides == {"hosts.alpha.memory_pressure": 0.6}
+
+    # Reset: the override goes, the file's value comes back.
+    assert overlay.drop_path("hosts.alpha.memory_pressure") is True
+    save_overlay(overlay)
+    again = load_config(path)
+    apply_overlay(again, load_overlay(tmp_path / "runtime.yaml"))
+    assert again.host("alpha").memory_pressure == pytest.approx(0.8)
+    assert "hosts.alpha.memory_pressure" not in again.overrides
+
+
+def test_the_page_may_turn_memory_pressure_off_with_a_json_null(tmp_path):
+    """A JSON `null` is `None`, not `0` — the difference between off and absurd."""
+    cfg = load_config(write_config(tmp_path, hosts=[_pressure_host(memory_pressure=0.8)]))
+
+    assert policy_value(cfg, "hosts.alpha.memory_pressure", None) is None
+    policy_assign(cfg, "hosts.alpha.memory_pressure",
+                  policy_value(cfg, "hosts.alpha.memory_pressure", None))
+    assert cfg.host("alpha").memory_pressure is None
+
+
+def test_memory_pressure_is_not_a_startup_only_field(tmp_path):
+    """It is a preference like `weight`, so the page may set it (no 403)."""
+    assert policy_target("hosts.alpha.memory_pressure") == \
+        ("hosts", "alpha", "memory_pressure")
+    assert "hosts.*.memory_pressure" in FIELD_HELP
+    # The refusal sentence exists for the restart-bound fields only; this path
+    # resolves to a page input, which is what `policy_target` answering means.
+    assert "hosts.*.memory_pressure" in EDITABLE_PATHS
+
+
+# -- a root key the loader does not read (issue #200) ------------------------
+#
+# #194 closed this one level down: `_parse_host` read the keys it knew out of
+# the merged block and dropped the rest, so a misspelled key was a declaration
+# the file made and the process silently ignored. `load_config` did the same
+# with the root mapping — a profile that named `calibration_file` or
+# `maintenance_file` at the top level started happily and wrote the productive
+# stores instead of the ones the file pointed at.
+
+def _example_config() -> Path:
+    return Path(__file__).resolve().parent.parent / "config.example.yaml"
+
+
+def test_an_unknown_top_level_key_names_the_key_and_the_allowed_keys(tmp_path):
+    """A root key no parser reads must not be a quiet no-op."""
+    path = write_config(tmp_path)
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data["foo"] = 1
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+    with pytest.raises(ConfigError, match=r"unknown top-level key 'foo'") as exc:
+        load_config(path)
+
+    message = str(exc.value)
+    assert "allowed keys:" in message
+    listed = message.split("allowed keys: ", 1)[1].split(", ")
+    # Sorted, so the operator can find the right spelling without the source.
+    assert listed == sorted(listed)
+    assert "foo" not in listed
+    # The set is the loader's own: every key the shipped example names is in
+    # the sentence, and the block `defaults` is one of them.
+    assert set(yaml.safe_load(_example_config().read_text(encoding="utf-8"))) <= set(listed)
+    assert "defaults" in listed
+
+
+def test_a_config_that_names_only_keys_the_loader_reads_still_loads(tmp_path):
+    """The refusal may not cost a file a section it may legitimately carry."""
+    data: dict[str, Any] = {
+        "listen_host": "127.0.0.1",
+        "listen_port": closed_port(),
+        "log_level": "warning",
+        "log_file": str(tmp_path / "ripple.log"),
+        "defaults": {"max_inflight": 4},
+        "sites": [{"id": "local", "name": "local", "networks": ["127.0.0.0/8"]}],
+        "hosts": [{"name": "alpha", "addresses": ["http://127.0.0.1:8000"],
+                   "site": "local"}],
+        "affinity": {"ttl_seconds": 900},
+        "placement": {"loading": {
+            "calibration_file": str(tmp_path / "calibration.yaml")}},
+        "discovery": {"interval_seconds": 3600.0},
+        "proxy": {"request_log": False},
+        "auth": {"enabled": False, "keys_file": str(tmp_path / "keys.yaml")},
+        "stats": {"file": str(tmp_path / "host_stats.json"), "persist": False},
+        "update": {"check": False},
+        "dashboard": {"utility_share": "work"},
+        "fleet": {"file": str(tmp_path / "runtime.yaml")},
+        "replication": {"enabled": False},
+    }
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+    cfg = load_config(path)
+
+    assert cfg.listen_port == data["listen_port"]
+    assert cfg.log_file == data["log_file"]
+    assert cfg.hosts[0].max_inflight == 4
+    assert cfg.hosts[0].site == "local"
+    assert cfg.affinity.ttl_seconds == 900
+    assert cfg.proxy.request_log is False
+    assert cfg.dashboard.utility_share == "work"
+    assert cfg.replication.enabled is False
+    assert cfg.update.check is False
+    assert cfg.source == path
+
+
+def test_the_shipped_example_config_loads():
+    """The documented shape is the proof the allowed set is complete."""
+    cfg = load_config(_example_config())
+    assert cfg.hosts
+
+
+def test_a_key_that_defaults_legitimately_carries_is_not_a_root_key(tmp_path):
+    """`defaults:` is merged into every host; #194 judges its keys, not #200."""
+    (tmp_path / "secrets.yaml").write_text("omlx:\n  fleet: sk-test\n", encoding="utf-8")
+    cfg = load_config(write_config(tmp_path, defaults={
+        "api_key_file": f"{tmp_path / 'secrets.yaml'}#omlx.fleet",
+        "max_inflight": 4,
+    }))
+    assert cfg.hosts[0].max_inflight == 4
+    assert cfg.hosts[0].api_key == "sk-test"
+
+
+# -- `proxy.request_log` gates the request lines (issue #140) ----------------
+#
+# The switch was parsed, shown in `/config` and promised "one log line per
+# request" by `config.example.yaml`, and every request wrote the line anyway.
+# The gate is a parameter on `log_request`, not a logger level: `ripple.request`
+# is a name other code may log through, and a level change would silence those
+# too. Both directions are pinned here, and the counters are pinned with them —
+# the point of the switch is that `/stats` does not move.
+
+def _request_lines(caplog) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.name == "ripple.request"]
+
+
+def _one_host_config(stub_factory, *, request_log: bool):
+    a = stub_factory(models=[stub_model_loaded("m1")])
+    hosts = [host_config("M5", a.url, node_id=a.state.node_id)]
+    return make_config(hosts, proxy=ProxyConfig(request_log=request_log))
+
+
+async def test_request_log_off_silences_the_lines_and_the_counters_keep_counting(
+        stub_factory, ripple_factory, caplog):
+    """Off: not one `ripple.request` line, and `/stats` counts as before.
+
+    Every call site of `log_request` is exercised, because each one passes the
+    flag itself: the streaming answer, the buffered one, and the refusal that
+    never reached a host.
+    """
+    caplog.set_level(logging.INFO)
+    harness = await ripple_factory(_one_host_config(stub_factory, request_log=False))
+
+    await harness.ok(chat_body("m1", prompt_for(0), turns=2))
+    assert (await harness.chat(chat_body("m1", prompt_for(1), turns=2,
+                                         stream=True))).status_code == 200
+    refused = await harness.chat(chat_body("no-such-model", prompt_for(2), turns=2))
+    assert refused.status_code >= 400, refused.text
+
+    assert _request_lines(caplog) == []
+    stats = await harness.stats()
+    assert stats["requests_ok"] == 2, stats
+    assert stats["errors_total"] == 1, stats
+
+
+async def test_request_log_on_writes_exactly_one_line_per_request(
+        stub_factory, ripple_factory, caplog):
+    """On (the default): one line per request, never two and never none."""
+    caplog.set_level(logging.INFO)
+    harness = await ripple_factory(_one_host_config(stub_factory, request_log=True))
+
+    await harness.ok(chat_body("m1", prompt_for(0), turns=2))
+    assert len(_request_lines(caplog)) == 1, _request_lines(caplog)
+    await harness.ok(chat_body("m1", prompt_for(1), turns=2))
+
+    lines = _request_lines(caplog)
+    assert len(lines) == 2, lines
+    for line in lines:
+        assert "model=m1" in line and "status=200" in line, line
+    assert (await harness.stats())["requests_ok"] == 2
+
+
+def test_a_host_key_keeps_194s_own_sentence(tmp_path):
+    """The root check runs first; a typo inside `hosts` is still #194's to name."""
+    typo = [{"name": "alpha", "addresses": ["http://127.0.0.1:8000"],
+             "wieght": 2}]
+    with pytest.raises(ConfigError, match=r"host alpha: unknown key 'wieght'") as exc:
+        load_config(write_config(tmp_path, hosts=typo))
+    # One report, in the host's words — not the root check's.
+    assert "top-level" not in str(exc.value)
