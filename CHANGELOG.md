@@ -3,6 +3,43 @@
 All notable changes to this project. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.3.0] - 2026-12-02
+
+0.3.0 is 0.3.0rc1 after a day on someone else's fleet. An operator ran the
+release candidate against the incident the memory-pressure mark was built for,
+and the mark did what this file says it does: at `0.72` on a host holding
+74.98 % of its ceiling, an embedding request that had co-located on that host
+went to the roomier node instead; with the mark unset it stayed, three times out
+of three. Three things he saw on the way are in this release — one defect, two
+sentences the manual was missing.
+
+### Fixed
+
+- **A stop ends within 15 s, whatever is still streaming** (issue #206). uvicorn
+  was started without `timeout_graceful_shutdown`, so SIGTERM stopped accepting
+  and then waited for the open connections — and a streaming completion never
+  closes by itself. On macOS `ripple shutdown` hid that behind its own 15 s
+  SIGKILL; under systemd nothing enforced it, and `systemctl restart` hung for
+  about fifteen minutes on live streams and jammed the unit's job queue. Both
+  paths now share one constant, `STOP_GRACE_SECONDS`: the server ends within it
+  on its own, and a stream still producing at the deadline is cut, not drained —
+  the trade the restart dialog has always warned about. `install.md` says so
+  where the stop commands are, for the operator who has no launchd.
+
+### Changed
+
+- **The manual says what the soak run taught** (GitHub #55). Two additions.
+  `used_bytes` is the engine's own pool counter, and the engine gives an
+  unloaded model's pages back late: a host can read as crowded while its model
+  list is already empty, and the pressure mark keeps steering new loads away for
+  as long as the estimate says the bytes are there — the conservative side it
+  exists for, not a defect. And the cold-prefill rate a migration is priced with
+  is measured by the running process and held in memory only, so a restart
+  empties the ledger and a node without its own `hosts[].pp_tps` is no
+  destination until traffic rebuilds the rate; the
+  `migrate no_curve … (no pp_tps on <node>)` line after a restart is that, not a
+  fault.
+
 ## [0.3.0rc1] - 2026-11-30
 
 A release candidate, published for testing. By the version table in

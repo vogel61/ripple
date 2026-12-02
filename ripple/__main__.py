@@ -15,6 +15,12 @@ from pathlib import Path
 from . import __version__
 from .config import Config, ConfigError, default_config_path, load_config
 
+# The stop bound lives in `service`, next to the `terminate()` that enforces it on
+# the launchd path; importing it here keeps one number instead of two. No cycle:
+# `service` reaches back into this module only inside a function (`cmd_start`),
+# never at import time.
+from .service import STOP_GRACE_SECONDS
+
 #: `ripple <word>` — the first-run commands. Each module owns its own flags and
 #: returns an exit code; `main()` only decides which one runs.
 FIRST_RUN_WORDS = ("init", "discover", "doctor")
@@ -150,6 +156,17 @@ def run_foreground(cfg: Config) -> int:
     `deploy/start-ripple.command` ends up in, and what `ripple` alone runs when
     no launchd job owns the service (#121). One function, so the three cannot
     drift apart.
+
+    A SIGTERM ends the process within `STOP_GRACE_SECONDS` (15 s), whatever is
+    still open: `timeout_graceful_shutdown` is passed to uvicorn, whose default
+    is no bound at all — it would stop accepting and then wait for the open
+    connections, and a streaming (SSE) completion never closes on its own. A
+    stream that is still producing when the 15 s run out is **cut, not drained**.
+    That is the same trade `ripple shutdown` has always made on macOS (SIGTERM,
+    then SIGKILL after 15 s) and the one the restart confirmation dialog warns
+    about; it is also what a supervised restart exits hard for
+    (`proxy._hard_exit`). A unit under systemd therefore needs no
+    `TimeoutStopSec` of its own.
     """
     import uvicorn
     from .proxy import Ripple
@@ -170,8 +187,15 @@ def run_foreground(cfg: Config) -> int:
     # logged as `from=1.2.3.4` and answered 401). The one trust list is
     # `proxy.trusted_proxies`, applied in `Ripple.client_address`; uvicorn must
     # not decide this behind it.
+    # `timeout_graceful_shutdown=STOP_GRACE_SECONDS` (#206): the same 15 s
+    # `terminate()` allows before SIGKILL, so the bound holds on every path and
+    # not only under launchd. uvicorn's default is unbounded — a SIGTERM would
+    # stop accepting and then wait for the open connections, and an SSE stream
+    # never closes by itself; under systemd that hung `systemctl restart` for
+    # ~15 minutes. A stream still producing when the time is up is cut.
     uvicorn.run(app, host=cfg.listen_host, port=cfg.listen_port,
                 log_config=None, access_log=False, timeout_keep_alive=65,
+                timeout_graceful_shutdown=STOP_GRACE_SECONDS,
                 proxy_headers=False)
     return 0
 

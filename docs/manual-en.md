@@ -222,7 +222,14 @@ config value; it is measured from the traffic that actually ran.
   it is. The optimizer never guesses a rate between two measured points or beyond the
   last one.
 - **A price is needed as well.** `hosts[].pp_tps` — the node's measured cold-prefill
-  rate — prices the move. A node without one is never a destination (§4.4).
+  rate — prices the move. A node without one is never a destination (§4.4). The rate
+  the process prices with is the one it measured itself, from the requests it served
+  (`cold_pp_tps`), and that measurement wins over the configured `hosts[].pp_tps`
+  wherever it exists — but it is held in memory only, so a restart empties the ledger
+  and a node with no `hosts[].pp_tps` of its own has no price until traffic rebuilds
+  the rate: the `migrate no_curve … (no pp_tps on <node>)` line on the first requests
+  after a restart is that, not a defect. Set `hosts[].pp_tps` on a node that has to be
+  a destination from the first request.
 - **And the thread's size.** A thread whose prompt size was never recorded is not moved
   (`price_unknown`): a price of 0 would look free.
 
@@ -566,6 +573,14 @@ field where the value is `off`: **an empty field means off**, not *leave it
 alone*, so clearing it switches the preference off and the row's reset control
 brings the `config.yaml` value back. A value set at the page survives a restart
 in the runtime overlay over `config.yaml`; the file itself is never rewritten.
+
+A host can read as crowded while its model list is empty, and the estimate is what
+outlives the model there: `used_bytes` is the engine's own pool counter, and the
+engine gives an unloaded model's pages back late, so the figure holds its old value
+for minutes after the model has left the list. The `memory_pressure` mark keeps
+steering new loads away from that host for as long as the estimate says the bytes are
+there — which is the conservative side it exists for, because the pages may still be
+resident; it reads the estimate, never the model list.
 
 #### `ENTRY`, `WORKER`, and the location
 

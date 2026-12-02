@@ -540,7 +540,20 @@ def is_ripple_process(pid: int) -> bool:
     return bool(RIPPLE_CMDLINE.search(_command_of(pid)))
 
 
-def wait_port_free(port: int, seconds: float = 15.0) -> int | None:
+#: How long a stop may take, in whole seconds — the one number behind that
+#: promise (#206). `terminate()` waits this long for the port after SIGTERM and
+#: then sends SIGKILL; `__main__.run_foreground` hands the same value to uvicorn
+#: as `timeout_graceful_shutdown`, so the process ends within it on its own —
+#: under launchd, under systemd, or from a Ctrl-C. A stream still producing when
+#: the time is up is cut, not drained: exactly what `ripple shutdown` has always
+#: done, and the trade the restart confirmation dialog names
+#: (`proxy._hard_exit`). Typed once, so the two paths cannot drift apart.
+#: An int because that is what uvicorn declares for the keyword; `terminate()`
+#: takes it as a float, which an int is.
+STOP_GRACE_SECONDS = 15
+
+
+def wait_port_free(port: int, seconds: float = STOP_GRACE_SECONDS) -> int | None:
     """Wait until nothing listens on ``port``; the last holder's PID, or None."""
     deadline = time.monotonic() + seconds
     holder = listener_pid(port)
@@ -550,12 +563,15 @@ def wait_port_free(port: int, seconds: float = 15.0) -> int | None:
     return holder
 
 
-def terminate(pid: int, port: int, seconds: float = 15.0) -> None:
+def terminate(pid: int, port: int, seconds: float = STOP_GRACE_SECONDS) -> None:
     """SIGTERM one process and wait for its port; SIGKILL if it will not go.
 
     The PID is the one that *holds the port* — never a pattern match over the
     process table, which is how the old stop script could have missed the
-    process in this environment (see deploy/stop-ripple.command).
+    process in this environment (see deploy/stop-ripple.command). The 15 s
+    default is `STOP_GRACE_SECONDS`, the same bound uvicorn is given, so this
+    SIGKILL is the backstop and not the mechanism: the process is expected to be
+    gone before it fires.
     """
     try:
         os.kill(pid, signal.SIGTERM)

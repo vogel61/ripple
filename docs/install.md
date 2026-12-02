@@ -404,6 +404,10 @@ Both modes are supported and they do not fight over the port: with the launchd j
 
 The label and the port come from `RIPPLE_LABEL` (default `ai.ripple`) and `RIPPLE_PORT` (default: `listen_port` from the config), so a second instance on another port can be driven without touching the service. `RIPPLE_CONFIG`, `RIPPLE_PLIST` and `RIPPLE_UPDATE_SUITE` (the suite `update` runs, for tests) override the rest.
 
+### Stopping it under systemd (Linux)
+
+The process ends within 15 s of `SIGTERM`, open streams or not: the server is given the same 15 s that `ripple shutdown` allows before it sends `SIGKILL`. A unit therefore needs no `TimeoutStopSec` of its own, and `systemctl restart` returns in seconds even while a completion is streaming. A generation that is still producing when the 15 s run out is cut, not drained — the same trade the restart dialog warns about, because a stop that waits for an open SSE stream waits forever.
+
 ---
 
 ## 6. Point a client at it

@@ -2,7 +2,7 @@
 
 import sys as _sys
 
-__version__ = "0.3.0rc1"
+__version__ = "0.3.0"
 
 # The floor `pyproject.toml` declares, said in words instead of a SyntaxError.
 # `pip install` refuses an older interpreter on its own; this catches the other
