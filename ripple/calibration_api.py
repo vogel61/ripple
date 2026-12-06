@@ -534,7 +534,16 @@ async def _one_stream(client, host, model: str, prompt: str,
                     if not isinstance(choice, dict):
                         continue
                     delta = choice.get("delta")
-                    text = delta.get("content") if isinstance(delta, dict) else None
+                    if not isinstance(delta, dict):
+                        continue
+                    # A reasoning model decodes into `reasoning_content` and may
+                    # never write `content` inside the budget (#215): measured on
+                    # the live fleet, 128 completion tokens of which 128 were
+                    # reasoning and 0 content — the sweep counted no token, called
+                    # every level "no sample", and left the curve empty while the
+                    # node was decoding. The span is what a rate needs, whichever
+                    # of the two fields carries the text.
+                    text = delta.get("content") or delta.get("reasoning_content")
                     if not text:
                         continue
                     moment = time.perf_counter()
@@ -1038,13 +1047,23 @@ def build_router(ripple) -> APIRouter:
             return _conflict(f"{name} holds {held} bound thread(s); pass force=1 to "
                              f"calibrate anyway (that session may lose its prefix "
                              f"cache)")
-        # The model lock (issue #21): a calibration loads models on purpose, and
-        # the load would take a locked model's memory away. Checked here, before
-        # the plan touches the node and long before the job unloads anything, and
-        # not overridable by `force` — that flag is about a prefix cache.
-        locked = host.locked_loaded()
-        if locked:
-            return _conflict(engine.lock_refusal(name, locked) + not_overridable)
+        # The model lock (issue #21): a load calibration loads models on purpose,
+        # and the load would take a locked model's memory away. Checked here,
+        # before the plan touches the node and long before the job unloads
+        # anything, and not overridable by `force` — that flag is about a prefix
+        # cache.
+        #
+        # A decode sweep is not that job (#213): it loads nothing and unloads
+        # nothing, it streams requests at models that are already resident, and
+        # its own candidate filter below decides which ones. Refusing the node
+        # here made the curve unreachable on exactly the fleet that locks its
+        # models to keep them resident — the curve stays empty, the migration
+        # banner never goes away, and the only advice left is to unlock a 400 GB
+        # model. The lock is about eviction; a sweep does not evict.
+        if what != "curve":
+            locked = host.locked_loaded()
+            if locked:
+                return _conflict(engine.lock_refusal(name, locked) + not_overridable)
 
         plan = await _plan_for(host)
         if plan.error:
@@ -1053,20 +1072,29 @@ def build_router(ripple) -> APIRouter:
         # The sweep only measures what is already there: it loads nothing and
         # unloads nothing, so a model that is not resident is not a candidate
         # (measuring it would be the load job's business, and loading it here
-        # would evict whatever oMLX picks). A locked model is never touched —
-        # the guard above already refuses a node that has one, and this filter
-        # keeps the rule local to the sweep as well.
+        # would evict whatever oMLX picks). A locked model *is* a candidate
+        # (#213): the lock keeps it resident, and measuring it takes nothing
+        # away — those are the models that carry the traffic, so they are the
+        # ones whose curve matters.
+        #
+        # The candidate list comes from residency, not from `plan.models`
+        # (#214): the plan is what a *load* calibration would fetch, and it
+        # prefers models that are not loaded (that is the point of a load
+        # measurement). On a fleet that keeps its models resident, intersecting
+        # the two lists therefore left nothing at all — the curve could not be
+        # filled and the banner could not go away, on exactly the fleet that
+        # runs this proxy for a living.
         curve_models: list[str] = []
         if what in ("curve", "both"):
             residency = await _residency(host)
-            resident = {m.id for m in residency.values() if m.loaded}
-            locked_now = set(host.locked_loaded())
-            curve_models = [m.id for m in plan.models
-                            if m.id in resident and m.id not in locked_now
-                            and not is_utility_type(host.model_type(m.id))]
+            allow = host.cfg.models
+            curve_models = sorted(
+                m.id for m in residency.values()
+                if m.loaded and (not allow or m.id in allow)
+                and not is_utility_type(host.model_type(m.id)))
             if what == "curve" and not curve_models:
                 return _conflict(
-                    f"none of the models the plan would use are resident on {name}; "
+                    f"no resident model on {name} is one the fleet would serve; "
                     f"a decode sweep measures a model that is already loaded")
 
         job: dict[str, Any] = {

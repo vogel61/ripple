@@ -782,11 +782,13 @@ async def test_the_sweep_reuses_the_guards_of_the_load_job(stub_factory,
                                       headers=ADMIN)).status_code == 202
     await _wait_done(harness)
 
-    # a locked model: the sweep must never evict or unload one, and `force`
-    # does not override the lock
+    # a locked model: a *load* calibration must refuse, and `force` does not
+    # override the lock. A decode sweep is no longer refused here (#213): it
+    # loads nothing, and the locked model is the one worth measuring — that
+    # case has its own test in test_calibration_curve.py.
     harness.ripple.policy.set_lock("small")
     host.models["small"].loaded = True
-    refused = await harness.client.post("/admin/nodes/A/calibrate?what=curve&force=1",
+    refused = await harness.client.post("/admin/nodes/A/calibrate?what=load&force=1",
                                         headers=ADMIN)
     assert refused.status_code == 409, refused.text
     assert "small" in refused.json()["error"]["message"]
@@ -818,3 +820,32 @@ async def test_the_sweep_leaves_utility_models_alone(stub_factory, ripple_factor
     job = await _wait_done(harness)
     assert job["state"] == "done", job
     assert set(job["curve"]["results"]) == {"chat"}
+
+
+async def test_the_sweep_measures_what_is_resident_not_what_a_load_job_would_fetch(
+        stub_factory, ripple_factory, tmp_path):
+    """The candidates come from residency, not from the load plan (#214).
+
+    `plan.models` is the handful of models a *load* calibration picks, and it
+    prefers the ones that are not loaded — that is what a load measurement is
+    about. On a fleet that keeps its models resident, intersecting the plan with
+    residency therefore left nothing to measure: the curve stayed empty, the
+    migration banner could not go away, and the message blamed the operator's
+    locks. A sweep measures what the node serves.
+    """
+    a = stub_factory(models=[
+        StubModel(id="small", estimated_size=SMALL, loaded=False),
+        StubModel(id="mid", estimated_size=MID, loaded=False),
+        StubModel(id="big", estimated_size=BIG, loaded=True),
+    ])
+    harness = await ripple_factory(_cfg(tmp_path, [
+        host_config("A", a.url, node_id=_node_id(a))]))
+
+    started = await harness.client.post("/admin/nodes/A/calibrate?what=curve",
+                                        headers=ADMIN)
+    assert started.status_code == 202, started.text
+    assert started.json()["models"] == ["big"]
+
+    job = await _wait_done(harness)
+    assert job["state"] == "done", job
+    assert set(job["curve"]["results"]) == {"big"}

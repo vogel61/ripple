@@ -45,10 +45,13 @@ class FakeStreams:
     """
 
     def __init__(self, *, tokens: int = 6, delay: float = 0.01,
-                 gone_after: int | None = None) -> None:
+                 gone_after: int | None = None, field: str = "content") -> None:
         self.tokens = tokens
         self.delay = delay
         self.gone_after = gone_after
+        # Which delta field carries the text: a reasoning model streams
+        # `reasoning_content` and may never write `content` (#215).
+        self.field = field
         self.served = 0
         self.bodies: list[dict] = []
         self.prompts: list[str] = []
@@ -93,7 +96,8 @@ class _FakeResponse:
             for i in range(self.fake.tokens):
                 await asyncio.sleep(self.fake.delay)
                 chunk = {"id": "chunk", "object": "chat.completion.chunk",
-                         "choices": [{"index": 0, "delta": {"content": f"t{i} "},
+                         "choices": [{"index": 0,
+                                      "delta": {self.fake.field: f"t{i} "},
                                       "finish_reason": None}]}
                 yield f"data: {json.dumps(chunk)}\n\n".encode()
             final = {"id": "chunk", "object": "chat.completion.chunk",
@@ -505,3 +509,70 @@ async def test_what_both_runs_the_load_half_then_the_sweep(stub_factory,
     assert len((await _get(harness))["samples"]) == 2
     stored = CurveStore.load(tmp_path / "curve.json")
     assert sorted(stored.points(a.state.node_id, "big")) == [1.0, 2.0]
+
+
+async def test_a_locked_model_is_exactly_what_a_sweep_measures(stub_factory,
+                                                               ripple_factory,
+                                                               tmp_path):
+    """A lock keeps a model resident; a sweep takes nothing away (#213).
+
+    The lock guard exists so a *load* calibration cannot evict a pinned model.
+    Applied to a decode sweep it refused the one job that loads nothing — so on
+    a fleet that locks its models to keep them resident the curve stayed empty
+    for good, and the filter behind the guard dropped the same models, which are
+    the ones carrying the traffic. The sweep measures them; the load half still
+    refuses.
+    """
+    a = stub_factory(models=_two_models())
+    fake = FakeStreams(tokens=6, delay=0.01)
+    harness = await ripple_factory(_cfg(tmp_path, [
+        host_config("A", a.url, node_id=a.state.node_id)], levels=2, samples=1))
+    harness.ripple.proxy_client = fake
+    harness.ripple.policy.set_lock("small")
+    assert "small" in harness.host("A").locked_loaded()
+
+    started = await _post(harness, what="curve")
+    assert started.status_code == 202, started.text
+    assert "small" in started.json()["models"]
+    assert started.json()["unloads"] == [] and started.json()["evicts"] == []
+
+    job = await _wait_job(harness)
+    assert job["state"] == "done", job
+    assert [row["state"] for row in job["curve"]["levels"]] == ["done", "done"]
+    assert all(row["rate"] and row["rate"] > 0 for row in job["curve"]["levels"])
+    # Measured, not moved: the locked model answered, and nothing was loaded.
+    assert "small" in set(fake.models), fake.models
+    assert a.state.load_calls == [] and a.state.unload_calls == []
+
+    # The load half still refuses, with the model named, and `force` is no help.
+    refused = await harness.client.post("/admin/nodes/A/calibrate?what=load&force=1",
+                                        headers=ADMIN)
+    assert refused.status_code == 409, refused.text
+    assert "small" in refused.json()["error"]["message"]
+
+
+async def test_a_reasoning_model_is_measured_through_its_reasoning_deltas(
+        stub_factory, ripple_factory, tmp_path):
+    """DeepSeek decodes into `reasoning_content` and may never write `content`.
+
+    Measured on the live fleet (#215): 128 completion tokens, 128 of them
+    reasoning, zero `content` deltas — the sweep counted no token, called every
+    level "no sample", and left the curve empty while the node decoded at
+    55 tok/s. The rate needs a span, not a particular field.
+    """
+    # Two usable models: the *load* plan needs that many, and both are resident
+    # so the sweep measures them.
+    a = stub_factory(models=_two_models())
+    fake = FakeStreams(tokens=6, delay=0.01, field="reasoning_content")
+    harness = await ripple_factory(_cfg(tmp_path, [
+        host_config("A", a.url, node_id=a.state.node_id)], levels=2, samples=1))
+    harness.ripple.proxy_client = fake
+
+    started = await _post(harness, what="curve")
+    assert started.status_code == 202, started.text
+
+    job = await _wait_job(harness)
+    assert job["state"] == "done", job
+    assert [row["state"] for row in job["curve"]["levels"]] == ["done", "done"]
+    assert all(row["rate"] and row["rate"] > 0 for row in job["curve"]["levels"]), \
+        job["curve"]["levels"]

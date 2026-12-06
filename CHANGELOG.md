@@ -3,6 +3,37 @@
 All notable changes to this project. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.3.2] - 2026-12-06
+
+### Fixed
+
+- **A decode sweep could not fill the curve on a fleet that keeps its models
+  resident** (issues #213, #214, #215). Three separate guards refused the same
+  run, each for its own reason, and each was measured on the live fleet before it
+  was changed.
+
+  The lock guard refused a node that had a locked model loaded — although a
+  *decode* sweep loads nothing and unloads nothing, and the lock exists to keep a
+  model from being evicted. `force=1` could not help: that flag is about a prefix
+  cache. The guard now applies to load calibrations only, and a locked model is a
+  valid sweep candidate, because it is the model that carries the traffic and
+  therefore the one whose curve matters (#213).
+
+  The candidate list was built from `plan.models` — what a *load* calibration
+  would fetch, which by design prefers models that are not loaded — and then
+  intersected with what is resident. On a fleet that pins its models that
+  intersection is empty: the run stopped with "none of the models the plan would
+  use are resident" while four models were loaded (#214). The list now comes from
+  residency itself, filtered to the models the fleet serves and without the
+  utility types.
+
+  The stream reader counted only `delta["content"]`, and a reasoning model decodes
+  into `delta["reasoning_content"]`. Measured on the live fleet: 128 completion
+  tokens of which 128 were reasoning and 0 content, so every level reported "no
+  sample", the curve stayed empty, and `migration.ready` could never become
+  `ready` — the dashboard kept the "Thread migration cannot fire" banner while the
+  nodes were decoding at full speed (#215).
+
 ## [0.3.1] - 2026-12-06
 
 ### Fixed
