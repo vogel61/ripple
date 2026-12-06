@@ -450,6 +450,16 @@ function rendered() {
   };
   api.loadSetHideIdle(false);    // back to the default view for the other parts
 
+  /* The migration banner (#210): `fixture.migration` names the states to
+     render, and each is the same payload with another `migration` object. The
+     test then reads the banner the page would show, in every state the
+     contract allows — no second copy of the sentence in the test. */
+  for (const [name, m] of Object.entries(fixture.migration || {})) {
+    const view = JSON.parse(JSON.stringify(fixture.healthz));
+    view.migration = m;
+    parts['banners_' + name] = api.renderBanners(view);
+  }
+
   /* The model policy (#11): the fixture says which (host, model) pair carries
      which level; the stub copies it into /healthz the way the backend does —
      `policy` on the row, `dispatch` false for both levels. */

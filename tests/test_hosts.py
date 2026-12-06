@@ -22,7 +22,9 @@ from __future__ import annotations
 import logging
 
 from ripple.config import HostConfig, PlacementConfig
-from ripple.hosts import CURVE_MIN_BUCKETS, HostRuntime
+from ripple.curve import CurveStore
+from ripple.hosts import (CURVE_FLUSH_SECONDS, CURVE_MIN_BUCKETS, PHASE_PP, PHASE_TG,
+                          RATE_MAX_AGE_SECONDS, HostRuntime)
 
 from tests.support import (closed_port, host_config, host_row, make_config,
                            stub_model_loaded)
@@ -282,6 +284,178 @@ def test_a_model_without_a_curve_has_no_load_and_no_capability() -> None:
     assert h.capability_rate("qwen") is None
     assert h.relative_load("qwen") is None
     assert h.curve(model="deepseek") == {}
+
+
+# ---------------------------------------------------------------------------
+# The curve survives a restart (issue #210)
+#
+# The ring is an hour of memory; a restart empties it, and `decide_migration`
+# then had no `rate_h(5)` to price a move with — `no_curve src n=5`, for as long
+# as it took the node to run the same model three times at the same concurrency.
+# The store fills that hole, and these tests pin the two halves of the promise:
+# the merge is live-first, and a fresh process prices from the file.
+# ---------------------------------------------------------------------------
+def test_the_curve_merges_the_ring_over_the_persisted_store(tmp_path):
+    """Live wins per level, the file fills the rest — and only for that model."""
+    import time
+    store = CurveStore(tmp_path / "curve.json")
+    store.record("N", "qwen", 1, 60.0, 9)       # stale: the ring knows better now
+    store.record("N", "qwen", 5, 30.0, 3)       # the ring never saw n = 5
+    h = _bare_host()
+    h.curve_store = store
+    _seed(h, "qwen", {1: 77.4}, base=time.time())
+
+    assert h.curve(model="qwen") == {1.0: 77.4, 5.0: 30.0}
+    assert h.curve_levels("qwen") == [1, 5]
+    # A model the store says nothing about stays empty: the merge must not leak
+    # one model's price into another's decision.
+    assert h.curve(model="deepseek") == {}
+    assert h.curve_levels("deepseek") == []
+
+
+def test_without_a_model_the_persisted_curve_means_across_models(tmp_path):
+    """The node's own answer stays what `/healthz` always reported: a mean.
+
+    A level the ring has no point for is filled from the file, and the file
+    knows two models there — so the level is the plain mean of both, exactly the
+    way the live curve means buckets of different models. A level the ring *did*
+    measure stays the ring's answer: the merge adds levels, it does not rewrite
+    the ones the live curve already reports.
+    """
+    import time
+    store = CurveStore(tmp_path / "curve.json")
+    store.record("N", "qwen", 1, 77.4, 3)
+    store.record("N", "deepseek", 1, 12.0, 3)
+    h = _bare_host()
+    h.curve_store = store
+    _seed(h, "qwen", {2: 60.0}, base=time.time())
+
+    assert h.curve() == {1.0: 44.7, 2.0: 60.0}
+    assert h.curve_levels() == [1, 2]
+
+
+def test_capability_rate_survives_a_restart(tmp_path):
+    """A new process, an empty ring, and the file still prices the node.
+
+    This is the reported failure: `relative_load` divides by `rate_h(1)`, and
+    after a restart that denominator was `None` until the node had decoded again.
+    The fresh `HostRuntime` below shares nothing with the one that measured —
+    only the file.
+    """
+    path = tmp_path / "curve.json"
+    before = CurveStore(path)
+    before.record("N", "qwen", 1, 77.4, 6)
+    assert before.save() is True
+
+    h = _bare_host()                    # a fresh process: empty ring, same file
+    h.curve_store = CurveStore.load(path)
+    h.metrics["qwen"] = {"tg_tps": 64.7, "tg_samples": 5}
+
+    assert h.series_ring.points() == []
+    assert h.capability_rate("qwen") == 77.4
+    assert h.relative_load("qwen") == 0.1641
+
+
+def test_a_tick_files_the_rings_curve_into_the_store(tmp_path):
+    """The feedback loop: what the ring measures reaches the file, by itself.
+
+    Without this the store would only ever be filled by a calibration run, and
+    the live curve — the one the optimizer is supposed to decide on — would
+    still die with the process.
+    """
+    import time
+    path = tmp_path / "curve.json"
+    h = _bare_host()
+    h.curve_store = CurveStore(path)
+    base = time.time()
+    _seed(h, "qwen", {1: 77.4, 2: 60.0}, base=base)
+    h.metrics["qwen"] = {"tg_tps": 77.4, "tg_samples": 5}
+    h.phases["qwen"] = {"tg": 1}
+
+    h._sample_series(now=base)
+
+    points = h.curve_store.points("N", "qwen")
+    assert points[1.0].rate == 77.4
+    assert points[1.0].samples == CURVE_MIN_BUCKETS + 1   # the tick's own bucket
+    assert points[2.0].rate == 60.0
+    assert path.is_file()
+
+
+def test_a_second_tick_inside_the_minute_records_nothing(tmp_path):
+    """The throttle is per (host, model): a 5 s bucket is not worth a write."""
+    import time
+    path = tmp_path / "curve.json"
+    h = _bare_host()
+    h.curve_store = CurveStore(path)
+    clock = [1_000.0]
+    h.monotonic = lambda: clock[0]
+    # A minute in the past: the ring's window ends at the wall clock, and a
+    # bucket stamped in the future is not in it yet.
+    base = time.time() - 60
+    _seed(h, "qwen", {1: 77.4}, base=base)
+    h.metrics["qwen"] = {"tg_tps": 77.4, "tg_samples": 5}
+    h.phases["qwen"] = {"tg": 1}
+    h._sample_series(now=base)
+
+    # A level the ring learns about after the first flush, one second later.
+    for step in range(CURVE_MIN_BUCKETS):
+        h.series_ring.add("qwen", 3.0, 45.0, now=base + 10 + step * 5)
+    clock[0] += 1.0
+    h._sample_series(now=base + 1)
+    assert 3.0 not in h.curve_store.points("N", "qwen")
+
+    # Past the window the same level is filed.
+    clock[0] += CURVE_FLUSH_SECONDS
+    h._sample_series(now=base + 25)
+    assert h.curve_store.points("N", "qwen")[3.0].rate == 45.0
+
+
+def test_a_stable_level_is_not_rewritten(tmp_path):
+    """Only news is recorded: a level that did not move is already on disk."""
+    import time
+    h = _bare_host()
+    h.curve_store = CurveStore(tmp_path / "curve.json")
+    clock = [1_000.0]
+    h.monotonic = lambda: clock[0]
+    base = time.time() - 120
+    _seed(h, "qwen", {1: 77.4}, base=base)
+    h.metrics["qwen"] = {"tg_tps": 77.4, "tg_samples": 5}
+    h.phases["qwen"] = {"tg": 1}
+    h._sample_series(now=base)
+    first = h.curve_store.points("N", "qwen")[1.0]
+
+    # The next tick a minute later adds one more bucket at the same rate: the
+    # level is visible to the ring, and the flush still has nothing new to say.
+    clock[0] += CURVE_FLUSH_SECONDS
+    h._sample_series(now=base + 60)
+    again = h.curve_store.points("N", "qwen")[1.0]
+
+    # Same measurement, so neither the rate nor the sample count moved — a
+    # second record would claim a `measured_at` for a number nobody re-measured.
+    assert again.rate == first.rate
+    assert again.samples == first.samples
+    assert again.measured_at == first.measured_at
+
+
+async def test_the_fleet_hands_its_one_store_to_every_host():
+    """One store, one file: two writers would each drop the other's nodes.
+
+    The wiring is the feature — a host without the store is a host whose curve
+    still dies with the process — so it is asserted where it is made.
+    """
+    from pathlib import Path
+
+    from ripple.hosts import Fleet
+    from ripple.stats import Stats
+
+    cfg = make_config([host_config("A", "http://127.0.0.1:1"),
+                       host_config("B", "http://127.0.0.1:2")])
+    fleet = Fleet(cfg, Stats())
+    try:
+        assert fleet.curves.path == Path(cfg.placement.curve_file).expanduser()
+        assert [h.curve_store for h in fleet.hosts] == [fleet.curves, fleet.curves]
+    finally:
+        await fleet.client.aclose()
 
 
 # ---------------------------------------------------------------------------
@@ -901,3 +1075,196 @@ async def test_healthz_says_false_null_and_empty_for_a_plain_host(
     assert row["world_size"] is None
     assert row["members"] == []
     assert row["identity_ok"] is True
+
+
+# ---------------------------------------------------------------------------
+# 8. A non-streaming request leaves `pp` when its prefill is over (issue #211)
+#
+# Measured on 05.12.2026: a client sent five non-streaming requests with a tiny
+# prompt and `max_tokens` set to the whole context window. Each ran for ~68
+# minutes. RIPPLE reported `pp` for all of it — the dashboard blinked the model
+# cell yellow for an hour while oMLX decoded at 73 tok/s — because the only end
+# of `pp` was a first token, and a non-streaming request never reports one.
+#
+# The phase now carries an estimate (`prompt_tokens / pp_tps`, with a fallback):
+# once it has passed, the request is decoding, whatever the transport says. The
+# counters are untouched, so `end_phase(model, PHASE_PP)` still balances them.
+# ---------------------------------------------------------------------------
+def _clocked_host(start: float = 1_000.0) -> tuple[HostRuntime, list[float]]:
+    """A bare host whose monotonic clock a test moves by hand."""
+    h = _bare_host()
+    clock = [start]
+    h.monotonic = lambda: clock[0]
+    return h, clock
+
+
+def test_a_non_streaming_request_reports_tg_once_its_prefill_estimate_passed() -> None:
+    """Past the estimate the request is decoding — no first token needed."""
+    h, clock = _clocked_host()
+    h.begin_phase("qwen", prefill_seconds=4.0)
+
+    assert h.model_phase("qwen") == PHASE_PP
+    assert h._model_streams("qwen") == 1
+
+    clock[0] += 3.9
+    assert h.model_phase("qwen") == PHASE_PP, "still inside its estimate"
+
+    clock[0] += 0.2
+    assert h.model_phase("qwen") == PHASE_TG, "the estimate is over: decoding"
+    # The stream count is the request count in both phases — it is the client
+    # waiting either way, and the tachograph's `n` must not drop to 0.
+    assert h._model_streams("qwen") == 1
+    assert h.model_inflight("qwen") == 1
+
+    # The proxy keeps calling `end_phase(model, PHASE_PP)` for a non-streaming
+    # request (proxy.py), so that call has to balance a reclassified counter.
+    h.end_phase("qwen", PHASE_PP)
+    assert h.model_phase("qwen") is None
+    assert h.phases == {}
+    assert h._prefill_deadlines == {}
+
+
+def test_a_request_inside_its_estimate_still_reports_pp_until_it_ends() -> None:
+    """The short request is unchanged: `pp`, then nothing."""
+    h, clock = _clocked_host()
+    h.begin_phase("qwen", prefill_seconds=4.0)
+    clock[0] += 1.0
+    assert h.model_phase("qwen") == PHASE_PP
+    h.end_phase("qwen", PHASE_PP)
+    assert h.model_phase("qwen") is None
+
+    # Without an estimate the old meaning holds for as long as the request
+    # runs: `begin_phase(model)` is the pre-#211 call and must not change.
+    h.begin_phase("qwen")
+    clock[0] += 3600.0
+    assert h.model_phase("qwen") == PHASE_PP
+    h.end_phase("qwen", PHASE_PP)
+    assert h.model_phase("qwen") is None
+
+
+def test_a_streaming_request_still_hands_over_on_its_first_token() -> None:
+    """The estimate is a ceiling, not a replacement: a first token wins."""
+    h, clock = _clocked_host()
+    h.begin_phase("qwen", prefill_seconds=30.0)
+    clock[0] += 1.0
+    assert h.model_phase("qwen") == PHASE_PP
+    h.note_first_token("qwen")
+    assert h.model_phase("qwen") == PHASE_TG
+    clock[0] += 300.0                       # long decode: nothing to expire
+    assert h.model_phase("qwen") == PHASE_TG
+    h.end_phase("qwen", PHASE_TG)
+    assert h.model_phase("qwen") is None
+    assert h.phases == {} and h._prefill_deadlines == {}
+
+
+def test_the_phase_counters_do_not_leak_over_many_cycles() -> None:
+    """Every deadline dies with its request: 500 begin/end cycles leave nothing.
+
+    A leak here would be the worst kind — an entry in `phases` keeps a model on
+    the dashboard for ever, and an entry in `_prefill_deadlines` would make a
+    later request report `tg` before it ever ran.
+    """
+    h, clock = _clocked_host()
+    for i in range(500):
+        h.begin_phase("qwen", prefill_seconds=0.5)
+        clock[0] += 1.0
+        assert h.model_phase("qwen") == PHASE_TG
+        h.end_phase("qwen", PHASE_PP)
+
+    # A mixed cycle: two requests, one streaming, one reclassified, both ended
+    # in the phase they were counted in.
+    h.begin_phase("qwen", prefill_seconds=0.5)
+    h.begin_phase("qwen", prefill_seconds=60.0)
+    h.note_first_token("qwen")              # the oldest deadline leaves here
+    clock[0] += 120.0
+    assert h.model_phase("qwen") == PHASE_TG
+    h.end_phase("qwen", PHASE_TG)
+    h.end_phase("qwen", PHASE_PP)
+
+    assert h.phases == {}
+    assert h._prefill_deadlines == {}
+    assert h.model_phase("qwen") is None
+    assert h.model_inflight("qwen") == 0
+
+
+# ---------------------------------------------------------------------------
+# 9. The ring files only fresh rates (issue #211)
+#
+# `tg_tps` is an EMA fed at completion. A model running one long non-streaming
+# generation has a rate from the last *finished* request, and `_sample_series`
+# filed it every tick as if it were a measurement of this bucket — three clean
+# buckets made it a level, and since #210 `_flush_curve()` persisted it with
+# `source=live`. The rate is now only sampled while it is younger than
+# `RATE_MAX_AGE_SECONDS`; `n` alone is still a sample, like `n = 0`.
+# ---------------------------------------------------------------------------
+def test_a_stale_ema_files_n_but_no_rate() -> None:
+    """The 68-minute generation: `n = 1`, no rate, and no level in the store."""
+    import time
+
+    h = _bare_host()
+    base = time.time()
+    h.metrics["qwen"] = {"tg_tps": 25.0, "tg_samples": 9,
+                         "measured_at": base - RATE_MAX_AGE_SECONDS - 1}
+    h.phases["qwen"] = {"pp": 1}
+
+    h._sample_series(now=base)
+
+    entry = h.series_ring.digest(10, now=base)[0]
+    assert entry["n"][-1] == 1, "the stream is real and must be drawn"
+    assert entry["per_thread"][-1] is None, "but no rate was measured for it"
+    assert entry["total"][-1] is None, "a gap, not a zero"
+    assert h.curve_levels("qwen") == []
+
+    # Just inside the bound the same EMA is still a measurement.
+    h.metrics["qwen"]["measured_at"] = base - RATE_MAX_AGE_SECONDS + 1
+    h._sample_series(now=base)
+    entry = h.series_ring.digest(10, now=base)[0]
+    assert entry["per_thread"][-1] == 25.0
+
+
+def test_a_stale_rate_cannot_become_a_curve_level(tmp_path) -> None:
+    """Three clean buckets of a stale EMA are not `rate_h(1)` — and never a file.
+
+    This is the failure from the issue: the ring held `(n = 1, rate = 25)` for
+    an hour, the level looked measured, and `curve.json` was written with it.
+    """
+    import time
+
+    path = tmp_path / "curve.json"
+    h = _bare_host()
+    h.curve_store = CurveStore(path)
+    clock = [1_000.0]
+    h.monotonic = lambda: clock[0]
+    base = time.time()
+    _seed(h, "qwen", {1: 25.0}, base=base)
+    h.metrics["qwen"] = {"tg_tps": 25.0, "tg_samples": 9,
+                         "measured_at": base - 3600}
+    h.phases["qwen"] = {"pp": 1}
+
+    # The ring still has the three buckets the fixture wrote, but the rate
+    # behind them is an hour old: not a level, live or persisted.
+    assert h.curve(model="qwen") == {}
+    assert h.curve_levels("qwen") == []
+
+    h._sample_series(now=base)
+    h._sample_series(now=base + 1)
+    assert h.curve_store.points("N", "qwen") == {}
+    assert not path.exists() or h.curve_store.points("N", "qwen") == {}
+
+
+def test_a_fresh_rate_is_still_sampled_and_still_priced() -> None:
+    """The guard must not cost the normal case: a fresh EMA is a measurement."""
+    import time
+
+    h = _bare_host()
+    base = time.time()
+    _seed(h, "qwen", {1: 77.4}, base=base)
+    h.metrics["qwen"] = {"tg_tps": 77.4, "tg_samples": 9,
+                         "measured_at": base - 1}
+    h.phases["qwen"] = {"tg": 1}
+
+    h._sample_series(now=base)
+
+    entry = h.series_ring.digest(10, now=base)[0]
+    assert entry["per_thread"][-1] == 77.4
+    assert h.curve_levels("qwen") == [1]

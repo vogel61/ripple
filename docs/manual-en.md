@@ -125,6 +125,17 @@ OK   dashboard  http://127.0.0.1:8010: /healthz 200, dashboard page 7.3 kB, 1/1 
 OK   completion DeepSeek-V4.1-Flash-1017-oQ4e-mtp answered in 3661 ms via node-a
 ```
 
+One check is about a feature rather than the installation: `curve` asks whether the
+measured concurrency curve carries the levels a move would be priced at (§4.2). It
+is `SKIP` when `placement.rebind.enabled` is false, or when fewer than two enabled
+nodes could receive a thread — a move needs a destination, so a fleet that cannot
+move has nothing to calibrate — and it is `SKIP` as well when no model is declared
+on two enabled nodes. It is `WARN` while levels are missing, naming the host, the
+model and the levels, and `OK` when the curve file carries everything the fleet
+needs. On a fresh fleet whose nodes share a model, `WARN` is the honest verdict:
+routing works, only the balancing cannot fire yet, and the line says which node to
+sweep.
+
 `--json` prints the same report as data. The full check list, and what each one
 asks, is in [`install.md`](install.md) §4.
 
@@ -210,13 +221,29 @@ config value; it is measured from the traffic that actually ran.
   level the node ever ran at). A level exists once **at least 3 clean buckets** agree
   on it: one bucket is an anecdote, and the optimizer must not divide by an anecdote.
 - **How long that takes.** Three 5-second buckets at the same concurrency — about 15
-  seconds of decode per node and model **per level**. A level the fleet never ran is
-  simply absent, and one move needs up to four of them: `n` and `n−1` on the source,
-  `m` and `m+1` on the destination.
-- **No calibration produces it.** `Calibrate` (§6.3) times how long a node takes to
-  *load* a model — the ETA on the card. It says nothing about decode rate, and no
-  sweep is run for the optimizer's sake. A fresh installation therefore moves nothing
-  until its nodes have decoded under real traffic; that is the contract, not a defect.
+  seconds of decode per node and model **per level**. A level the fleet never ran, and
+  nobody swept, is simply absent, and one move needs up to four of them: `n` and `n−1`
+  on the source, `m` and `m+1` on the destination.
+- **Where it survives.** Since #210 the ring is not the only copy. Every level the ring
+  can price is also written to `~/.ripple/curve.json` (`placement.curve_file`), keyed
+  node → model → level — the node key is its verified `node_id` where it has one, its
+  configured name otherwise — with one point per level: `rate`, `samples`,
+  `measured_at` and `source` (`live` for a point the ring produced, `calibration` for
+  one a sweep did). `HostRuntime.curve(model)` merges the two: the live ring wins per
+  level, the file fills the levels the ring has none for, and the decision reads the
+  merge unchanged. A level still needs its three clean buckets *in the ring*; a level
+  only the file knows needs none, because it was measured once already. Live traffic
+  keeps the stored points current — the mean over the window and its sample count, at
+  most once a minute per node and model — so the file ages with the machine instead of
+  freezing at the day it was written. The write is atomic and `0600`; a missing file
+  is an empty curve, and a corrupt one is refused with a sentence and left exactly as
+  it was found.
+- **A sweep can produce it.** The decode half of a calibration (§6.3, `what=curve`)
+  streams a fixed prompt at `n = 1 … placement.curve.levels` and stores
+  `source: calibration` points. That is the answer for a level the fleet does not reach
+  on its own — a fifth concurrent stream on a fleet that rarely runs four. Before
+  #210 there was no such run at all, and a restart threw away the only copy there was:
+  `no_curve` for hours after every deploy.
 - **Nothing is interpolated or extrapolated.** A missing level makes the move
   unevaluable rather than approximate: the reason is `no_curve` and the fleet stays as
   it is. The optimizer never guesses a rate between two measured points or beyond the
@@ -232,6 +259,22 @@ config value; it is measured from the traffic that actually ran.
   a destination from the first request.
 - **And the thread's size.** A thread whose prompt size was never recorded is not moved
   (`price_unknown`): a price of 0 would look free.
+
+**When the curve is incomplete, the fleet says so.** A healthy fleet can be unable to
+move a single thread, and that used to live only in the log. Since #210 `/healthz`
+carries a top-level `migration` object — `ready` (`none`, `partial` or `ready`), one
+`reason` sentence, `enabled`, and `missing` (host → model → the levels that are absent)
+— the dashboard prints `Thread migration cannot fire: {reason}` above the cards
+whenever rebinding is enabled and the verdict is not `ready` (§5.1), and `ripple doctor`
+has a `curve` check with the same sentence (§3.2). The reason names the first host, the
+model and the levels it lacks (`1-4`, or `5` above the floor), so it points at the node
+to calibrate.
+
+Filling the gap is a decode sweep (§6.3, `what=curve`) — `ripple calibrate --curve` from
+a terminal, or the endpoint it calls; when the level that is missing lies above
+`placement.curve.levels` — a thread count the fleet really runs beyond the configured
+floor — raise that key too, because the sweep measures exactly `1 … levels` and will
+never produce a level it was not asked for.
 
 ### 4.3 What you see
 
@@ -306,6 +349,15 @@ All under `placement` in `config.yaml`; a change needs a restart.
 | `rebind.safety_factor` | `1.5` | The gain must exceed the prefill cost by this factor. `1.0` would accept a move that only breaks even; the margin is the point, because the cost is paid in full and the gain is an estimate. |
 | `rebind.per_thread_cooldown_seconds` | `600` | After a move the thread is out of the candidate list for this long — a flap guard: a thread that just paid its prefill must not pay it again ten seconds later. |
 | `rebind.default_pp_tps` | `0.0` | A fallback price for nodes without their own `pp_tps`. `0` means **not measured**, not infinitely fast: it prices nothing, so those nodes are never destinations. With `0` and no node carrying its own rate, the optimizer is on and has no destination at all — `ripple doctor` warns about exactly that and the start-up log repeats the sentence (`#81`). |
+| `curve.levels` | `4` | The floor of concurrency levels the optimizer expects on every candidate host, and the range a decode sweep measures: `n = 1 … levels` and no further. A fleet that really runs more streams than this on one node should raise it, or the level can only come from live traffic — the readiness reason says so by name. The rest of the sweep's shape (`samples_per_level`, `prompt_tokens`, `max_tokens`) is in §6.3. |
+| `max_tokens_default` | `0` | The ceiling RIPPLE writes into a request that names none. `0` sends nothing and leaves the decision to the node — which is the default, because most clients never name one and oMLX reads a missing `max_tokens` as the model's whole context window: substituting a value would cut the answers of the majority. Set it (e.g. `16384`) when a client that hangs up *invisibly* (a dead NAT, no FIN) must not be able to decode for an hour; the ordinary hang-up is already handled by the watcher below. A client that sets its own value keeps it, and a value above the model's context length is answered `400`. |
+
+**A client that hangs up takes its generation with it.** RIPPLE races every upstream
+send against the client connection; when the client goes away the upstream request is
+cancelled, the node aborts the generation, and the slot is free at once. The request
+log says so (`status=499 note=client_gone after 0.6s`) instead of recording a
+completion nobody received. Before `#212` a client with a 120 s timeout could leave a
+node decoding for an hour.
 
 Two more conditions are not knobs but explain most skips: the destination must already
 have the model **loaded** (a cold load on top of a prefill never pays), and the cost
@@ -361,20 +413,24 @@ Six tabs, in the order the page numbers them:
 | **6 Operations** | The six operator actions, and the parameters in force. |
 | **7 Nodes** | Which machines serve the fleet — add one by address, take one out with a drain. |
 
-**The update hint (issue #123).** Once per start — in the background, after the
-page is already answering — RIPPLE asks the public GitHub releases API whether a
-newer release exists. If one does, the line under the masthead's tagline says so
-in the page's language and names the command: `ripple update`. It is a link to
-the release page and nothing more: RIPPLE downloads and installs nothing, and
-the command it names runs the test suite before it restarts anything.
+**The update hint (issue #123).** Once a day — and once right after the start,
+in the background, after the page is already answering — RIPPLE asks the public
+GitHub releases API whether a newer release exists. If one does, the line under
+the masthead's tagline says so in the page's language and names the command:
+`ripple update`. It is a link to the release page and nothing more: RIPPLE
+downloads and installs nothing, and the command it names runs the test suite
+before it restarts anything. The interval is `update.interval_hours` (24 by
+default); a fleet that runs for weeks therefore hears about a release published
+after its start, without a restart.
 
 The hint only ever points forward. A checkout that is *newer* than the last
 public release — the normal state of the internal forge branch — reads `current`
 and shows nothing, and a check that cannot answer (no internet, a timeout, no
 release published yet) is a silent `unknown`: no warning in the log, no line in
-the header. `update.check: false` in `config.yaml` turns the request off
-entirely, for a machine that has no internet and should not spend a timeout on
-it every start. The result is in `GET /healthz` → `update`
+the header. A pre-release counts as older than its final, so an operator running
+`0.3.0rc1` is told when `0.3.0` lands. `update.check: false` in `config.yaml`
+turns the request off entirely, for a machine that has no internet and should not
+spend a timeout on it every start. The result is in `GET /healthz` → `update`
 (`state`, `latest`, `url`, `checked_at`), next to `version`.
 
 The last tab is the only one that changes the fleet itself rather than something
@@ -427,6 +483,15 @@ white drop, because the node is still there and only running out; `disabled` is
 the outline of the `degraded` triangle in grey, because it is the same node,
 only switched off deliberately and with a way back.
 
+**A banner when the fleet cannot move.** Above the cards, when rebinding is on and the
+curve is not complete, one banner reads `Thread migration cannot fire: …` and finishes
+with the reason from `/healthz → migration.reason` — the same sentence `ripple doctor`
+prints (§3.2). It is there because every number on the page can be fine while the
+optimizer is dead; nothing is shown when rebinding is off (`enabled: false` is a
+choice) or when the verdict is already `ready`.
+
+![The banner: migration cannot fire](images/manual-migration-banner.png)
+
 **One card per node.** Reading a card from the top:
 
 - the **name**, the **state chip**, `role · site` — `ENTRY · HUB` on node-a,
@@ -438,11 +503,13 @@ only switched off deliberately and with a way back.
 - the **memory bar** — see below;
 - a **loading line** while a model is being loaded, with the model, its size and
   an estimate of the remaining time;
-- five **metrics** of equal width: `inflight` against `max_inflight` (and the
+- six **metrics** of equal width: `inflight` against `max_inflight` (and the
   threshold from which new threads spill to another node), `thread slots` against
   `max_threads` — with the node's target share and its **relative load** on the
-  second line of that cell, the number the optimizer decides on (§4.3) — `RTT` in
-  milliseconds, `tok/s per thread` and `tok/s total`, both read from the same
+  second line of that cell, the number the optimizer decides on (§4.3) — `curve`,
+  the concurrency levels this node has a measured decode rate for (`1–4`, `1, 3`, or
+  `—` for none), which is the completeness of what a move can be priced at (§4.2) —
+  `RTT` in milliseconds, `tok/s per thread` and `tok/s total`, both read from the same
   bucket of the series below and both carrying the age of that bucket, and
   `cache` as a full-width row beneath them: the prompt tokens the last request
   found in the cache against that request's prompt, with the share that was
@@ -529,6 +596,20 @@ in the gap and costs no layout. The row itself is one lightness step brighter
 than the bars it sums, not taller: a taller bar would be the only tall element in
 the block and would take the first glance away from the nodes. `Reset` zeroes the
 ledger and needs the admin key.
+
+**Load per API token** sits under that table and answers the other question: who
+caused the work. It carries the same three columns — requests, prompt tokens,
+completion tokens — over the same window, and the same `Reset` zeroes it: one
+row per client key, plus one row named `no key` for the requests that arrived on
+the loopback address without one. Without that row the token rows would add up
+to less than the host total and nothing on the page would say why. There is no
+bar chart beside it, and that is the point: idle, loading, prefill and decode are
+states of a node over time, and a node does not load a 453 GB model for a token —
+it loads it because someone needs it first, and those two minutes belong to
+nobody. The table counts from zero at the ledger's last reset and is not
+backfilled: neither the ledger nor the request log ever carried a key, and oMLX
+itself sees one fleet key. The rows always sum to the host total above them —
+that is the invariant the tests hold.
 
 #### The two memory numbers
 
@@ -748,6 +829,15 @@ not a node the model is served from.
 
 The four live numbers come first, the two static ones last: read left to right,
 a row says what is running, how fast, how much, and how big.
+
+**The dot does not wait for the end.** A dot says what a node is doing *now*.
+`pp` means the request is between dispatch and its first token. A non-streaming
+request has no first token to wait for, so it leaves `pp` on an estimate:
+`prompt_tokens / pp_tps`, the node's measured cold prefill rate
+(`hosts[].pp_tps`, or `placement.rebind.default_pp_tps`), and 30 s when neither
+is measured. A long non-streaming generation therefore turns green while it is
+still running, instead of staying orange until it ends. For such a request `tg`
+means the estimated prefill is over, not that a first token was seen.
 
 Models that are not loaded anywhere are dimmed and collapsed behind one row
 (`available, not loaded · n models`), because they cost disk, not memory. The
@@ -1267,6 +1357,56 @@ it. Calibrate when the fleet is quiet, and re-calibrate after a hardware or oMLX
 change — the number is a property of the machine and the disk it loads from, and
 it does not update itself.
 
+**The second half: the decode sweep (issue #210).** The same job can also measure the
+curve the optimizer prices a move with (§4.2), and `what` says which half runs:
+`POST /admin/nodes/{name}/calibrate?what=load|curve|both`. `load` is the default, so
+every button and script written before #210 keeps its behaviour; `curve` runs the
+sweep alone; `both` runs the load calibration and then the sweep under one job. An
+unknown value is refused with the three names instead of falling back to `load` — a
+typo must not start a full load calibration. The sweep loads and unloads nothing: it
+measures what is already resident, so a model that is not loaded is not a candidate,
+and a locked model is never touched — the run is refused before it starts, and
+`force=1` does not override that lock.
+
+**How to start it.** `ripple calibrate --curve` (or `--load`, `--both`, `--node NAME` to
+limit it, `--force` for a node that still holds a thread) runs the job on the instance the
+configuration names, prints one line per finished level and exits non-zero when a job
+failed; Ctrl-C cancels the sweep and leaves the file untouched. The two endpoints above
+are what it calls.
+
+**What it measures.** For each resident model, the levels `n = 1 …`
+`placement.curve.levels` (default 4). At each level it sends `n` concurrent streaming
+requests of `placement.curve.prompt_tokens` (default 512) prompt tokens asking for
+`placement.curve.max_tokens` (default 128) of completion, `samples_per_level` times
+(default 2), and stores the mean of the per-stream decode rates as `rate_h(n)` with
+`source: calibration`. The fixed sizes are the point: a rate measured on a 512-token
+prompt is not the one a 32k-token conversation sees, and points taken at different
+sizes are not one curve.
+
+**What it costs.** The node leaves the pool for the run — an in-memory maintenance
+window, so the operator's own traffic cannot add a stream to a level and leave the
+rate describing neither the level nor the traffic. The GPU time is real:
+`samples_per_level × n` streams per level, each decoding `max_tokens`. Memory does
+not change: nothing is loaded or unloaded, which is why the sweep is cheap compared
+with the load half.
+
+**Progress and cancelling.** The job carries a `curve` block: one row per level with
+its `state` (`pending`, `running`, `done`, `skipped`), the measured `rate` and its
+sample count, `current` over `total` for a progress bar, and `results` per model so a
+second model does not erase the first one's points.
+`POST /admin/nodes/{name}/calibrate/cancel` stops a sweep and answers once the job has
+settled; a load calibration cannot be cancelled that way, because it unloads models
+and has to put them back. A cancelled run writes nothing. The points are buffered in
+memory and written once at the end, so a cancel, a crash, a level without a sample or
+a model that leaves the node mid-run leaves the curve file exactly as it was found —
+the store never holds half a level.
+
+**Where the result appears.** `GET /admin/nodes/{name}/calibration` carries a `curve`
+block: the persisted points per model and level, straight from the store and labelled
+with their `source` (`calibration` for a sweep, `live` for a point a host tick wrote).
+That is the file, not the merged curve the optimizer reads — the ring's fresher levels
+are added on top of it in memory (§4.2).
+
 ### 6.4 Replication — copy one model to another node
 
 **What it does.** Copies one model's files from one node to the other over SSH,
@@ -1523,6 +1663,29 @@ did this go, and why" without opening the dashboard — which is what makes them
 useful in a client's log. A utility request is the case with no third header: it
 holds no slot, so there is no thread to name.
 
+### 7.4 The request log
+
+A request writes one line to the `ripple.request` log when it ends:
+
+```
+model=<model> host=<host> reason=<reason> client=<address> key=<key> thread=<label> thread_source=<sid|fp|sid+fp> prompt_chars=<n> prompt_tokens=<n> duration_ms=<ms> status=<code>
+```
+
+It names the model, the node, the reason token (§5.4), the client address, the
+key's name — never its value — the thread and how it was found, the prompt size
+in characters and in tokens, the duration and the status. `note=` carries the
+proxy's remark (`stream`, a retry) and `decision=` the placement layer's note.
+
+A long request has no line until it ends. To make it visible while it runs, a
+request whose `max_tokens` is 8192 or more writes a second line at dispatch:
+
+```
+request_start model=<model> host=<host> prompt_tokens=<n> max_tokens=<m> key=<key> client=<ip> agent=<user-agent>
+```
+
+`agent` is the first 40 characters of the client's `User-Agent`. Smaller
+requests write no `request_start` line.
+
 ## 8. Troubleshooting
 
 Every entry below is: symptom, cause, what to do. The dashboard is the first place
@@ -1777,11 +1940,14 @@ harness (`tests/test_migrate_acceptance.py`; 20 turns, curves pp 800 tok/s and t
 | `flapping_fleet`, band 0 / return 1.0 | 10 | 199.2 s |
 | `flapping_fleet`, measured band, return 2.0 | 4 | 196.0 s (staying: 200.2 s) |
 
-**Two limits, in the same breath.** After a node restarts it has no measured
-curve, and every arriving turn refuses with `no_curve`: a concurrency level
-exists once three clean 5-second buckets agree on it, and probes run every 10 s
-(`discovery.interval_seconds`), so the fleet can move only after the destination
-has decoded under traffic again. That refusal is quiet by design — the header
+**Two limits, in the same breath.** A node that has just started answers from the
+persisted curve (#210), but only for the levels that were measured before: a model it
+never ran, or a concurrency nobody reached, still refuses with `no_curve`, because a
+concurrency level exists in the ring once three clean 5-second buckets agree on it and
+probes run every 10 s (`discovery.interval_seconds`). A fleet that has never decoded
+under traffic, or that runs a thread count above `placement.curve.levels`, can
+therefore move only after the destination has measured that level — under traffic or
+by a decode sweep (§6.3). That refusal is quiet by design — the header
 still says `x-ripple-reason: thread`, and the obstacle rides in the request log's
 `decision=migrate no_curve …` field, because "the calculus could not run" is not a
 fact about the turn. And in a fleet with exactly one slow node, after the one

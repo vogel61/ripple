@@ -14,6 +14,10 @@ source, which is what this file measures:
 Plus the two properties the operator will actually rely on: the ledger survives a
 restart, and `POST /admin/stats/reset` zeroes it *and* the file before it
 answers.
+
+Since issue #208 the same work counters exist a second time, per client key: the
+answer has an author, so the table can say who the fleet is working for. The
+five states stay host-only — a node's idle time has no author.
 """
 
 from __future__ import annotations
@@ -26,7 +30,8 @@ from pathlib import Path
 import pytest
 
 from ripple.config import (AuthConfig, DiscoveryConfig, ReplicationConfig, StatsConfig)
-from ripple.host_stats import (HostStats, cross_from_usage, state_from_activity)
+from ripple.host_stats import (WORK, HostStats, cross_from_usage,
+                              state_from_activity)
 
 from tests.support import (StubModel, bearer, chat_body, host_config, make_config,
                            wait_until)
@@ -281,6 +286,136 @@ def test_the_file_is_written_atomically(tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# Work per client key (issue #208)
+# ---------------------------------------------------------------------------
+def test_key_rows_accumulate_per_name_and_the_unkeyed_request_has_its_own():
+    """The same counters, one row per key name, and `None` is a row like any
+    other: a loopback request without a key is not an unknown key."""
+    ledger = HostStats(["A"])
+    ledger.record("A", usage=OMLX_USAGE, client_seconds=0.7, key_name="alice")
+    ledger.record("A", usage=OMLX_USAGE, client_seconds=0.5, key_name="alice")
+    ledger.record("A", usage=OMLX_USAGE, client_seconds=0.4, key_name="hermes",
+                  ok=False)
+    ledger.record("A", usage=OMLX_USAGE, client_seconds=0.2)
+
+    keys = {row["name"]: row for row in ledger.snapshot()["keys"]}
+    assert set(keys) == {"alice", "hermes", None}
+    assert keys["alice"]["requests"] == 2
+    assert keys["alice"]["prompt_tokens"] == 92
+    assert keys["alice"]["prefill_seconds"] == pytest.approx(0.78)
+    assert keys["hermes"]["requests"] == 1
+    assert keys["hermes"]["errors"] == 1
+    assert keys[None]["requests"] == 1 and keys[None]["errors"] == 0
+
+
+def test_the_key_rows_add_up_to_the_host_total():
+    """The one comparison the table exists for: every answered request is in
+    exactly one key row, so the column sums to the host total. A request counted
+    twice — or once per call site — would break it, which is why `record()` is
+    the only writer of both rows."""
+    ledger = HostStats(["A", "B"])
+    for key_name in ("alice", "alice", "hermes", None, "alice"):
+        ledger.record("A", usage=OMLX_USAGE, client_seconds=0.5, key_name=key_name)
+    ledger.record("B", usage=None, client_seconds=1.0, key_name="hermes")
+    snapshot = ledger.snapshot()
+
+    assert sum(row["requests"] for row in snapshot["keys"]) == \
+        snapshot["total"]["requests"] == 6
+    assert snapshot["keys_total"]["requests"] == 6
+    for field in ("errors", "prompt_tokens", "completion_tokens",
+                  "requests_without_usage"):
+        assert sum(row[field] for row in snapshot["keys"]) == \
+            snapshot["total"][field], field
+    assert snapshot["keys_total"]["prefill_seconds"] == pytest.approx(
+        snapshot["total"]["prefill_seconds"])
+
+
+def test_a_key_row_carries_no_state_columns():
+    """`idle`/`loading`/`prefill`/`decode`/`mixed` are states of a node over
+    time. A token is not a node, and charging a node's idle time to whoever
+    happened to ask next would be an allocation nobody measured."""
+    ledger = HostStats(["A"])
+    ledger.record("A", usage=OMLX_USAGE, client_seconds=0.7, key_name="alice")
+    row = ledger.snapshot()["keys"][0]
+    assert set(row) == {"name"} | set(WORK)
+    assert "sampled_seconds" not in row
+
+
+def test_the_key_rows_are_ranked_by_requests_with_the_unkeyed_row_in_place():
+    """Read as a ranking: most requests first. The row without a key is sorted
+    like any other — it is a caller too, just an anonymous one."""
+    ledger = HostStats(["A"])
+    for key_name, times in ((None, 1), ("hermes", 3), ("alice", 2)):
+        for _ in range(times):
+            ledger.record("A", usage=OMLX_USAGE, client_seconds=0.5, key_name=key_name)
+    assert [row["name"] for row in ledger.snapshot()["keys"]] == \
+        ["hermes", "alice", None]
+
+
+def test_reset_zeroes_the_key_rows_and_the_file(tmp_path):
+    """The endpoint's promise covers both tables: when the call returns, the
+    file on disk holds zeros for the keys too. The rows stay — a zeroed row says
+    "this caller has done nothing since", which is the question that was asked."""
+    ledger = _ledger(tmp_path)
+    ledger.record("A", usage=OMLX_USAGE, client_seconds=0.7, key_name="alice")
+    ledger.record("A", usage=OMLX_USAGE, client_seconds=0.7)
+
+    at = ledger.reset(now=2000.0)
+    snapshot = ledger.snapshot(now=2000.0)
+    assert {row["name"] for row in snapshot["keys"]} == {"alice", None}
+    assert [row["requests"] for row in snapshot["keys"]] == [0, 0]
+    assert snapshot["keys_total"]["requests"] == 0
+    assert snapshot["keys_total"]["client_seconds"] == 0.0
+    on_disk = json.loads((tmp_path / "hs.json").read_text(encoding="utf-8"))
+    assert on_disk["reset_at"] == at == 2000.0
+    assert [row["requests"] for row in on_disk["keys"]] == [0, 0]
+    assert [row["name"] for row in on_disk["keys"]] == ["alice", None]
+
+
+def test_the_key_rows_survive_a_restart(tmp_path):
+    """Same file, same numbers: the token table is history like the host table,
+    so a restart must not start it from zero again."""
+    first = _ledger(tmp_path)
+    first.record("A", usage=OMLX_USAGE, client_seconds=0.7, key_name="alice")
+    first.record("A", usage=OMLX_USAGE, client_seconds=0.7)
+    first.flush(force=True)
+    # The file's own order is stable and readable: by name, `null` last.
+    on_disk = json.loads((tmp_path / "hs.json").read_text(encoding="utf-8"))
+    assert [row["name"] for row in on_disk["keys"]] == ["alice", None]
+
+    second = _ledger(tmp_path)
+    second.load()
+    keys = {row["name"]: row for row in second.snapshot()["keys"]}
+    assert keys["alice"]["requests"] == 1
+    assert keys["alice"]["prefill_seconds"] == pytest.approx(0.39)
+    assert keys[None]["requests"] == 1
+
+
+def test_a_ledger_without_a_keys_section_loads_as_an_empty_table(tmp_path, caplog):
+    """A file written before this change is not broken: the section is optional,
+    the version stays 1, and its absence means an empty table — not a warning,
+    not a migration. The numbers start at zero and count forward."""
+    path = tmp_path / "old.json"
+    path.write_text(json.dumps({
+        "version": 1, "started_at": 1000.0, "reset_at": None,
+        "sampled_seconds": 10.0,
+        "hosts": [{"name": "A", "requests": 3, "decode": 10.0, "sampled_seconds": 10.0}],
+    }), encoding="utf-8")
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="ripple"):
+        ledger = _ledger(tmp_path, name="old.json")
+        ledger.load()
+
+    assert [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING] == []
+    snapshot = ledger.snapshot()
+    assert snapshot["keys"] == []
+    assert snapshot["keys_total"]["requests"] == 0
+    assert snapshot["hosts"][0]["requests"] == 3      # the old numbers still load
+    ledger.flush(force=True)
+    assert json.loads(path.read_text(encoding="utf-8"))["version"] == 1
+
+
+# ---------------------------------------------------------------------------
 # Through the service
 # ---------------------------------------------------------------------------
 def _models() -> list[StubModel]:
@@ -354,6 +489,33 @@ async def test_the_ledger_is_in_stats_as_well_as_in_healthz(
     stats = (await harness.stats())["host_stats"]
     assert stats["hosts"][0]["requests"] == health["hosts"][0]["requests"] == 1
     assert stats["started_at"] == health["started_at"]
+
+
+async def test_a_keyed_request_lands_on_its_key_row(tmp_path, stub_factory,
+                                                     ripple_factory):
+    """Through the whole path: the key is resolved once in the handler, carried
+    into `_record_usage`, and shows up in both payloads with the host total
+    agreeing. The token itself is nowhere in the payload."""
+    stub = stub_factory(models=_models())
+    cfg = _cfg(tmp_path, [host_config("A", stub.url, node_id=stub.state.node_id)])
+    cfg.auth = AuthConfig(enabled=True, keys_file=str(tmp_path / "keys.yaml"),
+                          admin_key="test-admin-key")
+    harness = await ripple_factory(cfg)
+    key = harness.ripple.keys.create("alice", "interactive")
+
+    await harness.ok(chat_body(MODEL), headers=bearer(key.key))
+
+    load = (await harness.healthz())["load"]
+    assert [row["name"] for row in load["keys"]] == ["alice"]
+    assert load["keys"][0]["requests"] == 1
+    assert load["keys"][0]["prompt_tokens"] == 12
+    assert load["keys_total"]["requests"] == load["total"]["requests"] == 1
+    assert "name" not in load["keys_total"]
+    assert key.key not in json.dumps(load)
+    # One shape, two endpoints — `/stats` carries the same table.
+    stats = (await harness.stats())["host_stats"]
+    assert stats["keys"] == load["keys"]
+    assert stats["keys_total"] == load["keys_total"]
 
 
 async def test_the_sampler_reads_the_node_and_the_cross_check(

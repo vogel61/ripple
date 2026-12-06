@@ -4,17 +4,25 @@ Mounted from `proxy.py` in the foundation wave (W0) so that `proxy.py` never has
 to change again: the router exists once and the dashboard can call it from the
 day it is written. W3 fills in the bodies.
 
-Two endpoints, both admin-key protected:
+Three endpoints, all admin-key protected:
 
-* ``POST /admin/nodes/{name}/calibrate[?force=1]`` — start the job, answer 202
-  with the models it will load, the resident ones it has to unload first, and the
-  models oMLX may evict. A 453 GB load takes minutes, so the job runs as its own
-  task and the HTTP call never waits for it.
-* ``GET /admin/nodes/{name}/calibration`` — the stored curve, the fit, the job
-  state and a dry-run `plan`. The plan exists because the dashboard's
-  confirmation dialog must name what will be loaded and what may be evicted
-  *before* the operator confirms; it is computed by the same function as the POST,
-  so the dialog cannot promise something the job would not do.
+* ``POST /admin/nodes/{name}/calibrate[?force=1][&what=load|curve|both]`` —
+  start the job, answer 202 with the models it will load, the resident ones it
+  has to unload first, and the models oMLX may evict. A 453 GB load takes
+  minutes, so the job runs as its own task and the HTTP call never waits for
+  it. `what` picks the half: `load` (the default, so every existing button and
+  script keeps its behaviour) measures load times, `curve` runs the decode
+  sweep that fills the concurrency curve (issue #210, part 3), `both` runs the
+  load calibration and then the sweep under one job.
+* ``POST /admin/nodes/{name}/calibrate/cancel`` — stop the running sweep. A
+  cancelled run writes nothing to the curve file; a load calibration is not
+  cancellable, because it unloads models and has to put them back.
+* ``GET /admin/nodes/{name}/calibration`` — the stored load curve, the fit, the
+  persisted decode curve, the job state and a dry-run `plan`. The plan exists
+  because the dashboard's confirmation dialog must name what will be loaded and
+  what may be evicted *before* the operator confirms; it is computed by the same
+  function as the POST, so the dialog cannot promise something the job would not
+  do.
 
 The calibration engine itself lives in `ripple/calibration.py` (pure logic and
 storage, no FastAPI, no network); this module owns the conversation with the
@@ -24,6 +32,7 @@ node — which models, when a load counts as done, what has to be unloaded again
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import math
 import time
@@ -38,7 +47,9 @@ from fastapi.responses import JSONResponse
 
 from . import calibration as engine
 from .backends import ModelInfo
+from .curve import SOURCE_CALIBRATION
 from .hosts import epoch_seconds
+from .utility import is_utility_type
 
 log = logging.getLogger("ripple.calibration_api")
 
@@ -56,7 +67,20 @@ MIN_SIZE_RATIO = 3.0
 # verification window, not a load ceiling.
 RELOAD_VERIFY_SECONDS = 15.0
 
+# The decode sweep (issue #210, part 3). A stream that has not finished by then
+# is a hung node, not a slow one: `max_tokens` at even 5 tok/s fits easily, and
+# `proxy_client` has no read timeout of its own (FA-9), so the sweep has to
+# bound it or one stuck request would hold the job forever.
+STREAM_TIMEOUT_FLOOR = 60.0
+STREAM_TOKENS_PER_SECOND_FLOOR = 5.0
+# How long the cancel endpoint waits for the job's cleanup before answering.
+# The sweep itself holds nothing but its own streams, so this is generous.
+CANCEL_SETTLE_SECONDS = 10.0
+
 _TRUE = frozenset({"1", "true", "yes", "on"})
+#: What `?what=` accepts. The default stays `load`, so every existing button and
+#: script keeps its behaviour.
+_WHAT = frozenset({"load", "curve", "both"})
 
 
 class _CalibrationFailed(Exception):
@@ -375,8 +399,374 @@ async def _reload(host, models: list[str], max_seconds: float) -> list[str]:
         await asyncio.sleep(POLL_SECONDS)
 
 
+# ---------------------------------------------------------------------------
+# The decode sweep (issue #210, part 3)
+# ---------------------------------------------------------------------------
+#: One word per token is close enough for a fixed prompt size: what has to be
+#: comparable across runs is the *size*, not an exact count (the sweep never
+#: reads a tokenizer, and the node's own `prompt_tokens` is the truth anyway).
+_FILLER = (
+    "the", "fleet", "measures", "decode", "throughput", "on", "a", "quiet",
+    "node", "while", "every", "other", "stream", "waits", "for", "its", "turn",
+    "and", "the", "scheduler", "keeps", "the", "batch", "full", "so", "that",
+    "each", "token", "costs", "what", "it", "costs",
+)
+
+
+class _ModelGone(Exception):
+    """The node no longer serves the model (404 / `model_not_found`)."""
+
+
+def _calibration_prompt(cfg, *, level: int, round_index: int, nonce: str) -> str:
+    """A deterministic prompt of about `cfg.curve.prompt_tokens` tokens.
+
+    The first words carry the run's nonce, the level and the round, so no two
+    requests of a run share a prefix. Without that, a node that caches prefixes
+    would answer the second round (and every level after the first) out of the
+    cache and the sweep would measure the cache instead of the decode. The
+    filler is a fixed word list, so the size is the same in every run.
+    """
+    words = f"[calibration {nonce} level {level} round {round_index}]".split()
+    target = max(1, int(cfg.prompt_tokens))
+    while len(words) < target:
+        words.append(_FILLER[len(words) % len(_FILLER)])
+    return " ".join(words)
+
+
+def _sse_payload(event: bytes) -> dict[str, Any] | None:
+    """The JSON object of one SSE event, or None for `[DONE]`/non-JSON events."""
+    for line in event.split(b"\n"):
+        if not line.startswith(b"data:"):
+            continue
+        raw = line[5:].strip()
+        if not raw or raw == b"[DONE]":
+            continue
+        try:
+            obj = json.loads(raw)
+        except ValueError:
+            continue
+        if isinstance(obj, dict):
+            return obj
+    return None
+
+
+async def _one_stream(client, host, model: str, prompt: str,
+                      cfg) -> float | None:
+    """One streaming completion, measured from its own first-to-last token.
+
+    The rate is `(completion_tokens - 1) / (t_last - t_first)` — the decode
+    span of this stream, never the wall time of the call: prefill is the part a
+    concurrency curve must not include, and a 512-token prompt prefills for
+    longer than it decodes at low concurrency.
+
+    Returns None when the stream produced fewer than two tokens (nothing to
+    divide). Raises `_ModelGone` when the node says the model is no longer
+    there; every other failure is raised too, and the caller counts it as a
+    lost sample.
+
+    The client is the proxy's own (`ripple.proxy_client`), so the sweep speaks
+    to the node exactly as a client request would — same address, same key,
+    same SSE framing — without going through placement, the thread registry or
+    the ledger: it is the operator's measurement, not a request to serve.
+    """
+    url = f"{host.resolved_address}/v1/chat/completions"
+    body: dict[str, Any] = {
+        "model": model,
+        "messages": [{"role": "user", "content": prompt}],
+        "stream": True,
+        # The node reports the completion it actually produced; without it the
+        # rate would count our deltas, which is the same number only by luck.
+        "stream_options": {"include_usage": True},
+        "max_tokens": int(cfg.max_tokens),
+        "temperature": 0.0,
+    }
+    headers = {"content-type": "application/json", "accept": "text/event-stream"}
+    api_key = host.cfg.api_key
+    if api_key:
+        headers["authorization"] = f"Bearer {api_key}"
+    limit = max(STREAM_TIMEOUT_FLOOR,
+                float(cfg.max_tokens) / STREAM_TOKENS_PER_SECOND_FLOOR * 2.0)
+    req = client.build_request("POST", url, json=body, headers=headers,
+                               timeout=httpx.Timeout(limit, connect=10.0))
+    resp = await client.send(req, stream=True)
+    first: float | None = None
+    last: float | None = None
+    deltas = 0
+    completion: int | None = None
+    try:
+        if resp.status_code >= 400:
+            detail, kind = "", ""
+            try:
+                raw = await resp.aread()
+                payload = json.loads(raw or b"{}")
+                err = payload.get("error") if isinstance(payload, dict) else None
+                if isinstance(err, dict):
+                    detail = str(err.get("message") or err.get("type") or "")
+                    kind = str(err.get("type") or "")
+                elif err:
+                    detail = str(err)
+            except (ValueError, httpx.HTTPError, OSError):
+                pass
+            message = f"{model}: HTTP {resp.status_code} {detail}".strip()
+            if (resp.status_code == 404 or kind in ("model_not_found", "not_found_error")
+                    or "not found" in detail.lower()):
+                raise _ModelGone(message)
+            raise RuntimeError(message)
+
+        buf = b""
+        async for chunk in resp.aiter_raw():
+            buf += chunk
+            while True:
+                idx = buf.find(b"\n\n")
+                if idx < 0:
+                    break
+                event, buf = buf[:idx], buf[idx + 2:]
+                payload = _sse_payload(event)
+                if payload is None:
+                    continue
+                usage = payload.get("usage")
+                if isinstance(usage, dict) and usage.get("completion_tokens") is not None:
+                    try:
+                        completion = int(usage["completion_tokens"])
+                    except (TypeError, ValueError):
+                        pass
+                for choice in payload.get("choices") or []:
+                    if not isinstance(choice, dict):
+                        continue
+                    delta = choice.get("delta")
+                    text = delta.get("content") if isinstance(delta, dict) else None
+                    if not text:
+                        continue
+                    moment = time.perf_counter()
+                    if first is None:
+                        first = moment
+                    last = moment
+                    deltas += 1
+    finally:
+        try:
+            await resp.aclose()
+        except (httpx.HTTPError, OSError):
+            pass
+
+    tokens = completion if completion is not None else deltas
+    if first is None or last is None or tokens < 2 or last <= first:
+        return None
+    return (tokens - 1) / (last - first)
+
+
+def _settle_job(job: dict[str, Any], error: str | None, cancelled: bool,
+                restore_error: str | None = None) -> None:
+    """Write the job's final verdict. The one place `state`/`step` are set.
+
+    `restore_error` is a report about the node, not about the measurement: a
+    job whose measurement succeeded is `done` even when a model would not come
+    back, and the sentence travels in `error` so the operator sees it.
+    """
+    if error is None:
+        job["state"] = "done"
+        job["step"] = "done"
+        job["error"] = restore_error
+    else:
+        job["state"] = "failed"
+        job["step"] = "cancelled" if cancelled else "failed"
+        job["error"] = f"{error} ({restore_error})" if restore_error else error
+
+
+def _curve_job_block(levels: int) -> dict[str, Any]:
+    """The progress block the job carries while (and after) a sweep runs.
+
+    `levels` is one row per concurrency level in the order they are measured;
+    `current` counts the levels that are finished (done or skipped), so a
+    progress bar is `current / total` whatever the run did. `models` is filled
+    by the POST, `model` by the job as it moves through them — one sweep per
+    (node, model), because two models on one node have two curves.
+
+    `levels` describes the model the job is on *now*; `results` keeps every
+    point measured so far, per model, so a sweep over two models does not lose
+    the first one's progress when the second one starts (and a reader can tell
+    a level that was skipped from one that was measured and then replaced).
+    """
+    return {
+        "models": [],
+        "model": None,
+        "levels": [{"level": level, "state": "pending", "rate": None, "samples": 0}
+                   for level in range(1, max(1, int(levels)) + 1)],
+        "current": 0,
+        "total": max(1, int(levels)),
+        "reason": None,
+        "results": {},
+    }
+
+
+async def _run_curve_job(ripple, host, name: str, job: dict[str, Any],
+                         models: list[str]) -> None:
+    """Stream `samples_per_level × n` requests per level and store the means.
+
+    Nothing is written until the whole run is finished: the points are buffered
+    in memory and `store.record`/`store.save(force=True)` run once at the end.
+    That is what makes the issue's invariant true — a cancelled run, or one
+    whose model disappeared, leaves the curve file exactly as it found it, and
+    only complete levels are ever in the buffer.
+
+    The node is taken out of the pool for the run (an in-memory maintenance
+    window, like the load job): a request the operator's traffic adds at the
+    same time would be one more stream than the level says, and the measured
+    rate would describe neither.
+    """
+    ccfg = ripple.cfg.placement.curve
+    progress = job.get("curve") or _curve_job_block(ccfg.levels)
+    job["curve"] = progress
+    store = ripple.fleet.curves
+    buffered: dict[str, dict[int, tuple[float, int]]] = {}
+    nonce = str(job.get("id", ""))[:8] or "run"
+    error: str | None = None
+    cancelled = False
+    written = 0
+    operator_window = host.maintenance
+    if operator_window is None:
+        ripple.maintenance.set(name, by="calibration", note=f"job {job.get('id', '')}")
+        ripple._apply_windows()
+        log.info("calibration_curve_maintenance node=%s (out of service for the sweep)",
+                 name)
+    try:
+        if host.backend is None:
+            raise _CalibrationFailed("the node has no backend (it is not resolved)")
+        if not host.resolved_address:
+            raise _CalibrationFailed("the node has no resolved address to stream from")
+        if store is None:
+            raise _CalibrationFailed("no curve store is loaded")
+        if not models:
+            raise _CalibrationFailed("no resident model the plan would use; "
+                                     "a decode sweep measures a model that is loaded")
+        client = ripple.proxy_client
+        for model in models:
+            progress["model"] = model
+            progress["current"] = 0
+            for entry in progress["levels"]:
+                entry.update(state="pending", rate=None, samples=0)
+            per_level: dict[int, tuple[float, int]] = {}
+            gone: str | None = None
+            for entry in progress["levels"]:
+                level = int(entry["level"])
+                entry["state"] = "running"
+                job["step"] = f"curve {model} n={level}"
+                rates: list[float] = []
+                for round_index in range(int(ccfg.samples_per_level)):
+                    prompt = _calibration_prompt(ccfg, level=level,
+                                                 round_index=round_index, nonce=nonce)
+                    results = await asyncio.gather(*[
+                        _one_stream(client, host, model, prompt, ccfg)
+                        for _ in range(level)], return_exceptions=True)
+                    for result in results:
+                        if isinstance(result, _ModelGone):
+                            gone = str(result)
+                        elif isinstance(result, BaseException):
+                            log.warning("calibration_curve_sample_failed node=%s "
+                                        "model=%s level=%d error=%s",
+                                        name, model, level, result)
+                        elif result is not None:
+                            rates.append(result)
+                    if gone is not None:
+                        break
+                if gone is not None:
+                    # The model left the node mid-level: the level is partial,
+                    # so it is not a point, and nothing after it can be taken.
+                    entry["state"] = "skipped"
+                    break
+                if not rates:
+                    entry["state"] = "skipped"
+                    progress["current"] += 1
+                    log.warning("calibration_curve_level_skipped node=%s model=%s "
+                                "level=%d reason=no sample", name, model, level)
+                    continue
+                mean = sum(rates) / len(rates)
+                entry["rate"] = round(mean, 1)
+                entry["samples"] = len(rates)
+                entry["state"] = "done"
+                per_level[level] = (mean, len(rates))
+                progress.setdefault("results", {}).setdefault(model, {})[str(level)] = {
+                    "rate": round(mean, 1), "samples": len(rates)}
+                progress["current"] += 1
+                log.info("calibration_curve_point node=%s model=%s level=%d "
+                         "rate=%.1f samples=%d", name, model, level, mean, len(rates))
+            buffered[model] = per_level
+            if gone is not None:
+                progress["reason"] = gone
+                for entry in progress["levels"]:
+                    if entry["state"] in ("pending", "running"):
+                        entry["state"] = "skipped"
+                progress["current"] = progress["total"]
+                log.warning("calibration_curve_model_gone node=%s model=%s reason=%s "
+                            "levels_kept=%d", name, model, gone, len(per_level))
+
+        if not any(buffered.values()):
+            raise _CalibrationFailed(
+                progress.get("reason") or
+                "no concurrency level produced a decode rate")
+
+        # The only write of the run, and there is no `await` in it: a cancel
+        # cannot land between the records and the save.
+        node_key = host.curve_key()
+        for model, per_level in buffered.items():
+            for level, (rate, samples) in sorted(per_level.items()):
+                store.record(node_key, model, level, rate, samples,
+                             source=SOURCE_CALIBRATION)
+                written += 1
+        store.save(force=True)
+        ripple.stats.calibrations_ok += 1
+        log.info("calibration_curve_done node=%s key=%s models=%s points=%d",
+                 name, node_key, ",".join(buffered), written)
+    except _CalibrationFailed as exc:
+        error = str(exc)
+        log.warning("calibration_curve_failed node=%s error=%s", name, exc)
+    except asyncio.CancelledError:
+        cancelled = True
+        error = "cancelled"
+        log.info("calibration_curve_cancelled node=%s points_dropped=%d",
+                 name, sum(len(v) for v in buffered.values()))
+        raise
+    except Exception as exc:  # noqa: BLE001 — a job must never take the loop down
+        log.exception("calibration_curve_crashed node=%s", name)
+        error = f"{type(exc).__name__}: {exc}"
+    finally:
+        if operator_window is None and ripple.maintenance.clear(name):
+            ripple._apply_windows()
+            log.info("calibration_curve_maintenance_clear node=%s", name)
+        _settle_job(job, error, cancelled)
+
+
+async def _run_both(ripple, host, name: str, job: dict[str, Any],
+                    plan: Plan) -> None:
+    """`what=both`: the load calibration, then the decode sweep, one job.
+
+    The sweep runs on the models the plan names that were resident when the
+    POST arrived — the load job unloads a resident model only to measure its
+    load and puts it back, so by the time the sweep starts they are resident
+    again. A load half that fails stops the run: there is no point sweeping a
+    node whose calibration just told the operator it cannot load.
+    """
+    try:
+        error, restore_error = await _run_job(ripple, host, name, job, plan,
+                                              settle=False)
+        if error is not None:
+            _settle_job(job, error, job.get("step") == "cancelled", restore_error)
+            return
+        job["step"] = "curve"
+        await _run_curve_job(ripple, host, name, job, list(job["curve"]["models"]))
+        # The sweep's settle writes the final `error`; the load half's restore
+        # report is still a fact about the node and must not be lost with it.
+        if restore_error and job.get("state") == "done" and not job.get("error"):
+            job["error"] = restore_error
+    except asyncio.CancelledError:
+        # The sweep settles itself; this is the load half being cancelled
+        # before it could. Same verdict either way.
+        _settle_job(job, "cancelled", True)
+        raise
+
+
 async def _run_job(ripple, host, name: str, job: dict[str, Any],
-                   plan: Plan) -> None:
+                   plan: Plan, *, settle: bool = True
+                   ) -> tuple[str | None, str | None]:
     """Load each chosen model, measure it, unload, store. Never raises.
 
     The job owns the node for its duration: one at a time per node, and the
@@ -389,6 +779,11 @@ async def _run_job(ripple, host, name: str, job: dict[str, Any],
     model out of a node without a request having asked for it, which is why
     `restore_failed` exists: whatever does not come back is reported in the job
     and in the log, and the node's residency is part of the job's result.
+
+    `settle=False` leaves `state`/`step`/`error` alone and returns
+    `(error, restore_error)` instead: `what=both` runs this half and then the
+    decode sweep under one job, and only the second half may declare it
+    finished.
     """
     ld = ripple.cfg.placement.loading
     chosen = [m.id for m in plan.models]
@@ -560,15 +955,9 @@ async def _run_job(ripple, host, name: str, job: dict[str, Any],
             # not report `failed` while a model is still being loaded back.
             # A failed restore does not fail the job — the curve is measured and
             # stored — but it is reported in `restore_failed` and here.
-            if error is None:
-                job["state"] = "done"
-                job["step"] = "done"
-                job["error"] = restore_error
-            else:
-                job["state"] = "failed"
-                job["step"] = "cancelled" if cancelled else "failed"
-                job["error"] = (f"{error} ({restore_error})" if restore_error
-                                else error)
+            if settle:
+                _settle_job(job, error, cancelled, restore_error)
+    return error, restore_error
 
 
 # ---------------------------------------------------------------------------
@@ -609,6 +998,17 @@ def build_router(ripple) -> APIRouter:
         if host is None:
             return _unknown(name)
 
+        # `what` selects the half: the load calibration (`load`, the default —
+        # every button and script written before #210 keeps its behaviour), the
+        # decode sweep (`curve`), or both in one job. An unknown value is a
+        # client error, not a silent fallback to `load`: a typo must not start a
+        # 453 GB load.
+        what = (request.query_params.get("what") or "load").strip().lower()
+        if what not in _WHAT:
+            return JSONResponse(
+                {"error": {"message": f"what must be one of "
+                                      f"{', '.join(sorted(_WHAT))}; got {what!r}"}},
+                status_code=400)
         force = (request.query_params.get("force") or "").strip().lower() in _TRUE
         # `force` only ever overrides the thread check (§9). Saying so in the
         # refusal keeps the operator from trying it again for the wrong reason.
@@ -650,41 +1050,130 @@ def build_router(ripple) -> APIRouter:
         if plan.error:
             return _conflict(plan.error)
 
+        # The sweep only measures what is already there: it loads nothing and
+        # unloads nothing, so a model that is not resident is not a candidate
+        # (measuring it would be the load job's business, and loading it here
+        # would evict whatever oMLX picks). A locked model is never touched —
+        # the guard above already refuses a node that has one, and this filter
+        # keeps the rule local to the sweep as well.
+        curve_models: list[str] = []
+        if what in ("curve", "both"):
+            residency = await _residency(host)
+            resident = {m.id for m in residency.values() if m.loaded}
+            locked_now = set(host.locked_loaded())
+            curve_models = [m.id for m in plan.models
+                            if m.id in resident and m.id not in locked_now
+                            and not is_utility_type(host.model_type(m.id))]
+            if what == "curve" and not curve_models:
+                return _conflict(
+                    f"none of the models the plan would use are resident on {name}; "
+                    f"a decode sweep measures a model that is already loaded")
+
         job: dict[str, Any] = {
             "id": str(uuid.uuid4()),
             "state": "running",
             "step": "starting",
             "started_at": _now_iso(),
             "error": None,
-            "models": [m.id for m in plan.models],
-            "evicts": list(plan.evicts),
+            # What this job does: `load`, `curve`, `both`. The load keys keep
+            # their meaning; for a sweep they name the models it measured.
+            "what": what,
+            "models": ([m.id for m in plan.models] if what != "curve"
+                       else list(curve_models)),
+            # A sweep loads and unloads nothing, so its forecast is empty — the
+            # plan's `evicts`/`unloads` describe the load half and would be a
+            # lie about this job.
+            "evicts": [] if what == "curve" else list(plan.evicts),
             # Resident models the job takes out of the node to measure them; it
             # loads them back, and what will not come back lands in
             # `restore_failed` (issue #4).
-            "unloads": list(plan.unloads),
+            "unloads": [] if what == "curve" else list(plan.unloads),
             "restore_failed": [],
             "evicted_observed": [],
             # Models the node refused to load on its own; the job continues
             # without them and the operator sees why.
             "skipped": [],
+            # Progress of the decode sweep, one row per level. `None` for a
+            # `load`-only job, so the dashboard can tell the two apart without
+            # reading `what`.
+            "curve": None,
         }
+        if what in ("curve", "both"):
+            job["curve"] = _curve_job_block(ripple.cfg.placement.curve.levels)
+            job["curve"]["models"] = list(curve_models)
         jobs[name] = job
         ripple.stats.calibrations_started += 1
         if force and held > 0:
             ripple.stats.calibrations_forced += 1
             log.warning("calibration_forced node=%s threads=%d", name, held)
-        task = asyncio.create_task(_run_job(ripple, host, name, job, plan),
-                                   name=f"ripple-calibrate-{name}")
+        if what == "curve":
+            task = asyncio.create_task(
+                _run_curve_job(ripple, host, name, job, curve_models),
+                name=f"ripple-calibrate-curve-{name}")
+        elif what == "both":
+            task = asyncio.create_task(
+                _run_both(ripple, host, name, job, plan),
+                name=f"ripple-calibrate-both-{name}")
+        else:
+            task = asyncio.create_task(
+                _run_job(ripple, host, name, job, plan),
+                name=f"ripple-calibrate-{name}")
         tasks[name] = task
         task.add_done_callback(lambda _t, n=name: tasks.pop(n, None))
-        log.info("calibration_started node=%s job=%s models=%s unloads=%s evicts=%s",
-                 name, job["id"], ",".join(job["models"]), ",".join(job["unloads"]),
-                 ",".join(job["evicts"]))
+        log.info("calibration_started node=%s job=%s what=%s models=%s unloads=%s "
+                 "evicts=%s curve_models=%s", name, job["id"], what,
+                 ",".join(job["models"]), ",".join(job["unloads"]),
+                 ",".join(job["evicts"]), ",".join(curve_models))
         return JSONResponse({"job": job["id"], "node": name,
                              "node_id": _node_id(host),
                              "models": list(job["models"]),
                              "unloads": list(job["unloads"]),
                              "evicts": list(job["evicts"])}, status_code=202)
+
+    @router.post("/admin/nodes/{name}/calibrate/cancel")
+    async def cancel(name: str, request: Request) -> JSONResponse:
+        """Stop the running decode sweep; a cancelled run writes nothing.
+
+        The sweep buffers its points in memory and writes once at the end, so
+        cancelling it cannot leave a partial file — that is the invariant the
+        issue asks for, and it is why this endpoint has no "rollback" of its
+        own. A load calibration is not cancellable here: it unloads models and
+        has to put them back, and interrupting that would leave the node worse
+        than it found it.
+        """
+        denied = ripple._require_admin(request)
+        if denied is not None:
+            return denied
+        host = ripple.fleet.get(name)
+        if host is None:
+            return _unknown(name)
+        task = tasks.get(name)
+        job = jobs.get(name)
+        if task is None or task.done():
+            return JSONResponse(
+                {"error": {"message": f"no calibration is running on {name}"}},
+                status_code=409)
+        what = (job or {}).get("what")
+        if what not in ("curve", "both"):
+            return JSONResponse(
+                {"error": {"message": f"the running job on {name} is a load "
+                                      f"calibration; only a decode sweep can be "
+                                      f"cancelled"}},
+                status_code=409)
+        task.cancel()
+        # Wait for the job's own cleanup (maintenance window, job verdict) so
+        # the answer describes a settled job instead of a race the caller would
+        # have to poll for. `wait` never re-raises the task's CancelledError.
+        await asyncio.wait({task}, timeout=CANCEL_SETTLE_SECONDS)
+        if job is not None and job.get("state") == "running":
+            # The task was cancelled before its first step ran, so its own
+            # `finally` never will: a job cancelled in the microsecond after
+            # the POST must not sit at `running` forever.
+            _settle_job(job, "cancelled", True)
+        log.info("calibration_cancel node=%s job=%s", name, (job or {}).get("id"))
+        return JSONResponse({"node": name, "job": (job or {}).get("id"),
+                             "cancelled": True,
+                             "state": (job or {}).get("state")}, status_code=202)
 
     @router.get("/admin/nodes/{name}/calibration")
     async def calibration(name: str, request: Request) -> JSONResponse:
@@ -718,6 +1207,17 @@ def build_router(ripple) -> APIRouter:
                        for size, seconds in engine.samples_for(store, None)]
 
         curve = engine.samples_for(store, node_id) if store is not None else []
+        # The persisted decode curve (issue #210): one point per (model, level),
+        # straight from the store — the truth the optimizer reads, labelled with
+        # where it came from (`calibration` for a sweep, `live` for a host tick).
+        curves: dict[str, dict[str, dict[str, Any]]] = {}
+        curve_store = ripple.fleet.curves
+        if curve_store is not None:
+            key = host.curve_key()
+            for model in curve_store.models(key):
+                curves[model] = {str(int(level)): point.as_dict()
+                                 for level, point
+                                 in sorted(curve_store.points(key, model).items())}
         plan = await _plan_for(host)
         job = jobs.get(name)
         return JSONResponse({
@@ -728,6 +1228,7 @@ def build_router(ripple) -> APIRouter:
             "fit": engine.fit(curve),
             "calibrated_at": entry.get("calibrated_at"),
             "calibrated_by": entry.get("calibrated_by"),
+            "curve": curves,
             "job": dict(job) if job is not None else None,
             "plan": plan.as_dict(),
         })

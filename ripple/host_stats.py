@@ -21,6 +21,11 @@ Three questions, and where the answer comes from — none of them is guessed:
   in a queue waited longer than the node worked, and the two numbers are kept
   apart for exactly that reason.
 
+A second dimension was added in issue #208: the same work counters, per client
+key. Only the name of the key is kept — never its value — and only the work
+half: the five states are states of a *node*, and a node's idle time has no
+author to charge it to.
+
 The ledger is persisted (`stats.file`, atomic write: `.tmp` + `rename`) and can
 be zeroed from the dashboard (`POST /admin/stats/reset`). It survives a restart;
 `reset_at` says when it was last zeroed, `started_at` when this process started.
@@ -38,7 +43,7 @@ import os
 import time
 from dataclasses import dataclass, fields
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 log = logging.getLogger("ripple")
 
@@ -53,6 +58,12 @@ STATES = ("idle", "loading", "prefill", "mixed", "decode")
 WORK = ("requests", "errors", "prompt_tokens", "completion_tokens",
         "prefill_seconds", "generation_seconds", "client_seconds",
         "requests_without_usage")
+
+# The work fields that are whole counts, as opposed to the three second sums.
+# Named once because `add_work`, `as_dict`, `from_dict` and both row classes
+# have to agree about it, and four copies of the same tuple drift.
+COUNTED_WORK = ("requests", "errors", "prompt_tokens", "completion_tokens",
+                "requests_without_usage")
 
 # The three fields of the node's own count that are comparable with the ledger.
 CROSS_FIELDS = ("requests", "prefill_seconds", "generation_seconds")
@@ -136,8 +147,17 @@ def cross_from_usage(payload: Any) -> dict[str, int | float] | None:
 
 
 @dataclass
-class HostCounters:
-    """One row of the ledger: work counters plus the five exclusive states."""
+class WorkCounters:
+    """What a row answered and what it cost — the half every row shares.
+
+    The same measurement, taken at the same place, is asked for per node
+    (issue #33) and per client key (issue #208). One class and one `add_work()`
+    for both: two copies would let the node table and the token table disagree
+    about what a request *is*, and the operator reads them side by side.
+
+    `requests` counts answers the node gave RIPPLE (a failed connect is an
+    `errors` entry and no request: the node never saw it).
+    """
 
     requests: int = 0
     errors: int = 0
@@ -147,25 +167,10 @@ class HostCounters:
     generation_seconds: float = 0.0
     client_seconds: float = 0.0
     requests_without_usage: int = 0
-    idle: float = 0.0
-    loading: float = 0.0
-    prefill: float = 0.0
-    decode: float = 0.0
-    mixed: float = 0.0
-    # The window this row's five states add up to. Equal to the ledger's own
-    # `sampled_seconds` as long as the node answered every tick; a tick the node
-    # did not answer is in no state, so the row's window can be smaller.
-    sampled_seconds: float = 0.0
 
     def zero(self) -> None:
         for f in fields(self):
             setattr(self, f.name, 0 if f.type in (int, "int") else 0.0)
-
-    def add_state(self, state: str, seconds: float) -> None:
-        if state not in STATES or seconds <= 0:
-            return
-        setattr(self, state, getattr(self, state) + seconds)
-        self.sampled_seconds += seconds
 
     def add_work(self, *, usage: dict[str, Any] | None, client_seconds: float,
                  ok: bool = True) -> None:
@@ -196,14 +201,50 @@ class HostCounters:
         self.generation_seconds += generation
 
     def as_dict(self, name: str | None = None) -> dict[str, Any]:
+        """The work fields; `name` only when the caller has one to give."""
         row: dict[str, Any] = {}
         if name is not None:
             row["name"] = name
         for key in WORK:
             value = getattr(self, key)
-            row[key] = value if key in ("requests", "errors", "prompt_tokens",
-                                        "completion_tokens",
-                                        "requests_without_usage") else round(value, 3)
+            row[key] = value if key in COUNTED_WORK else round(value, 3)
+        return row
+
+    @classmethod
+    def from_dict(cls, raw: Any) -> "WorkCounters":
+        out = cls()
+        if not isinstance(raw, dict):
+            return out
+        for key in WORK:
+            value = raw.get(key)
+            number = _count(value) if key in COUNTED_WORK else _number(value)
+            if number is not None:
+                setattr(out, key, number)
+        return out
+
+
+@dataclass
+class HostCounters(WorkCounters):
+    """One row of the node table: the shared work counters plus five states."""
+
+    idle: float = 0.0
+    loading: float = 0.0
+    prefill: float = 0.0
+    decode: float = 0.0
+    mixed: float = 0.0
+    # The window this row's five states add up to. Equal to the ledger's own
+    # `sampled_seconds` as long as the node answered every tick; a tick the node
+    # did not answer is in no state, so the row's window can be smaller.
+    sampled_seconds: float = 0.0
+
+    def add_state(self, state: str, seconds: float) -> None:
+        if state not in STATES or seconds <= 0:
+            return
+        setattr(self, state, getattr(self, state) + seconds)
+        self.sampled_seconds += seconds
+
+    def as_dict(self, name: str | None = None) -> dict[str, Any]:
+        row = super().as_dict(name)
         for key in STATES:
             row[key] = round(getattr(self, key), 3)
         row["sampled_seconds"] = round(self.sampled_seconds, 3)
@@ -211,17 +252,9 @@ class HostCounters:
 
     @classmethod
     def from_dict(cls, raw: Any) -> "HostCounters":
-        out = cls()
+        out = cast("HostCounters", super().from_dict(raw))
         if not isinstance(raw, dict):
             return out
-        for key in WORK:
-            value = raw.get(key)
-            number = _count(value) if key in ("requests", "errors", "prompt_tokens",
-                                              "completion_tokens",
-                                              "requests_without_usage") \
-                else _number(value)
-            if number is not None:
-                setattr(out, key, number)
         for key in STATES:
             number = _number(raw.get(key))
             if number is not None:
@@ -232,8 +265,34 @@ class HostCounters:
         return out
 
 
+@dataclass
+class KeyCounters(WorkCounters):
+    """One row of the per-token table (issue #208): work, and no state.
+
+    `idle`, `loading` and the rest are states of a *node* over time, and a
+    node's idle time has no author to charge it to. Only the work counters are
+    attributable, because an answer was measured per request and a request has
+    a key.
+    """
+
+    def as_dict(self, name: str | None = None) -> dict[str, Any]:
+        """Always carries `name`, `None` included.
+
+        The row for requests that came without a key is a row like any other;
+        leaving its name out would make it indistinguishable from a malformed
+        row in the file and from the total row in the payload.
+        """
+        return {"name": name, **super().as_dict()}
+
+
 class HostStats:
-    """The ledger: one row per host plus a `total`, persisted and resettable."""
+    """The ledger: one row per host, one row per client key, plus a `total`.
+
+    The two tables answer the two halves of the operator's question (issue
+    #208). Per host: what the node did with its time, states included. Per key:
+    what that caller's traffic cost, states deliberately left out. Both are
+    persisted, both are zeroed by `reset()`.
+    """
 
     def __init__(self, names: list[str] | tuple[str, ...] = (), *,
                  path: str | Path | None = None, persist: bool = True,
@@ -245,6 +304,10 @@ class HostStats:
         self.reset_at: float | None = None
         self.sampled_seconds: float = 0.0
         self.hosts: dict[str, HostCounters] = {name: HostCounters() for name in names}
+        # The per-token table (issue #208), keyed by the key's *name* — the
+        # value never enters this process's ledger, and `None` is a row of its
+        # own for requests that came without one (loopback).
+        self.keys: dict[str | None, KeyCounters] = {}
         # The fleet the ledger was built for. A host that the file still knows
         # but the configuration no longer has keeps its numbers on disk and is
         # not shown: the page shows the fleet, not the history of a rename.
@@ -299,10 +362,39 @@ class HostStats:
         self._order = [n for n in self._order if n != name]
 
     # -- work counters -----------------------------------------------------
+    def key(self, name: str | None) -> KeyCounters:
+        """The row for a key's name, created on first use.
+
+        `None` gets a row of its own rather than being folded into a neighbour:
+        a request without a key is not an unknown key, and hiding it would make
+        `sum(keys.requests)` smaller than the host total by exactly the loopback
+        traffic — the one comparison the table exists for.
+        """
+        if name not in self.keys:
+            self.keys[name] = KeyCounters()
+        return self.keys[name]
+
+    def _keys_by_name(self) -> list[tuple[str | None, KeyCounters]]:
+        """File order: by name, the row without a key last.
+
+        `sort_keys=True` sorts inside a JSON object and never a list, so the
+        list carries its own order; a file that reorders itself on every flush
+        cannot be diffed.
+        """
+        return sorted(self.keys.items(), key=lambda kv: (kv[0] is None, kv[0] or ""))
+
     def record(self, name: str, *, usage: dict[str, Any] | None,
-               client_seconds: float, ok: bool = True) -> None:
-        """One request the node answered (streamed or not)."""
+               client_seconds: float, ok: bool = True,
+               key_name: str | None = None) -> None:
+        """One request the node answered (streamed or not).
+
+        Counted twice on purpose (issue #208): once on the node that did the
+        work, once on the key that asked for it. The caller resolves the key
+        once per request, so one answered request is exactly one row in each
+        table and the two can be compared.
+        """
         self.host(name).add_work(usage=usage, client_seconds=client_seconds, ok=ok)
+        self.key(key_name).add_work(usage=usage, client_seconds=client_seconds, ok=ok)
         self.dirty = True
 
     def error(self, name: str) -> None:
@@ -374,6 +466,12 @@ class HostStats:
         at = time.time() if now is None else float(now)
         for row in self.hosts.values():
             row.zero()
+        # The key rows too (issue #208). They stay in the table after the reset
+        # — a zeroed token row says "this caller exists and has done nothing
+        # since", which is what the operator just asked for; deleting them would
+        # make the table forget which keys the fleet has seen.
+        for row in self.keys.values():
+            row.zero()
         self.sampled_seconds = 0.0
         self.reset_at = at
         self.forget_tick()
@@ -425,6 +523,19 @@ class HostStats:
                 self.hosts[name] = HostCounters.from_dict(row)
                 if name not in self._order:
                     self._order.append(name)
+        # The per-token table (issue #208). Optional on purpose: a file written
+        # before this section existed is not broken, and its absence means an
+        # empty key table — no warning, no version bump, no migration. The
+        # numbers start at zero and count forward.
+        keys = raw.get("keys")
+        if isinstance(keys, list):
+            for row in keys:
+                if not isinstance(row, dict):
+                    continue
+                name = row.get("name")
+                if name is not None and not isinstance(name, str):
+                    continue
+                self.keys[name] = cast("KeyCounters", KeyCounters.from_dict(row))
         self.dirty = False
 
     def flush(self, *, force: bool = False, now: float | None = None) -> None:
@@ -443,6 +554,10 @@ class HostStats:
             "sampled_seconds": round(self.sampled_seconds, 3),
             "hosts": [row.as_dict(name) for name, row in
                       ((n, self.hosts[n]) for n in self._order)],
+            # The per-token table (issue #208) beside the nodes, never inside a
+            # row: it is a second dimension of the same work counters, and a
+            # file the next start reads has to give both back unchanged.
+            "keys": [row.as_dict(name) for name, row in self._keys_by_name()],
         }
         tmp = self.path.with_name(self.path.name + ".tmp")
         try:
@@ -465,6 +580,12 @@ class HostStats:
         the time the states were actually sampled over — they differ when a node
         did not answer a tick, and the page shows both instead of pretending the
         five states cover a window they do not.
+
+        `keys` is the same work counters per client key (issue #208), sorted by
+        `requests` descending — the operator reads it as a ranking, and the row
+        without a key takes its place in that order like any other. `keys_total`
+        is the column sum, no name, so the page can print a total row without
+        adding floats itself.
         """
         at = time.time() if now is None else float(now)
         since = self.reset_at or self.started_at
@@ -477,6 +598,13 @@ class HostStats:
                 continue
             for key in WORK + STATES + ("sampled_seconds",):
                 setattr(total, key, getattr(total, key) + getattr(row, key))
+        keys = sorted(self.keys.items(), key=lambda kv: -kv[1].requests)
+        # The column sum. A `WorkCounters`, not a `KeyCounters`: the total row
+        # has no name to carry, and `KeyCounters.as_dict` would write one.
+        keys_total = WorkCounters()
+        for _, row in keys:
+            for key in WORK:
+                setattr(keys_total, key, getattr(keys_total, key) + getattr(row, key))
         return {
             "started_at": round(self.started_at, 3),
             "reset_at": round(self.reset_at, 3) if self.reset_at else None,
@@ -485,5 +613,7 @@ class HostStats:
             "sampled_seconds": round(self.sampled_seconds, 3),
             "hosts": rows,
             "total": total.as_dict(),
+            "keys": [row.as_dict(name) for name, row in keys],
+            "keys_total": keys_total.as_dict(),
             "cross": dict(self.cross),
         }

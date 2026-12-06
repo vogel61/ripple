@@ -38,6 +38,7 @@ import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 
 import yaml
 from typing import Any, Dict, List, Optional, Tuple
@@ -46,11 +47,14 @@ from urllib.parse import urlparse
 import httpx
 
 from . import __version__
-from .backends import Backend, Health, OmlxBackend, OpenAICompatibleBackend
+from .backends import (Backend, Health, ModelInfo, OmlxBackend,
+                       OpenAICompatibleBackend)
 from .config import (Config, ConfigError, HostConfig, default_config_path,
                      empty_env_warning, load_config)
+from .curve import CurveStore, curve_readiness
 from .hosts import ordered_addresses
 from .keys import KeyStore, KeyStoreError
+from .registry import ThreadRegistry
 from .sites import is_local_address, network_summary
 
 # The floor measured on the cold-start machine (Python 3.9.6: every module
@@ -433,6 +437,102 @@ def _check_rebind(cfg: Config) -> Check:
     return Check("rebind", WARN, finding,
                  {"field": "hosts[].pp_tps", "unpriced": unpriced,
                   "default_pp_tps": rebind.default_pp_tps})
+
+
+# ---------------------------------------------------------------------------
+# 2b. Curve (issue #210)
+# ---------------------------------------------------------------------------
+class _CurveView:
+    """One configured node as `curve_readiness` reads it, without a probe.
+
+    Doctor runs in its own process: there is no live `Fleet`, no `SeriesRing`
+    and no thread that could hold a slot. The two facts the readiness question
+    needs are on disk anyway — which models the operator declared per node
+    (`hosts[].models`) and what the curve file measured — so this view supplies
+    them and reports every declared model as resident. `in_pool` and
+    `identity_ok` are assumed: a node that is down is a `node` finding, and
+    doctor already reports it on its own line.
+
+    `curve()` answers per model only, because that is the only question
+    readiness asks; the node-wide (model-less) merge is `/healthz`'s and is not
+    needed to decide whether a move can be priced.
+    """
+
+    def __init__(self, cfg: HostConfig, store: CurveStore) -> None:
+        self.cfg = cfg
+        self.store = store
+        self.in_pool = True
+        self.identity_ok = True
+        self.models = {model: ModelInfo(id=model, loaded=True)
+                       for model in cfg.models}
+
+    def model_available(self, model: str) -> bool:
+        return model in self.models
+
+    def model_type(self, model: str) -> str:
+        # Doctor has no probe: the configuration names models, it does not type
+        # them. An empty string is "the node did not say", which
+        # `utility.is_utility_type` does not read as utility — the same default
+        # the dispatcher uses for a node that labels nothing.
+        return ""
+
+    def curve_key(self) -> str:
+        return self.cfg.node_id or self.cfg.name
+
+    def curve(self, window_s: Optional[float] = None,
+              model: Optional[str] = None) -> Dict[float, float]:
+        if model is None:
+            return {}
+        return {level: point.rate
+                for level, point in
+                self.store.points(self.curve_key(), model).items()}
+
+
+def _check_curve(cfg: Config) -> Check:
+    """Does the measured curve have the levels a move would be priced at?
+
+    `placement._delta_total` reads `rate_h(n)`, `rate_h(n − 1)`, `rate_h(m)` and
+    `rate_h(m + 1)` and answers `no_curve` instead of guessing when one is
+    absent. On a fresh installation every level is absent, so rebinding is on
+    and can never fire — silently, and exactly like issue #81's dead feature.
+    The sentence `curve_readiness` builds names the host, the model, the highest
+    missing level and the two ways to fix it.
+
+    Not a `FAIL`: routing works, only the balancing does not. `SKIP` when
+    rebinding is off or when a move has no destination (the same reasons
+    `_check_rebind` skips); `WARN` while levels are missing — a fresh install
+    warns on purpose; `OK` when the file carries everything the fleet needs.
+    """
+    rebind = cfg.placement.rebind
+    if not rebind.enabled:
+        return Check("curve", SKIP,
+                     "placement.rebind.enabled is false — no move to price, "
+                     "so no curve is needed")
+    if len([h for h in cfg.hosts if h.enabled]) < 2:
+        return Check("curve", SKIP,
+                     "one enabled node — a move needs a destination, so there "
+                     "is nothing to calibrate")
+    store = CurveStore.load(cfg.placement.curve_file)
+    view = SimpleNamespace(hosts=[_CurveView(host, store)
+                                  for host in cfg.hosts if host.enabled])
+    # No thread lives in this process: doctor asks the configuration, so every
+    # stream count is zero and the floor is the whole requirement.
+    readiness = curve_readiness(view, cfg, ThreadRegistry(cfg.affinity))
+    if not readiness["enabled"]:
+        # No model declared on two enabled nodes (an empty allow-list means
+        # "everything the node offers", which doctor cannot know without a
+        # probe) — nothing to judge, and not a finding.
+        return Check("curve", SKIP, readiness["reason"])
+    if readiness["ready"] == "ready":
+        return Check("curve", OK, readiness["reason"],
+                     {"levels": cfg.placement.curve.levels})
+    detail: Dict[str, Any] = {"ready": readiness["ready"],
+                              "missing": readiness["missing"]}
+    if store.error:
+        # A damaged file is why the levels are missing; naming it is the
+        # difference between "calibrate" and "fix the file".
+        detail["file_error"] = store.error
+    return Check("curve", WARN, readiness["reason"], detail)
 
 
 # ---------------------------------------------------------------------------
@@ -1021,6 +1121,9 @@ async def diagnose(config_path: str, url: Optional[str],
         # Configuration-derived, no probe needed (issue #81): does anything in
         # this fleet give a move a price at all?
         report.add(_check_rebind(cfg))
+        # …and does the measured curve carry the levels that price is read at
+        # (issue #210)? Right after `rebind`: the two answer one question.
+        report.add(_check_curve(cfg))
         # …and would this file be safe to share? (issue #179)
         report.add(_check_secrets(cfg))
         # …and does the installed job still carry a key it no longer needs? (#185)
@@ -1046,6 +1149,8 @@ async def diagnose(config_path: str, url: Optional[str],
         else:
             report.add(Check("rebind", SKIP,
                              "no configuration — nothing to price"))
+            report.add(Check("curve", SKIP,
+                             "no configuration — nothing to calibrate"))
             report.add(Check("node", SKIP, "no configuration — nothing to probe"))
             report.add(Check("identity", SKIP,
                              "no configuration — nothing to verify"))

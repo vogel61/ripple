@@ -177,17 +177,59 @@ def test_the_comparison_is_semantic_not_a_string_compare():
     assert update.parse_version("v0.1.1") == (0, 1, 1)
 
 
-@pytest.mark.parametrize("tag", ["v1.2.0-rc1", "1.2.0+build.7", "v1.2.0-rc1+abc"])
-def test_a_pre_release_or_build_suffix_is_ignored_for_the_order(tag):
-    """`1.2.0-rc1` and `1.2.0+sha` both read as 1.2.0.
+@pytest.mark.parametrize("tag", ["v1.2.0-rc1", "1.2.0-rc1+abc"])
+def test_a_pre_release_suffix_orders_below_its_final(tag):
+    """`1.2.0-rc1` *reads* as 1.2.0 and *orders* below it.
 
-    A pre-release of the same number is therefore *not* newer than the release:
-    the offer names a release, and `ripple update` would install one. Build
-    metadata never orders anything.
+    Two separate things, and the difference is the whole of issue #209:
+    `parse_version` names the number (a candidate of 1.2.0 is a 1.2.0), while
+    `version_key` places the suffix. So a pre-release is *not* newer than its
+    final, which is right, and the final *is* newer than the candidate, which is
+    the direction that used to be missing.
     """
     assert update.parse_version(tag) == (1, 2)
     assert not update.is_newer(tag, "1.2.0")
+    assert update.is_newer("1.2.0", tag)
     assert update.is_newer(tag, "1.1.9")           # it is still a 1.2
+
+
+def test_build_metadata_orders_nothing():
+    """`1.2.0+build.7` is the *same* release as `1.2.0`, in both directions."""
+    for tag in ("1.2.0+build.7", "v1.2.0+build.7"):
+        assert update.parse_version(tag) == (1, 2)
+        assert not update.is_newer(tag, "1.2.0")
+        assert not update.is_newer("1.2.0", tag)
+        assert update.is_newer(tag, "1.1.9")
+
+
+def test_a_final_release_outranks_its_own_candidate():
+    """The operator's case (#209): running 0.3.0rc1, 0.3.0 is published.
+
+    Measured on the real tags before the fix: `is_newer("v0.3.0", "0.3.0rc1")`
+    was False, because both read as the number 0.3 — so the header stayed silent
+    on the one update that mattered.
+    """
+    assert update.is_newer("v0.3.0", "0.3.0rc1")           # our own tag style
+    assert not update.is_newer("0.3.0rc1", "v0.3.0")
+    assert update.is_newer("v0.3.0", "0.3.0-rc1")          # hyphenated too
+    assert not update.is_newer("v0.3.0", "v0.3.0")         # equal is not newer
+
+
+def test_pre_releases_order_among_themselves():
+    """`rc2 > rc1`, and the kinds below rc stay below it."""
+    assert update.is_newer("0.3.0rc2", "0.3.0rc1")
+    assert not update.is_newer("0.3.0rc1", "0.3.0rc2")
+    order = ["0.3.0-dev1", "0.3.0-alpha1", "0.3.0-beta1", "0.3.0-rc1", "0.3.0"]
+    for older, newer in zip(order, order[1:]):
+        assert update.is_newer(newer, older), (older, newer)
+        assert not update.is_newer(older, newer), (older, newer)
+
+
+def test_a_higher_number_beats_a_candidate_of_the_next_one():
+    """`1.2.0-rc1` is newer than `1.1.9` — the numbers decide before the suffix."""
+    assert update.is_newer("1.2.0-rc1", "1.1.9")
+    assert not update.is_newer("1.1.9", "1.2.0-rc1")
+    assert update.version_key("1.2.0-rc1") > update.version_key("1.1.9")
 
 
 @pytest.mark.parametrize("tag", ["nightly", "", "  ", "v", "main", "release-candidate"])
@@ -226,18 +268,31 @@ def test_the_check_is_on_by_default(tmp_path):
     assert cfg.update.check is True
     assert cfg.update.url == UpdateConfig().url
     assert cfg.update.timeout_seconds == pytest.approx(3.0)
+    # Once a day since #209: a one-shot answer at start-up is why 0.3.0 stayed
+    # invisible on a machine running 0.3.0rc1.
+    assert cfg.update.interval_hours == pytest.approx(24.0)
     # And `/config` says so — the setting in force, next to the result in /healthz.
     assert cfg.summary()["update"]["check"] is True
+    assert cfg.summary()["update"]["interval_hours"] == pytest.approx(24.0)
 
 
 def test_the_off_switch_and_a_custom_source_load(tmp_path):
     """`check: false` and a fork's own releases URL are both plain config."""
     cfg = load_config(_write(tmp_path, "update:\n  check: false\n"
                                       "  url: https://example.invalid/latest\n"
-                                      "  timeout_seconds: 1.5\n"))
+                                      "  timeout_seconds: 1.5\n"
+                                      "  interval_hours: 6\n"))
     assert cfg.update.check is False
     assert cfg.update.url == "https://example.invalid/latest"
     assert cfg.update.timeout_seconds == pytest.approx(1.5)
+    assert cfg.update.interval_hours == pytest.approx(6.0)
+
+
+@pytest.mark.parametrize("bad", ["0", "-1", "0.0001"])
+def test_an_interval_below_the_floor_is_rejected(tmp_path, bad):
+    """36 s is the floor: anything shorter is polling, not a hint (#209)."""
+    with pytest.raises(ConfigError):
+        load_config(_write(tmp_path, f"update:\n  interval_hours: {bad}\n"))
 
 
 def test_a_zero_timeout_is_rejected(tmp_path):
@@ -247,13 +302,13 @@ def test_a_zero_timeout_is_rejected(tmp_path):
 
 
 # -- through the proxy ------------------------------------------------------
-def _config(*, check: bool = True) -> Config:
+def _config(*, check: bool = True, interval_hours: float = 24.0) -> Config:
     cfg = make_config([host_config("alpha",
                                    f"http://127.0.0.1:{closed_port()}")])
     # A URL that is not the default, so `make_config`'s "no network in tests"
     # default does not switch the check off behind this test's back.
     cfg.update = UpdateConfig(check=check, url="https://example.invalid/latest",
-                              timeout_seconds=0.5)
+                              timeout_seconds=0.5, interval_hours=interval_hours)
     return cfg
 
 
@@ -317,6 +372,48 @@ def test_the_check_does_not_delay_startup(monkeypatch):
         assert client.get("/").status_code == 200
         health = _wait_for_state(client, "newer", timeout=10.0)
     assert health["update"]["state"] == "newer"
+
+
+def test_the_check_repeats_without_a_restart(monkeypatch):
+    """A fleet that runs for weeks hears about a release published later (#209).
+
+    The stub answers `current` first and `newer` afterwards — the operator's
+    case exactly: started before the release existed, so the one-shot check
+    never saw it. `interval_hours` is tiny here; `load_config` refuses anything
+    under 36 s, and this config is built by hand.
+    """
+    calls: list[str] = []
+
+    async def fake_fetch(url: str, timeout: float):
+        calls.append(url)
+        return payload("v0.1.1") if len(calls) == 1 else payload(newer_tag())
+
+    monkeypatch.setattr(update, "fetch_latest", fake_fetch)
+    with TestClient(Ripple(_config(interval_hours=0.00002)).app) as client:
+        health = _wait_for_state(client, "newer", timeout=10.0)
+    assert health["update"]["state"] == "newer"
+    assert health["update"]["latest"] == newer_tag()[1:]
+    assert len(calls) >= 2, f"the check ran {len(calls)} time(s) — it never repeated"
+
+
+def test_the_release_is_announced_once_per_version(monkeypatch, caplog):
+    """The repeat must not turn the log into a daily reminder."""
+    calls: list[str] = []
+
+    async def fake_fetch(url: str, timeout: float):
+        calls.append(url)
+        return payload(newer_tag())
+
+    monkeypatch.setattr(update, "fetch_latest", fake_fetch)
+    with caplog.at_level(logging.INFO):
+        with TestClient(Ripple(_config(interval_hours=0.00002)).app) as client:
+            _wait_for_state(client, "newer")
+            deadline = time.monotonic() + 10.0
+            while len(calls) < 3 and time.monotonic() < deadline:
+                time.sleep(0.02)
+    assert len(calls) >= 3, f"only {len(calls)} check(s) ran"
+    lines = [r.getMessage() for r in caplog.records if "is released" in r.getMessage()]
+    assert len(lines) == 1, lines
 
 
 def test_an_unreachable_api_leaves_the_header_empty_and_the_log_quiet(monkeypatch, caplog):

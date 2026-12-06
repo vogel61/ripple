@@ -222,6 +222,8 @@ A site written without `networks` is accepted rather than refused: it is a name 
 
 **The prefill rate (`pp_tps`).** `init` does not write it, and nothing needs it to start: `hosts[].pp_tps` is a node's measured cold-prefill rate in tokens per second, and it has exactly one job — pricing a move. When RIPPLE moves a bound thread to another node, the thread's whole prompt has to be prefilled there again, which costs `prompt_tokens / pp_tps` seconds; `placement.rebind` weighs that cost against the decode gain before it moves anything, and a node without a rate has no cost model and is never a destination. `placement.rebind.default_pp_tps: 0` means *not measured*, not *infinitely fast*: 0 prices nothing, so every node without its own `pp_tps` is skipped and rebinding is on but cannot fire — `ripple doctor` warns about exactly that (see §4). Take the number from your own measurement (`docs/measurements.md` has the method and the reference values) and write it into the host entry.
 
+**The decode curve (`placement.curve`).** The other half of a move's price is `rate_h(n)`, the per-stream decode rate at `n` concurrent streams (manual §4.2). It is measured, not configured, and kept in `placement.curve_file` (`~/.ripple/curve.json`): one point per node, model and concurrency level, written atomically with mode `0600`, and it survives a restart — which is the point, because a restart used to leave the optimizer with nothing to divide by. A missing file is an empty curve; a corrupt one is refused with a sentence and left untouched, because a proxy that measures again is better than one that will not start over a price list. Four keys describe the sweep that fills the levels traffic never ran (`POST /admin/nodes/{name}/calibrate?what=curve`, manual §6.3): `placement.curve.levels` (`4` — how many levels, `n = 1 … levels`, and the floor the readiness check expects on every candidate host), `samples_per_level` (`2` — rounds per level), `prompt_tokens` (`512`) and `max_tokens` (`128`), the fixed sizes that make two runs comparable. All four have working defaults, so a configuration written before #210 loads unchanged.
+
 ### What `init` writes
 
 | File | Content |
@@ -309,6 +311,7 @@ What is checked, in this order:
 | `python` | interpreter version against the 3.9 floor |
 | `config` | the file loads — through `load_config`, the same call `ripple --check` makes, so doctor cannot bless a file the proxy would refuse |
 | `rebind` | whether `placement.rebind` can price a move at all: `WARN` when rebinding is on and no enabled node has a `pp_tps` (with `default_pp_tps: 0`), because then no destination can be chosen and the feature can never fire; `OK` naming the nodes that can be priced; `SKIP` when rebinding is switched off |
+| `curve` | whether the measured decode curve carries the concurrency levels a move would be priced at (`rate_h(n)`, `n−1`, `m`, `m+1`): `WARN` while levels are missing, naming the host, the model and the levels; `OK` when `placement.curve_file` holds everything the fleet needs; `SKIP` when rebinding is off, when fewer than two enabled nodes could take a thread, or when no model is declared on two enabled nodes |
 | `port` | free, already serving RIPPLE, or held by something else (that one is a `FAIL` and names the process) |
 | `node` | per node: which address answered and how fast; `WARN` when it answers but reports itself unhealthy |
 | `identity` | per node: the `node_id` it reports against the one in the configuration; `WARN` when the configuration has none or the node cannot be read, `FAIL` on a mismatch |
@@ -603,11 +606,12 @@ Fewer than 16 means a broken wheel — reinstall from a clean checkout.
 | `~/.ripple/maintenance.yaml` | maintenance windows (which node is out, until when) |
 | `~/.ripple/models.yaml` | model policy: `(node, model)` switched off or hidden |
 | `~/.ripple/calibration.yaml` | calibration samples for cold-load estimates |
+| `~/.ripple/curve.json` | the measured decode curve: per node, model and concurrency level the rate, its sample count, when it was measured, and whether it came from live traffic or a sweep (`source`, `live` or `calibration`) |
 | `~/.ripple/host_stats.json` | per-node counters (idle, loading, prefill, decode) |
 | `~/.ripple/runtime.yaml` | the runtime overlay: nodes added or disabled at the page, and the routing policy set there |
 | `~/Library/Logs/ripple.log` | the log, rotating 10 MB × 5 |
 
-Every operator store can be moved in the configuration: `placement.maintenance_file`, `placement.model_policy_file`, `placement.loading.calibration_file`, `auth.keys_file`, `stats.file`, `fleet.file` (the runtime overlay) and `log_file` for the log. Nothing is written next to the code.
+Every operator store can be moved in the configuration: `placement.maintenance_file`, `placement.model_policy_file`, `placement.loading.calibration_file`, `placement.curve_file`, `auth.keys_file`, `stats.file`, `fleet.file` (the runtime overlay) and `log_file` for the log. Nothing is written next to the code.
 
 `~/.ripple/runtime.yaml` is an **overlay**, never a replacement: `config.yaml` stays the baseline and RIPPLE never writes into it. The file carries three blocks —
 

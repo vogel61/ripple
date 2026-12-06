@@ -49,7 +49,7 @@ PDF = ROOT / "dist" / "ripple-manual-en.pdf"
 # The manual's own count. It is a constant because a change in it is a change to
 # the manual's shape, and that is worth seeing in a diff rather than discovering
 # as a smaller PDF.
-PICTURES = 16
+PICTURES = 17
 
 
 def _tool(name: str) -> str | None:

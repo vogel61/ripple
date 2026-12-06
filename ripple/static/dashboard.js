@@ -528,6 +528,7 @@ const SRC = {
   load_reset:   'POST /admin/stats/reset (admin key)',
   load_no_usage: '/healthz → load.total.requests_without_usage',
   load_cross:   "GET /admin/api/usage?range=today per node → totals (the node's own SQLite)",
+  load_by_token: '/healthz → load.keys[] and load.keys_total (the client-key name, never the token)',
   /* 7 Knoten (issue #71). Jede Zahl der Vorschau kommt aus der Antwort des
      Trockenlaufs, der dieselben zwei Aufrufe macht wie das Hinzufügen —
      deshalb steht dort der Endpunkt und nicht oMLX: was die Seite zeigt, ist
@@ -541,6 +542,9 @@ const SRC = {
   node_inflight: '/healthz → hosts[].inflight',
   node_drain:   '/healthz → fleet.drain_seconds (config.yaml fleet.drain_seconds)',
   node_scan:    'POST /admin/discover → found[] (ripple discover --scan over the CIDR)',
+  /* #210: the migration curve as the node reports it — one entry per measured
+     concurrency level, not a rate. */
+  curve_levels: '/healthz → hosts[].curve_levels',
 };
 
 /* Ein Tooltip ist Beschriftung, Erklärung und Quelle — ein Satz. */
@@ -916,6 +920,15 @@ function renderBanners(h) {
   const out = [];
   if (!caps.eviction_guard) out.push(t('banner.no_guard'));
   if (!caps.identity) out.push(t('banner.no_identity'));
+  /* #210: a fleet can be healthy and still unable to move a thread — every
+     number on the page is fine, all traffic sits on one node, and the reason
+     lives in the log. The banner is that reason on the page. `enabled: false`
+     is a choice, and `ready: 'ready'` is the working state: neither gets a
+     banner, because neither has anything to explain. */
+  const mig = h.migration;
+  if (mig && mig.enabled && mig.ready !== 'ready') {
+    out.push(t('banner.migration', {reason: mig.reason}));
+  }
   for (const w of (h.warnings || [])) out.push(w);
   return out.map(b => '<div class="banner">' + esc(b) + '</div>').join('');
 }
@@ -1656,6 +1669,20 @@ const routableNow = r => !!r && (r.phase === 'pp' || (r.routable !== undefined
   ? r.routable === true
   : r.dispatch !== false && r.loaded === true));
 
+/* The measured curve of one node (#210): the concurrency levels it has a decode
+   rate for. A contiguous run reads as a range (`1–4`), a gap as a list
+   (`1, 3`), and an empty list as the dash every empty cell uses — "no level" is
+   not a zero. Sorted and deduplicated here because the cell is a summary: the
+   payload already promises a sorted list, and a cell that repeated a level
+   would read as a second measurement. */
+function curveLevels(levels) {
+  const v = Array.from(new Set((levels || []).filter(isNum))).sort((a, b) => a - b);
+  if (!v.length) return '—';
+  return v[v.length - 1] - v[0] === v.length - 1
+    ? v[0] + '–' + v[v.length - 1]
+    : v.join(', ');
+}
+
 function renderFleet(h) {
   const keyed = !!adminKey();
   return (h.hosts || []).map(x => {
@@ -1724,6 +1751,10 @@ function renderFleet(h) {
        it: two addresses inside the card body would make one row as tall as
        two and read as two nodes again. */
     const members = Array.isArray(x.members) ? x.members : [];
+    /* The curve cell (#210): the levels this node can take a moved thread at.
+       One figure in the cell, the sentence in the tooltip — same rule as every
+       other cell here. */
+    const levels = Array.isArray(x.curve_levels) ? x.curve_levels : [];
     /* `world_size` stays null until oMLX starts the deployment (the plan's
        "cluster, not loaded yet"), and the declared member list is the count
        then: "one model across — machines" would read as a defect instead of
@@ -1793,6 +1824,9 @@ function renderFleet(h) {
                     number there breaks the layout in half the languages. */
                  t('fleet.slots_split', {active: nf(split.active), idle: nf(split.idle),
                                          silent: nf(split.silent)}))}
+        ${metric(['curve_levels'], esc(t('fleet.curve')),
+                 esc(curveLevels(levels)),
+                 levels.length ? '' : esc(t('fleet.no_sample')))}
         ${metric(['rtt'], 'RTT',
                  nf(x.rtt_ms, 1) + '<span class="den"> ms</span>',
                  esc(t('fleet.probe', {host: x.name})), true)}
@@ -2862,9 +2896,13 @@ function renderLoad(h) {
   /* Die Knotenspalte hat eine feste Breite, weil die Tabelle `table-layout:fixed`
      erbt und die Spalte sonst den Rest gleichmaessig teilt: Ungarisch
      "Csomópont" braucht 90 px, bekam in der schmalen Spalte von 2.1 aber 69 und
-     lief in die RQ-Spalte (#53). 96 px deckt alle sechzehn Sprachen. */
-  const head = cells => '<thead><tr><th style="width:96px"><span class="th-main">' +
-    esc(t('dist.th_node')) + '</span></th>' + cells + '</tr></thead>';
+     lief in die RQ-Spalte (#53). 96 px deckt alle sechzehn Sprachen.
+     Die erste Kopfzelle ist ein Parameter, seit es zwei Arbeitstabellen gibt
+     (#208): die Knotentabelle nennt den Knoten, die Schlüsseltabelle den
+     Schlüssel. Dieselben 96 px in beiden, damit die drei Zahlenspalten
+     untereinander stehen und nicht um 4 px gegeneinander verrutschen. */
+  const head = (labelId, cells) => '<thead><tr><th style="width:96px"><span class="th-main">' +
+    esc(t(labelId)) + '</span></th>' + cells + '</tr></thead>';
   /* Kopfzelle: Kürzel oben, Einheit darunter (#37). Die Einheiten sind Symbole
      (`s`, `Tok`) wie `h`/`min` in `loadDur` — sie werden nicht übersetzt.
      Seit 21.11.2026 trägt auch der Kopf den Tooltip: `PTK`, `CTK` und `RQ`
@@ -2879,9 +2917,19 @@ function renderLoad(h) {
 
   /* `group-start` zieht die Trennlinie über die Summenzeile — die eine
      Auszeichnung, die die Tabelle braucht, und sie steht schon im Style Sheet. */
-  const rowOpen = (row, kind) =>
-    '<tr' + (row.name ? '' : ' class="group-start"') + ' data-key="' + kind + '-' +
-    esc(row.name || 'total') + '"><td>' + esc(row.name || t('load.total')) + '</td>';
+  /* Eine Zeile der Arbeitstabelle: Name, dann die drei Arbeitszahlen. Beide
+     Tabellen gehen durch diese eine Funktion (#208) — die Spalten sind
+     `LOAD_WORK`, nicht eine zweite Liste daneben, sonst hätte die
+     Schlüsseltabelle beim nächsten Spaltenzuwachs vier Zellen und die
+     Knotentabelle fünf. `label` ist der Text der ersten Zelle, `slug` der Anker
+     in `data-key` (die beiden namenlosen Zeilen der Schlüsseltabelle — „ohne
+     Schlüssel" und die Summe — hießen sonst beide `key-total`), `last` setzt
+     `group-start` auf der Summenzeile. */
+  const workRow = (row, kind, label, slug, last) =>
+    '<tr' + (last ? ' class="group-start"' : '') + ' data-key="' + kind + '-' +
+    esc(slug) + '"><td>' + esc(label) + '</td>' + LOAD_WORK.map(col =>
+      '<td class="num">' + T(col.tip, loadValue(row[col.field], col.unit)) +
+      '</td>').join('') + '</tr>';
   const barRows = rows.concat([{...total, name: null}])
     .map(row => loadRow(row, 'time')).join('');
 
@@ -2894,9 +2942,51 @@ function renderLoad(h) {
     (loadHideIdle ? 'true' : 'false') + '" title="' + esc(tipText('load_hide_idle')) +
     '">' + esc(t(loadHideIdle ? 'load.show_idle' : 'load.hide_idle')) + '</button></span>';
   const workRows = rows.concat([{...total, name: null}]).map(row =>
-    rowOpen(row, 'work') + LOAD_WORK.map(col => '<td class="num">' +
-      T(col.tip, loadValue(row[col.field], col.unit)) + '</td>').join('') +
-    '</tr>').join('');
+    workRow(row, 'work', row.name || t('load.total'), row.name || 'total',
+            !row.name)).join('');
+
+  /* Die Arbeitstabelle ein zweites Mal, je Aufrufer (#208): der Betreiber hat
+     für 2.2 nach der Zahl je API-Schlüssel gefragt — RQ, PTK und CTK sind die
+     Zahlen, nach denen er Schlüssel vergibt, und sie lassen sich je Aufrufer
+     ehrlich messen, weil jede Antwort genau einen Autor hat. Der Balken links
+     bleibt beim Knoten: Leerlauf, Laden, Prefill und Decode sind Zustände eines
+     Knotens über die Zeit, und eine Aufteilung von Knoten-Leerlauf auf einen
+     Aufrufer gäbe es nur als erfundene Zahl. Deshalb hier eine Tabelle und kein
+     zweiter Balken — die Auslassung ist eine Entscheidung, keine Lücke.
+     `keys_total` steht als letzte Zeile darunter, weil die Tabelle sonst keinen
+     Bezug zu `total` darüber hätte und der Leser die Zeilen selbst addieren
+     müsste; sie trägt dieselbe `group-start`-Linie wie die Summenzeile der
+     Knotentabelle.
+     Ein Server ohne `keys` bekommt weder Beschriftung noch Tabelle: der Block
+     muss ohne die Angabe genau so aussehen wie vorher (#208 ist ein Zusatz,
+     keine Umstellung), eine leere Überschrift über einer leeren Tabelle wäre
+     die schlechtere Antwort auf einen Server, der das Feld noch nicht kennt.
+     Die Zeile ohne Schlüssel heißt `no key` und nicht `total`: `name: null`
+     sind die Anfragen über Loopback, also die ohne Aufrufer — sie sind eine
+     Zeile wie jede andere, keine Summe, und stehen deshalb an ihrem sortierten
+     Platz und ohne Trennlinie. */
+  const keys = ld.keys || [];
+  const keyRows = keys.map(row => workRow(row, 'key',
+    row.name === null ? t('load.no_key') : row.name,
+    row.name === null ? 'nokey' : row.name, false)).join('');
+  /* Die Beschriftung trägt den Tooltip mit der Quelle: `keys` ist eine zweite
+     Zahlengruppe über derselben Antwort, und „woher kommt das?" ist bei einer
+     Tabelle ohne Balken die erste Frage. Sie sitzt auf `.dist-note`, der
+     Kleinschrift, die der Block schon für die Gegenprobe benutzt — eine eigene
+     Klasse gäbe es nur mit einer zweiten Regel im Style Sheet, und die
+     Kleinschrift dieses Blocks ist bereits benannt. `load-tokens` ist der
+     Anker für die Messungen: zwei Tabellen derselben Bauform in einem Block
+     lassen sich sonst nur über die Reihenfolge unterscheiden. */
+  const keyTable = keys.length
+    ? '<div class="dist-note tip" data-tip="' + esc(tipText('load_by_token')) + '">' +
+      esc(t('load.by_token')) + '</div>' +
+      '<table class="load-work load-tokens">' +
+      head('load.th_token',
+           LOAD_WORK.map(col => th(col.id, LOAD_UNIT[col.unit], col.tip)).join('')) +
+      '<tbody>' + keyRows +
+      workRow(ld.keys_total || {}, 'key', t('load.total'), 'total', true) +
+      '</tbody></table>'
+    : '';
 
   /* `since` trägt beides: den Anfang des Fensters und seine Länge. Zwei Zahlen
      in einem Satz statt einer zweiten Beschriftung, die es in acht Sprachen
@@ -2933,9 +3023,10 @@ function renderLoad(h) {
       </div>
       <div class="load-side">
         <table class="load-work">
-          ${head(LOAD_WORK.map(col => th(col.id, LOAD_UNIT[col.unit], col.tip)).join(''))}
+          ${head('dist.th_node', LOAD_WORK.map(col => th(col.id, LOAD_UNIT[col.unit], col.tip)).join(''))}
           <tbody>${workRows}</tbody>
         </table>
+        ${keyTable}
       </div>
     </div>
     <div class="log-foot">

@@ -85,11 +85,11 @@ def test_every_picture_the_install_guides_show_is_a_crop():
         assert not missing, "%s shows pictures no crop produces: %s" % (name, missing)
 
 
-def test_the_sixteen_manual_crops_are_the_ones_the_manual_names():
-    # The issue named fifteen; #131 added the parameter table, so it is sixteen.
-    # The tool must produce exactly those plus the
-    # four install views. A crop nobody shows is as much a drift as a picture
-    # nobody produces.
+def test_the_seventeen_manual_crops_are_the_ones_the_manual_names():
+    # The issue named fifteen; #131 added the parameter table and #210 the
+    # migration banner, so it is seventeen. The tool must produce exactly those
+    # plus the four install views. A crop nobody shows is as much a drift as a
+    # picture nobody produces.
     manual = ROOT / "docs" / "manual-en.md"
     if not manual.is_file():
         pytest.skip("the manual is not in this tree")

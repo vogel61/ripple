@@ -23,6 +23,7 @@ import yaml
 
 from ripple import doctor
 from ripple.config import load_config
+from ripple.curve import CurveStore
 from ripple.keys import KeyStore
 from tests.support import StubModel, closed_port
 
@@ -48,6 +49,10 @@ def write_config(tmp_path: Path, hosts: List[Dict[str, Any]], *,
         "loading": {"calibration_file": str(tmp_path / "calibration.yaml")},
         "maintenance_file": str(tmp_path / "maintenance.yaml"),
         "model_policy_file": str(tmp_path / "models.yaml"),
+        # The measured curve (issue #210): doctor reads it, so it must never be
+        # the operator's `~/.ripple/curve.json` — a test would inherit a curve
+        # it did not write, and a run would report on the wrong machine.
+        "curve_file": str(tmp_path / "curve.json"),
     }
     if rebind is not None:
         placement["rebind"] = rebind
@@ -78,12 +83,18 @@ def write_config(tmp_path: Path, hosts: List[Dict[str, Any]], *,
 
 
 def host_entry(name: str, url: str, *, node_id: Optional[str] = None,
-               api_key: str = "stub-admin-key") -> Dict[str, Any]:
+               api_key: str = "stub-admin-key",
+               models: Optional[List[str]] = None) -> Dict[str, Any]:
     entry: Dict[str, Any] = {"name": name, "addresses": [url], "api_key": api_key,
                              "max_inflight": 2, "max_threads": 4,
                              "spill_threshold": 1}
     if node_id:
         entry["node_id"] = node_id
+    if models:
+        # What the node carries, as `ripple init` writes it. The curve check
+        # reads this list: an empty allow-list means "everything", and doctor
+        # cannot judge a curve for a model it was never told about.
+        entry["models"] = list(models)
     return entry
 
 
@@ -641,6 +652,142 @@ def test_rebind_switched_off_is_a_skip(stub_factory, tmp_path, capsys) -> None:
 
 
 # ---------------------------------------------------------------------------
+# The measured curve (issue #210)
+# ---------------------------------------------------------------------------
+def curve_config(tmp_path: Path, m5, m3, **kw) -> Path:
+    """Two enabled nodes that declare the same model — the fleet a move needs."""
+    return write_config(tmp_path, [
+        host_entry("M5", m5.url, node_id=m5.state.node_id, models=["m1"]),
+        host_entry("M3", m3.url, node_id=m3.state.node_id, models=["m1"])], **kw)
+
+
+def test_a_fresh_install_warns_that_no_level_is_measured(stub_factory, tmp_path,
+                                                         capsys) -> None:
+    """Rebinding is on, the curve is empty: the feature is on and dead.
+
+    `_delta_total` answers `no_curve` at every level, so no thread ever moves
+    and nothing raises. The warning is intended on a fresh install — it is the
+    one line that says how to make the optimizer work.
+    """
+    m5, m3 = stub_factory(), stub_factory()
+    config = curve_config(tmp_path, m5, m3)
+
+    code = run_doctor(config, dead_url())
+    out = capsys.readouterr().out
+
+    assert code == 0, out                       # a warning, not a broken install
+    line = line_for(out, "curve")
+    assert line.startswith("WARN"), line
+    assert "M5 is missing levels 1-4 of 4 for m1" in line, line
+    assert "ripple calibrate --curve" in line, line
+
+
+def test_the_curve_warning_carries_the_missing_map(stub_factory, tmp_path,
+                                                   capsys) -> None:
+    """The detail is machine-readable: which host lacks which level of which
+    model, so a script does not have to parse the sentence."""
+    m5, m3 = stub_factory(), stub_factory()
+    config = curve_config(tmp_path, m5, m3)
+
+    run_doctor(config, dead_url(), "--json")
+    payload = json.loads(capsys.readouterr().out)
+
+    check = next(c for c in payload["checks"] if c["check"] == "curve")
+    assert check["status"] == "WARN", check
+    assert check["detail"]["missing"] == {
+        "M5": {"m1": [1, 2, 3, 4]},
+        "M3": {"m1": [1, 2, 3, 4]}}
+    assert check["detail"]["ready"] == "none"
+
+
+def test_a_measured_curve_is_ok(stub_factory, tmp_path, capsys) -> None:
+    """Every level the fleet needs is on disk: nothing to fix, so `OK`."""
+    m5, m3 = stub_factory(), stub_factory()
+    config = curve_config(tmp_path, m5, m3)
+    store = CurveStore(tmp_path / "curve.json")
+    for stub in (m5, m3):
+        for level in (1, 2, 3, 4):
+            store.record(stub.state.node_id, "m1", level, 60.0 - level, 3)
+    store.save(force=True)
+
+    code = run_doctor(config, dead_url())
+    out = capsys.readouterr().out
+
+    assert code == 0, out
+    line = line_for(out, "curve")
+    assert line.startswith("OK"), line
+    assert "a move can be priced" in line
+
+
+def test_a_partly_measured_fleet_warns_with_the_highest_missing_level(
+        stub_factory, tmp_path, capsys) -> None:
+    """One host has 1-2 of 4: `partial`, and the sentence names level 4."""
+    m5, m3 = stub_factory(), stub_factory()
+    config = curve_config(tmp_path, m5, m3)
+    store = CurveStore(tmp_path / "curve.json")
+    for level in (1, 2):
+        store.record(m5.state.node_id, "m1", level, 60.0 - level, 3)
+    for level in (1, 2, 3, 4):
+        store.record(m3.state.node_id, "m1", level, 40.0 - level, 3)
+    store.save(force=True)
+
+    run_doctor(config, dead_url())
+    out = capsys.readouterr().out
+
+    line = line_for(out, "curve")
+    assert line.startswith("WARN"), line
+    assert "M5 is missing levels 3-4 of 4 for m1" in line, line
+
+
+def test_the_curve_check_skips_when_rebinding_is_off(stub_factory, tmp_path,
+                                                     capsys) -> None:
+    """Nothing is silently missing when the feature is off."""
+    m5, m3 = stub_factory(), stub_factory()
+    config = curve_config(tmp_path, m5, m3, rebind={"enabled": False})
+
+    code = run_doctor(config, dead_url())
+    out = capsys.readouterr().out
+
+    assert code == 0, out
+    line = line_for(out, "curve")
+    assert line.startswith("SKIP"), line
+    assert "placement.rebind.enabled is false" in line
+
+
+def test_the_curve_check_skips_with_one_enabled_node(stub_factory, tmp_path,
+                                                     capsys) -> None:
+    """A move needs a destination; one node has nowhere to move to."""
+    m5 = stub_factory()
+    config = write_config(tmp_path, [
+        host_entry("M5", m5.url, node_id=m5.state.node_id, models=["m1"])])
+
+    code = run_doctor(config, dead_url())
+    out = capsys.readouterr().out
+
+    assert code == 0, out
+    line = line_for(out, "curve")
+    assert line.startswith("SKIP"), line
+    assert "one enabled node" in line
+
+
+def test_the_curve_check_skips_when_no_model_is_declared_on_two_nodes(
+        stub_factory, tmp_path, capsys) -> None:
+    """No `models:` means "everything the node offers" — doctor cannot judge
+    that offline, and a warning would be a guess."""
+    m5, m3 = stub_factory(), stub_factory()
+    config = write_config(tmp_path, [
+        host_entry("M5", m5.url, node_id=m5.state.node_id),
+        host_entry("M3", m3.url, node_id=m3.state.node_id)])
+
+    run_doctor(config, dead_url())
+    out = capsys.readouterr().out
+
+    line = line_for(out, "curve")
+    assert line.startswith("SKIP"), line
+    assert "two hosts" in line
+
+
+# ---------------------------------------------------------------------------
 # --json
 # ---------------------------------------------------------------------------
 def test_json_report_is_machine_readable(stub_factory, tmp_path, capsys) -> None:
@@ -655,8 +802,8 @@ def test_json_report_is_machine_readable(stub_factory, tmp_path, capsys) -> None
     names = [check["check"] for check in payload["checks"]]
     # `site` sits after `admin` (issue #67): it reads the address the probes
     # found, so it can only be answered once they are.
-    assert names == ["python", "config", "rebind", "secrets", "plist", "port",
-                     "node", "identity",
+    assert names == ["python", "config", "rebind", "curve", "secrets", "plist",
+                     "port", "node", "identity",
                      "admin", "site", "keys", "dashboard", "completion"]
     assert all(check["status"] in ("OK", "WARN", "FAIL", "SKIP")
                for check in payload["checks"])

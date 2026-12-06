@@ -56,6 +56,29 @@ def _en() -> dict:
 def _de() -> dict:
     return _catalog("de")
 
+
+def _msg(key: str) -> str:
+    """One English message, read from the catalog the page reads.
+
+    A helper rather than `_en()[key]` in the assertions because the id is the
+    interesting part: a missing entry should fail as a KeyError naming the id,
+    not as a string comparison against `None`.
+    """
+    return _en()[key]
+
+
+def _unknown_ids(run: dict) -> list:
+    """The page's warnings for ids the English catalog does not know (#210).
+
+    The page warns twice for two different things: an id no catalog carries
+    (which renders the id itself) and an id the current language lacks while
+    English has it (which renders English). Only the first is a defect of the
+    page; a lagging catalog is what `tests/test_i18n.py` reports, and a wave
+    that adds ids to `en.json` alone leaves the other fifteen behind on purpose.
+    """
+    return [m for m in run["i18n_misses"] if "unknown message id" in m]
+
+
 GB = 1_000_000_000
 
 
@@ -178,6 +201,33 @@ def _healthz() -> dict:
                       "requests_without_usage": 3, "idle": 9000.0,
                       "loading": 240.0, "prefill": 1700.0, "decode": 3100.0,
                       "mixed": 240.0, "sampled_seconds": 14280.0},
+            # The table per API token (#208): sorted by `requests` descending,
+            # the unkeyed row (`name: null`) at its sorted position — here in the
+            # middle, which is the case a renderer that pushes it to the end
+            # would get wrong. The rows add up to `total` above, because every
+            # answered request is counted exactly once; the numbers are the same
+            # eight fields as a host row, without the five states.
+            "keys": [
+                {"name": "alice", "requests": 250, "errors": 1,
+                 "prompt_tokens": 900_000, "completion_tokens": 30_000,
+                 "prefill_seconds": 900.0, "generation_seconds": 3000.0,
+                 "client_seconds": 5000.0, "requests_without_usage": 2},
+                {"name": None, "requests": 120, "errors": 1,
+                 "prompt_tokens": 500_000, "completion_tokens": 20_000,
+                 "prefill_seconds": 4000.0, "generation_seconds": 2000.0,
+                 "client_seconds": 6000.0, "requests_without_usage": 1},
+                {"name": "batch", "requests": 43, "errors": 0,
+                 "prompt_tokens": 69_134, "completion_tokens": 8_023,
+                 "prefill_seconds": 902.3, "generation_seconds": 802.3,
+                 "client_seconds": 2000.7, "requests_without_usage": 0},
+            ],
+            "keys_total": {"requests": 413, "errors": 2,
+                           "prompt_tokens": 1_469_134,
+                           "completion_tokens": 58_023,
+                           "prefill_seconds": 5802.3,
+                           "generation_seconds": 5802.3,
+                           "client_seconds": 13000.7,
+                           "requests_without_usage": 3},
             "cross": {
                 "range": "today",
                 "hosts": [
@@ -234,6 +284,10 @@ def _healthz() -> dict:
                   # The window (issue #91): one model with a warm thread and
                   # traffic, one that only has traffic.
                   requests_by_model={DEEPSEEK: 127},
+                  # The measured curve (#210): all four levels, so the card
+                  # reads them as one range. beta has none and shows the
+                  # dash — the two states the cell has to render.
+                  curve_levels=[1, 2, 3, 4],
                   metrics={DEEPSEEK: {"tg_tps": 69.6, "tg_samples": 309,
                                       "measured_at": 1_763_000_000.0}}),
             _host("beta", role="worker", site="SA", address="192.0.2.12:8000",
@@ -457,6 +511,32 @@ def reloaded(tmp_path_factory) -> dict:
     """
     return _run_stub(tmp_path_factory.mktemp("dashboard-reload"),
                      _stub_fixture(hash="#models"))
+
+
+@pytest.fixture(scope="module", params=["missing", "empty"])
+def load_without_tokens(request, tmp_path_factory) -> dict:
+    """A block with nothing to show per token — the two ways that happens (#208).
+
+    `missing` is the server from before the change: `/healthz → load` has no
+    `keys` at all, and an installation that has not been restarted yet is the
+    normal case after a release, not an error. `empty` is the fresh ledger that
+    has answered nothing yet. Both have to render the block exactly as it was —
+    no caption, no second table — because a caption over an empty table would
+    announce a measurement that does not exist.
+    """
+    data = _stub_fixture()
+    if request.param == "missing":
+        data["healthz"]["load"].pop("keys", None)
+        data["healthz"]["load"].pop("keys_total", None)
+    else:
+        data["healthz"]["load"]["keys"] = []
+        data["healthz"]["load"]["keys_total"] = {
+            field: 0 for field in ("requests", "errors", "prompt_tokens",
+                                   "completion_tokens", "prefill_seconds",
+                                   "generation_seconds", "client_seconds",
+                                   "requests_without_usage")}
+    return _run_stub(tmp_path_factory.mktemp("dashboard-no-tokens-" + request.param),
+                     data)
 
 
 # -- the node tab's payloads (issue #71) ------------------------------------
@@ -1999,8 +2079,11 @@ def test_the_page_never_asks_for_an_id_the_catalog_lacks(rendered):
     """Ids built at runtime — `t('models.policy_' + level)`, `t('reason.' + r)` —
     are invisible to a scan over the source, so the page's own fallback warning
     is the measurement. A miss is not a crash: it renders English and says so;
-    here it must not happen at all."""
-    assert rendered["i18n_misses"] == []
+    here no id may reach the page that the catalog does not carry at all. An id
+    English has and another language lacks is the catalog's lag, not the page's
+    (`tests/test_i18n.py`, #210).
+    """
+    assert _unknown_ids(rendered) == []
 
 
 # Seit #134 tragen die Zellen von 6.5 und des Verlaufs ein `data-label`: unter
@@ -6505,6 +6588,147 @@ def test_the_cross_check_names_its_range_and_the_nodes_own_numbers(rendered):
         raise AssertionError("the cross-check names no source")
 
 
+# -- #208: the same work table per API token --------------------------------
+# The operator asked for the work counters per caller ("2.2 Load per API token"):
+# RQ/PTK/CTK are the numbers he hands keys out by, and every answer has an
+# author. The bar chart stays host-only — idle, loading, prefill and decode are
+# states of a node over time, and no honest allocation of a node's idle time to
+# a caller exists — so the only new shape in the block is one caption and one
+# table with the *same* three columns.
+def _token_table(markup: str):
+    """The block's second table — the host table stays the first one."""
+    tables = _load_tables(markup)
+    assert len(tables) == 2, "the block should carry the host table and the token table"
+    return tables[1]
+
+
+def test_the_token_table_sits_below_the_host_table_and_says_what_it_shows(rendered):
+    """A caption, then the table — and the caption names its source.
+
+    The table carries no bar, so "where does this come from?" is the first
+    question a reader has; the caption answers it in its tooltip like every
+    other number of the block.
+    """
+    markup = rendered["parts"]["load"]
+    caption = _msg("load.by_token")
+    assert caption in markup
+    host = markup.index('class="load-work"')
+    text = markup.index(caption)
+    table = markup.index('class="load-work load-tokens"')
+    assert host < text < table, "the caption and the token table follow the host table"
+    tip = re.search(r'<div class="dist-note tip" data-tip="([^"]*)">' + re.escape(caption),
+                    markup)
+    assert tip and "load.keys" in html.unescape(tip.group(1))
+    assert _en()["common.source"] in html.unescape(tip.group(1))
+
+
+def test_the_token_table_names_the_token_in_the_first_column(rendered):
+    """Same three work columns as the host table — reused, not re-declared."""
+    host, token = _load_tables(rendered["parts"]["load"])
+    assert token.head[0]["text"] == _msg("load.th_token")
+    assert token.head[0]["text"] != host.head[0]["text"]
+    assert [cell["text"] for cell in token.head[1:]] == \
+           [cell["text"] for cell in host.head[1:]]
+    # …with the same tooltips, which is what makes them the same columns
+    assert [cell["attrs"].get("data-tip") for cell in token.head[1:]] == \
+           [cell["attrs"].get("data-tip") for cell in host.head[1:]]
+
+
+def test_one_row_per_key_and_the_unkeyed_row_says_no_key(rendered):
+    """One row per entry of `load.keys`, in the order the server sorted them.
+
+    The `null` row is a data row, not a sum: it sits at its sorted position —
+    the fixture puts it in the middle — and reads `no key`.
+    """
+    table = _token_table(rendered["parts"]["load"])
+    assert [row[0]["text"] for row in table.body] == \
+           ["alice", _msg("load.no_key"), "batch", _en()["load.total"]]
+
+
+def test_only_the_total_row_of_the_token_table_carries_the_separator(rendered):
+    """`group-start` belongs to `keys_total`, and to nothing else — the unkeyed
+    row is a row like any other and must not read as a sum."""
+    chunk = re.search(r'<table class="load-work load-tokens">.*?</table>',
+                      rendered["parts"]["load"], re.S).group(0)
+    opens = re.findall(r"<tr[^>]*>", chunk)
+    assert len(opens) == 5                       # head + three keys + total
+    assert sum('class="group-start"' in tag for tag in opens) == 1
+    assert 'class="group-start"' in opens[-1]
+
+
+def test_every_token_row_has_the_three_work_cells_like_the_host_table(rendered):
+    """Two tables of one block: a cell count that drifts apart is the failure
+    this test exists for (the header and the body are counted against each
+    other as well)."""
+    host, token = _load_tables(rendered["parts"]["load"])
+    assert len(token.head) == len(host.head) == 4
+    for row in token.body:
+        assert len(row) == len(token.head) == len(host.body[0]) == 4
+        assert [cell["tag"] for cell in row] == ["td"] * 4
+
+
+def test_the_token_row_shows_requests_and_megatokens_of_that_key(rendered):
+    """The numbers of the first key: 250 requests, 0.90 Mtok prompt, 0.03 Mtok
+    completion — and the total row is `keys_total`, not a second sum of the
+    rows the page computed itself."""
+    table = _token_table(rendered["parts"]["load"])
+    alice = table.body[0]
+    assert alice[1]["text"] == "250"
+    assert "0.90" in alice[2]["text"]           # 900 000 prompt tokens
+    assert "0.03" in alice[3]["text"]           # 30 000 completion tokens
+    assert table.body[-1][1]["text"] == "413"   # keys_total.requests
+
+
+def test_the_fixture_counts_every_request_exactly_once():
+    """The invariant the table claims: the key rows add up to `total`. A fixture
+    that breaks it would let a renderer that drops a row pass unnoticed."""
+    load = _healthz()["load"]
+    for field in ("requests", "errors", "prompt_tokens", "completion_tokens",
+                  "requests_without_usage", "prefill_seconds",
+                  "generation_seconds", "client_seconds"):
+        assert sum(row[field] for row in load["keys"]) == pytest.approx(
+            load["total"][field], abs=1e-6), field
+
+
+def test_a_block_without_token_rows_renders_as_before(load_without_tokens):
+    """No `keys` and an empty `keys` both mean: one table, no caption.
+
+    An installation that has not been restarted yet must not grow a heading for
+    a table it cannot fill — the block stays exactly as it was.
+    """
+    markup = load_without_tokens["parts"]["load"]
+    assert len(_load_tables(markup)) == 1
+    assert "load-tokens" not in markup
+    assert _msg("load.by_token") not in markup
+    assert _msg("load.th_token") not in markup
+    assert _en()["dist.th_node"] in markup       # the host table is untouched
+
+
+def test_the_mockup_payload_carries_the_table_per_token():
+    """The manual's picture (#104) shows the table, so its payload has it.
+
+    The numbers are documentation and have to add up: `keys` is the same fleet
+    as `total`, and the names are the keys of the same fleet's §5.7 picture —
+    a load table showing tokens the key page does not have would be two
+    pictures of two different installations.
+    """
+    from tools import mockup_fleet
+
+    load = mockup_fleet.healthz(1_763_000_000.0)["load"]
+    keys, total = load["keys"], load["keys_total"]
+    assert len(keys) >= 2 and any(row["name"] is None for row in keys)
+    assert [row["requests"] for row in keys] == \
+           sorted((row["requests"] for row in keys), reverse=True)
+    assert total["requests"] == load["total"]["requests"]
+    for field in ("requests", "errors", "prompt_tokens", "completion_tokens",
+                  "requests_without_usage"):
+        assert sum(row[field] for row in keys) == total[field], field
+    for field in ("prefill_seconds", "generation_seconds", "client_seconds"):
+        assert sum(row[field] for row in keys) == pytest.approx(total[field], abs=0.05), field
+    named = {row["name"] for row in keys if row["name"]}
+    assert named <= {key["name"] for key in mockup_fleet.keys()["keys"]}, named
+
+
 def test_the_page_calls_the_reset_endpoint(js):
     assert "adminApi('POST', '/admin/stats/reset')" in js
     # the endpoint is documented where the admin key is explained
@@ -7566,7 +7790,7 @@ def test_the_svg_survives_the_two_second_patch(series_stub):
     without samples — a block that comes and goes is the defect being fixed.
     """
     assert series_stub["parts"]["fleet"].count("<svg") == 3
-    assert series_stub["i18n_misses"] == []
+    assert _unknown_ids(series_stub) == []
     assert series_stub["unchanged_templates"] == 0
     # Nur die drei Blöcke mit übersetztem `data-label` (#134, #135) — siehe
     # `LANG_SHAPE_LABELS`; die Flotte ist keiner davon.
@@ -8203,8 +8427,8 @@ def test_the_load_stays_inside_the_sub_but_may_wrap(css, rel_loads):
     """Die Last ist ein `<span>` in der Unterzeile: kein `display:block`, kein
     `<br>` — sie darf den Satz umbrechen, aber keine eigene Zeile aufmachen.
 
-    Bis #145 war die Unterzeile einzeilig (`nowrap` + Ellipse). Mit fünf
-    Spalten ist sie 117 px breit und „Ziel 60 % · Last 0,36" braucht gemessen
+    Bis #145 war die Unterzeile einzeilig (`nowrap` + Ellipse). Mit sechs
+    Spalten ist sie 99 px breit und „Ziel 60 % · Last 0,36" braucht gemessen
     130: umbrechen ist die Reparatur, nicht kürzen (#80 hatte gekürzt und dafür
     die Einheit aus der Zeile genommen). Der Umbruch bleibt innerhalb der Zelle.
     """
@@ -8215,21 +8439,21 @@ def test_the_load_stays_inside_the_sub_but_may_wrap(css, rel_loads):
     assert "display:block" not in rel and "display:flex" not in rel
     card = _cards(rel_loads["measured"])["alpha"]
     assert "<br" not in card
-    assert card.count('class="metric-sub"') == 6
+    assert card.count('class="metric-sub"') == 7
 
 
-def test_the_five_metric_cells_stay_equal_wide(css):
+def test_the_metric_cells_stay_equal_wide(css):
     """Gleiche Spalten *und* nichts abgeschnitten: ungleiche Spalten
     (`auto`/`1fr`) hätten das Abschneiden gelöst, aber die zwei Host-Karten wären
     nicht mehr pixelgleich — die Karten sind das Vergleichsbild. #145 hat die
-    vierte Zelle in zwei geteilt (tok/s pro Thread und tok/s total) und die
-    Unterzeile darf dafür umbrechen; die Spalten bleiben gleich breit, kein
-    `auto`. Der Test hält beides fest, damit es nicht beim nächsten Layout-Wunsch
-    stillschweigend zurückkommt.
+    vierte Zelle in zwei geteilt (tok/s pro Thread und tok/s total), #210 die
+    Kurve als sechste hinzugefügt; die Unterzeile darf dafür umbrechen, die
+    Spalten bleiben gleich breit, kein `auto`. Der Test hält beides fest, damit
+    es nicht beim nächsten Layout-Wunsch stillschweigend zurückkommt.
     """
     metrics = re.search(r"\.metrics\{([^}]*)\}", css)
     assert metrics
-    assert "repeat(5,minmax(0,1fr))" in metrics[1]
+    assert "repeat(6,minmax(0,1fr))" in metrics[1]
     assert "auto" not in metrics[1]
 
 
@@ -8390,14 +8614,92 @@ def test_the_cache_row_carries_its_rates_and_samples_in_the_tip(cache_cards):
     assert cell, card[card.index("wide") - 80:][:200]
 
 
-def test_the_cache_row_spans_the_card_and_leaves_the_five_cells_alone(css):
+def test_the_cache_row_spans_the_card_and_leaves_the_metric_cells_alone(css):
     """Die Cache-Zeile nimmt die volle Breite und kostet Höhe, nicht Breite; die
-    fünf Zellen darüber bleiben gleich breit (#98, fünf seit #145)."""
+    Zellen darüber bleiben gleich breit (#98, sechs seit #210)."""
     rule = re.search(r"\.metrics \.metric\.wide\{([^}]*)\}", css)
     assert rule, "the wide row has no rule"
     assert "grid-column:1/-1" in rule[1]
     metrics = re.search(r"\.metrics\{([^}]*)\}", css)[1]
-    assert "repeat(5,minmax(0,1fr))" in metrics
+    assert "repeat(6,minmax(0,1fr))" in metrics
+
+
+# ── the migration curve (#210) ──────────────────────────────────────────────
+# WAVE 2-C adds two things to /healthz: `hosts[].curve_levels` (the concurrency
+# levels a node has a measured decode rate for) and the fleet-wide `migration`
+# object. The page's job is to say out loud what the log only whispers: a
+# healthy fleet whose curve is incomplete cannot move a thread. The four states
+# below are the contract's whole vocabulary — two of them get a banner, two do
+# not.
+MIGRATION = {
+    "partial": {"ready": "partial", "enabled": True,
+                "reason": "beta has no measured decode rate at concurrency 3-4",
+                "missing": {"beta": {DEEPSEEK: [3, 4]}}},
+    "none": {"ready": "none", "enabled": True,
+             "reason": "no node has a measured curve yet",
+             "missing": {"alpha": {DEEPSEEK: [1, 2, 3, 4]},
+                         "beta": {DEEPSEEK: [1, 2, 3, 4]}}},
+    "ready": {"ready": "ready", "enabled": True, "reason": "", "missing": {}},
+    "disabled": {"ready": "none", "enabled": False,
+                 "reason": "migration is switched off in the configuration",
+                 "missing": {}},
+}
+
+CURVE_CELL = re.compile(
+    r'<div class="metric tip cell" data-tip="([^"]*)">'
+    r'<div class="metric-lbl">curve</div>'
+    r'<div class="metric-val num">([^<]*)</div>'
+    r'<div class="metric-sub">([^<]*)</div>')
+
+
+def _curve_cells(markup: str) -> dict:
+    """The curve cell of every card, found by its label — one per node."""
+    return {name: CURVE_CELL.search(card) for name, card in _cards(markup).items()}
+
+
+@pytest.fixture(scope="module")
+def migration_banners(tmp_path_factory) -> dict:
+    """`renderBanners` for each `migration` state, from one run of the real page."""
+    return _run_stub(tmp_path_factory.mktemp("migration"),
+                     _stub_fixture(migration=MIGRATION))["parts"]
+
+
+def test_the_migration_banner_names_the_reason(migration_banners, en):
+    """`partial` and `none` both mean "a move cannot fire" — the banner says why.
+
+    Same `.banner` markup as the two capability banners: the page has one
+    banner layer, and a second one for this state would be a second thing to
+    read.
+    """
+    want = en["banner.migration"]
+    for state in ("partial", "none"):
+        reason = MIGRATION[state]["reason"]
+        assert migration_banners["banners_" + state] == (
+            '<div class="banner">' + want.replace("{reason}", reason) + "</div>"), state
+
+
+def test_no_migration_banner_when_it_is_ready_or_switched_off(migration_banners):
+    """A working curve and a switched-off one have nothing to explain."""
+    assert migration_banners["banners_ready"] == ""
+    assert migration_banners["banners_disabled"] == ""
+
+
+def test_the_curve_cell_reads_a_run_as_a_range(rendered):
+    """`1–4` is one run, not four numbers: the cell is a summary of the levels."""
+    cell = _curve_cells(rendered["parts"]["fleet"])["alpha"]
+    assert cell, rendered["parts"]["fleet"][:400]
+    assert cell.group(2) == "1–4"
+    # the sentence and its source live in the tooltip, like every other cell
+    assert _msg("tip.curve_levels") in cell.group(1)
+    assert "/healthz → hosts[].curve_levels" in cell.group(1)
+
+
+def test_a_node_without_a_curve_shows_the_dash_and_says_so(rendered):
+    """No level is not a zero: the value is `—`, the sub-line says why."""
+    cell = _curve_cells(rendered["parts"]["fleet"])["beta"]
+    assert cell
+    assert cell.group(2) == "—"
+    assert cell.group(3) == _msg("fleet.no_sample")
 
 
 # ── 6.5 Parameter: Wert in Kraft · Herkunft · Zurücksetzen (issue #78) ──────

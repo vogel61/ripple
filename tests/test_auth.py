@@ -7,11 +7,13 @@ could use the models through the balancer. These tests pin the hole shut.
 
 from __future__ import annotations
 
+import json
+import logging
 from pathlib import Path
 
 import pytest
 
-from ripple.config import AuthConfig
+from ripple.config import AuthConfig, StatsConfig
 
 from tests.support import chat_body, host_config, make_config, stub_model_loaded
 
@@ -163,3 +165,59 @@ async def test_fa23_auth_disabled_changes_nothing(stub_factory, ripple_factory):
     harness = await ripple_factory(make_config([host_config("A", stub.url,
                                                             node_id=stub.state.node_id)]))
     assert (await harness.chat(chat_body("m1", "hi", turns=2))).status_code == 200
+
+
+# ---------------------------------------------------------------------------
+# Attribution (issue #208): the key's name, never its value
+# ---------------------------------------------------------------------------
+async def test_the_request_line_names_the_key_and_never_its_value(
+        stub_factory, ripple_factory, tmp_path, caplog):
+    """The line is the only record of who asked once the ledger is reset — so it
+    carries the name. It must never carry the secret: a log is read, mailed and
+    archived, and a leaked key cannot be recalled."""
+    stub = stub_factory(models=[stub_model_loaded("m1")])
+    cfg = _cfg([host_config("A", stub.url, node_id=stub.state.node_id)],
+               tmp_path / "keys.yaml")
+    cfg.stats = StatsConfig(file=str(tmp_path / "ledger.json"), persist=True,
+                            flush_seconds=0.0)
+    harness = await ripple_factory(cfg)
+    key = harness.ripple.keys.create("hermes", "interactive")
+
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="ripple.request"):
+        await harness.ok(chat_body("m1", "hi", turns=2), headers=_auth(key.key))
+
+    lines = [r.getMessage() for r in caplog.records if r.name == "ripple.request"]
+    assert len(lines) == 1, lines
+    assert " key=hermes " in lines[0]
+    assert "client=" in lines[0]        # the field before it is still there
+    assert key.key not in lines[0]
+
+    # The ledger keeps the name and not the secret either.
+    harness.ripple.host_stats.flush(force=True)
+    on_disk = (tmp_path / "ledger.json").read_text(encoding="utf-8")
+    assert "hermes" in on_disk
+    assert key.key not in on_disk
+    assert key.key not in json.dumps(await harness.stats())
+
+
+async def test_an_unkeyed_loopback_request_lands_on_the_none_row(
+        stub_factory, ripple_factory, tmp_path):
+    """`allow_loopback` traffic is a caller too. It gets the `None` row instead
+    of being dropped or folded into a named key, so the key table still sums to
+    the host total."""
+    stub = stub_factory(models=[stub_model_loaded("m1")])
+    harness = await ripple_factory(
+        _cfg([host_config("A", stub.url, node_id=stub.state.node_id)],
+             tmp_path / "keys.yaml", allow_loopback=True))
+    key = harness.ripple.keys.create("hermes", "interactive")
+
+    await harness.ok(chat_body("m1", "hi", turns=2), headers=_auth(key.key))
+    await harness.ok(chat_body("m1", "hi", turns=2))
+
+    host_stats = (await harness.stats())["host_stats"]
+    rows = {row["name"]: row for row in host_stats["keys"]}
+    assert rows["hermes"]["requests"] == 1
+    assert rows[None]["requests"] == 1
+    assert sum(row["requests"] for row in host_stats["keys"]) == \
+        host_stats["total"]["requests"] == 2

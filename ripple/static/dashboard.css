@@ -471,7 +471,7 @@
   .mem-foot{display:flex;justify-content:space-between;gap:var(--s3);margin-top:7px;
             font-size:var(--t-xs);color:var(--fg-3)}
 
-  /* Kennzahlen der Karte: vier gleich breite Zellen (Variante 3 aus Handover 5).
+  /* Kennzahlen der Karte: sechs gleich breite Zellen (Variante 3 aus Handover 5).
      Die Slots-Zelle trägt seit #80 zwei Zahlen in einer Zeile — das Gewicht und
      die relative Last. Beide Wörter zusammen sind in einer Viertel-Karte (150 px
      bei 1440) nicht in jeder Sprache unterzubringen: griechisch „στόχος 100 % ·
@@ -480,8 +480,10 @@
      (`fleet.relative_load` sagt „Last", `tip.relative_load` erklärt sie).
      Ungleiche Spalten (`auto`/`1fr`) hätten das gelöst, aber die zwei
      Host-Karten wären dann nicht mehr pixelgleich — die Karten sind das
-     Vergleichsbild, also bleiben die Spalten gleich. */
-  .metrics{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:var(--s3);
+     Vergleichsbild, also bleiben die Spalten gleich.
+     #210 adds the curve cell: six columns keep the row one row, and every
+     label on the card is short enough for the 99 px it now gets. */
+  .metrics{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:var(--s3);
            padding:var(--s3) 0;border-top:1px solid var(--line)}
   .metric{min-width:0}
   .metric-lbl{font-size:var(--t-xs);color:var(--fg-3);letter-spacing:.02em;white-space:nowrap;

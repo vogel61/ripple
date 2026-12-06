@@ -769,6 +769,14 @@ CROPS: tuple[Crop, ...] = (
     Crop("manual-fleet", "fleet", "the Fleet tab: legend, two cards, KPI strip",
          mode="full"),
 
+    # The banner above the cards (#210): the one line that says a healthy fleet
+    # cannot move a thread. The fleet view starts at the legend, so it does not
+    # show this strip — and §5.1's sentence is about exactly this line.
+    Crop("manual-migration-banner", "fleet",
+         "the banner: migration cannot fire",
+         selector="#banners", pad=10,
+         setup="(() => { window.scrollTo(0, 0); return true; })()"),
+
     # One node card, clipped: the two memory numbers, the bar with the 95 %
     # marker, the four metrics and the maintenance row are the §5.1 argument,
     # and at 2x the 11 px labels are readable.

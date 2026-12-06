@@ -17,7 +17,7 @@ import subprocess
 import time
 import uuid
 from collections import deque
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Optional
@@ -35,6 +35,7 @@ from .calibration_api import build_router as build_calibration_router
 from .config import (Config, ConfigError, HostConfig, apply_overlay, host_block,
                      host_from_block, load_overlay, policy_assign, policy_read,
                      policy_refusal, policy_target, policy_value, save_overlay)
+from .curve import curve_readiness
 from .dashboard import render_dashboard
 from .discover import scan_network_detailed
 from .host_stats import HostStats, cross_from_usage, state_from_activity
@@ -84,6 +85,57 @@ _TRUE = frozenset({"1", "true", "yes", "on"})
 # `placement.rebind.default_pp_tps`.
 COLD_PP_CACHE_RATIO = 0.02
 COLD_PP_MIN_TOKENS = 256
+
+#: How long a request may count as prefilling when its host has no measured
+#: prefill rate (issue #211). Generous on purpose: the estimate is not a
+#: prediction of the request, only the moment after which `pp` would be a lie.
+#: A request that has been running longer than this cannot still be prefilling —
+#: the slowest cold prefill measured in the fleet is a few seconds per 1000
+#: tokens, and the alternative (stay in `pp` until the request ends) is what
+#: painted a 68-minute generation yellow for an hour.
+PREFILL_FALLBACK_SECONDS = 30.0
+
+#: A request that may run for hours is worth a line while it runs, not only when
+#: it ends (issue #211). `max_tokens` at or above this is a request whose
+#: completion is far away; below it the completion line is enough and the log
+#: stays as quiet as it was.
+REQUEST_START_MAX_TOKENS = 8192
+
+#: How often the disconnect watcher asks the client's connection whether it is
+#: still there (issue #212). The interval only bounds how long a node keeps
+#: generating for a client that is gone; measured 05.12.2026, a request whose
+#: client had left ran for 76 minutes. 0.2 s is a fifth of a second of wasted
+#: decode against an hour of it.
+CLIENT_WATCH_INTERVAL_SECONDS = 0.2
+
+
+def _consume_task(task: "asyncio.Future[Any]") -> None:
+    """Retrieve a task's outcome so a cancelled read is not a stray exception.
+
+    Used where a task has to be cancelled without awaiting it (the release of a
+    slot must not sit behind an await that a cancellation can interrupt): a
+    cancelled or failed task that nobody looks at is reported by asyncio as
+    "Task exception was never retrieved" at the end of the loop.
+    """
+    if task.cancelled():
+        return
+    with suppress(Exception):
+        task.exception()
+
+
+class _ClientGone(Exception):
+    """The client closed the connection while its request was upstream (#212).
+
+    Raised by `_forward` instead of returning an error, because a gone client is
+    not an upstream failure: the dispatch must not retry the request on another
+    node (nobody is waiting for it), and the existing `finally` is what releases
+    the slot and the phase — once, exactly as for every other request.
+    """
+
+    def __init__(self, elapsed: float) -> None:
+        super().__init__(f"client gone after {elapsed:.1f}s")
+        self.elapsed = elapsed
+
 
 #: Refusal reasons that mean "the calculus could not run", not "the calculus
 #: said no". The request line keeps `reason=thread` for these (the dispatch did
@@ -611,6 +663,26 @@ def _thread_source(thread: Any, source: str | None = None) -> str | None:
     return "sid+fp" if source == "prefix_match" else "sid"
 
 
+def _agent(request: Request | None) -> str:
+    """The `user-agent` header, fit for one `key=value` field (issue #211).
+
+    The request log is read, mailed and archived, so a header RIPPLE does not
+    control must not be able to break the line or the reader: whitespace and
+    control characters become `_`, quotes are dropped (a `"` inside a value is
+    how a reader is fooled about where the field ends), and 40 characters are
+    enough to tell a client from a script. Missing means `-`, like every other
+    empty field on the line.
+    """
+    if request is None:
+        return "-"
+    raw = request.headers.get("user-agent")
+    if not raw:
+        return "-"
+    text = re.sub(r"[\s\x00-\x1f\x7f]", "_", str(raw))
+    text = text.replace('"', "").replace("'", "")[:40]
+    return text or "-"
+
+
 def _client_key(request: Request) -> str | None:
     """FA-15: the configured upstream key wins; otherwise the client key is
     passed through. Keys never appear in logs or /stats."""
@@ -718,11 +790,12 @@ class Ripple:
             follow_redirects=False,
         )
         self._purge_task: asyncio.Task | None = None
-        # The start-up update check (issue #123): the answer `/healthz` carries
-        # and the one background task that produces it. `unknown` until the
-        # answer arrives — the header draws nothing for it, so a slow network
-        # costs the page no line and no wait. `disabled` is known before the
-        # task would run, so it is set here rather than by the task.
+        # The update check (issue #123, repeating since #209): the answer
+        # `/healthz` carries and the one background task that produces it.
+        # `unknown` until the answer arrives — the header draws nothing for it,
+        # so a slow network costs the page no line and no wait. `disabled` is
+        # known before the task would run, so it is set here rather than by the
+        # task.
         self.update_state: update_check.UpdateState = (
             update_check.UpdateState(state="disabled") if not cfg.update.check
             else update_check.UpdateState())
@@ -1488,10 +1561,11 @@ class Ripple:
             # The placement optimizer (issue #80) runs on its own interval: it
             # decides per *thread*, on measured curves, never on the request path.
             self.start_optimizer()
-            # The update check (issue #123) runs once, after the listeners are up
-            # and never before them: the same lesson as #117 — the dashboard is
-            # served by this app, so nothing on the start-up path may wait for a
-            # network. `unknown` (no internet, a timeout) draws nothing.
+            # The update check (issue #123, every `update.interval_hours` since
+            # #209) starts after the listeners are up and never before them: the
+            # same lesson as #117 — the dashboard is served by this app, so
+            # nothing on the start-up path may wait for a network. `unknown` (no
+            # internet, a timeout) draws nothing.
             if self.cfg.update.check:
                 self._update_task = asyncio.create_task(
                     self._update_check(), name="ripple-update-check")
@@ -2562,32 +2636,44 @@ class Ripple:
         return handler
 
     async def _update_check(self) -> None:
-        """Ask once whether a newer release exists, then never again (issue #123).
+        """Ask whether a newer release exists — at start-up, then once a day (#209).
 
-        One task, one answer, no retry loop and no polling: the operator asked
-        for a start-up check, and a dashboard that keeps calling an API nobody
-        is watching would be a background cost with no reader. The state is
-        written in one assignment, so `/healthz` sees either the old answer or
-        the new one, never half of it.
+        One task, a first answer in the background, and a repeat every
+        `update.interval_hours` (24 h by default). The repeat is the point: a
+        fleet runs for weeks, and a single answer from the minute it started is
+        how 0.3.0 stayed invisible on a machine that was running 0.3.0rc1. The
+        state is written in one assignment, so `/healthz` sees either the old
+        answer or the new one, never half of it.
 
-        Only `newer` logs — that is a fact worth having in the log. `unknown`
-        and `current` are silent by contract: a hint that failed must not turn
-        into an error line on every start, and a machine ahead of the last
-        release (a GitHub checkout, handover §5) must not be told to go back.
+        Only `newer` logs, and only once per version: that is a fact worth having
+        in the log, a daily repetition of the same fact is not. `unknown` and
+        `current` are silent by contract: a hint that failed must not turn into
+        an error line on every attempt, and a machine ahead of the last release
+        (a GitHub checkout, handover §5) must not be told to go back.
         """
-        try:
-            state = await update_check.check(
-                self.cfg.update.url, __version__,
-                timeout=self.cfg.update.timeout_seconds, enabled=True)
-        except asyncio.CancelledError:
-            raise
-        except Exception:                 # noqa: BLE001 — never kill the task log
-            log.debug("update check failed", exc_info=True)
-            state = update_check.UpdateState()
-        self.update_state = state
-        if state.state == "newer":
-            log.info("RIPPLE %s is released (running %s) — `ripple update`",
-                     state.latest, __version__)
+        # 0.05 s is a floor against a hand-built config, not a poll interval:
+        # `load_config` refuses anything under 36 s, and the default is a day.
+        interval = max(0.05, float(self.cfg.update.interval_hours) * 3600.0)
+        announced: str | None = None
+        while True:
+            try:
+                state = await update_check.check(
+                    self.cfg.update.url, __version__,
+                    timeout=self.cfg.update.timeout_seconds, enabled=True)
+            except asyncio.CancelledError:
+                raise
+            except Exception:                 # noqa: BLE001 — never kill the task log
+                log.debug("update check failed", exc_info=True)
+                state = update_check.UpdateState()
+            self.update_state = state
+            if state.state == "newer" and state.latest != announced:
+                announced = state.latest
+                log.info("RIPPLE %s is released (running %s) — `ripple update`",
+                         state.latest, __version__)
+            try:
+                await asyncio.sleep(interval)
+            except asyncio.CancelledError:
+                raise
 
     async def _purge_loop(self) -> None:
         while True:
@@ -2955,6 +3041,12 @@ class Ripple:
         client_key, denied = self._authenticate(request)
         if denied is not None:
             return denied
+        # The key's *name*, resolved once for this request (issue #208): the
+        # ledger row, the request line and the retry/error paths below all use
+        # it, and resolving it again would let them disagree about who asked.
+        # `None` is a real answer — a loopback request under `allow_loopback`
+        # came without a key, and that traffic gets its own row.
+        key_name = client_key.name if client_key is not None else None
         try:
             body = await request.json()
         except (ValueError, json.JSONDecodeError):
@@ -2987,6 +3079,25 @@ class Ripple:
         # eventual host would make the class depend on placement.
         is_utility = is_utility_path(path) or any(
             is_utility_type(h.model_type(model)) for h in self.fleet.hosts)
+
+        # Issue #212: a `max_tokens` above the model's context window cannot be
+        # served — the prompt alone will not fit, and the node would either
+        # refuse late or spend the whole window on one request. The fleet owner
+        # decides how much of a node one request may take, so this is refused
+        # here, with both numbers, instead of being capped silently. `None` is
+        # "no host has said", and an unknown ceiling must not refuse anything.
+        if not is_utility:
+            requested = body.get("max_tokens")
+            if isinstance(requested, int) and not isinstance(requested, bool):
+                context_len = self._model_context_len(model)
+                if context_len is not None and requested > context_len:
+                    return JSONResponse(
+                        {"error": {
+                            "message": f"max_tokens {requested} exceeds the context "
+                                       f"length of {model} ({context_len})",
+                            "type": "invalid_request_error",
+                            "code": "max_tokens_too_large"}},
+                        status_code=400)
 
         if is_utility:
             # `utility_text()` feeds the log line and the decision ring, never
@@ -3147,7 +3258,8 @@ class Ripple:
                     # offers it — which is what the `else` below does.
                     return self._error(None, model, t0, prompt_chars, thread.label,
                                        prompt_tokens=prompt_tokens,
-                                       client=client, thread_source=_thread_source(thread, source),
+                                       client=client, key=key_name,
+                                       thread_source=_thread_source(thread, source),
                                        status=503, message=why or "host saturated",
                                        retry_after=1)
                 else:
@@ -3161,7 +3273,7 @@ class Ripple:
                         return self._error(decision, model, t0, prompt_chars,
                                            thread.label,
                                            prompt_tokens=prompt_tokens,
-                                           client=client,
+                                           client=client, key=key_name,
                                            thread_source=_thread_source(thread, source))
                     host = decision.host
                     self._count_bias(decision)
@@ -3182,7 +3294,7 @@ class Ripple:
                 if decision.host is None:
                     return self._error(decision, model, t0, prompt_chars, None,
                                        prompt_tokens=prompt_tokens,
-                                       client=client,
+                                       client=client, key=key_name,
                                        thread_source=_thread_source(thread, source))
                 host = decision.host
                 self._count_bias(decision)
@@ -3251,6 +3363,23 @@ class Ripple:
                     self.stats.spillover += 1
 
         # -- dispatch with retry before the first byte (FA-10) -------------
+        # Issue #212: a body that names no `max_tokens` is dispatched with the
+        # configured ceiling. oMLX reads a missing value as "use the server
+        # default", and that default is the model's whole context window
+        # (262 144 measured on every request, including agent turns that never
+        # asked for one) — so the node, not the proxy that owns the fleet,
+        # decided how long one request could run. `explicit_max_tokens` keeps
+        # the dispatch line of issue #211 meaning what it meant: a *client* that
+        # asked for a long generation, not every request RIPPLE defaulted.
+        # A utility call (embedding, rerank) has no completion budget at all and
+        # is forwarded untouched.
+        explicit_max_tokens = "max_tokens" in body
+        if (not explicit_max_tokens and not is_utility
+                and self.cfg.placement.max_tokens_default > 0):
+            body["max_tokens"] = self.cfg.placement.max_tokens_default
+            log.debug("max_tokens_default model=%s host=%s max_tokens=%d",
+                      model, host.cfg.name if host is not None else "-",
+                      body["max_tokens"])
         # oMLX sends no usage inside a stream unless it is asked (it ends with
         # `data: [DONE]`), and without usage there is no decode measurement at all.
         # Ask for it, then strip that extra chunk again before the client sees it.
@@ -3261,7 +3390,7 @@ class Ripple:
         while True:
             if host is None:
                 return self._error(None, model, t0, prompt_chars, None,
-                                   prompt_tokens=prompt_tokens, client=client,
+                                   prompt_tokens=prompt_tokens, client=client, key=key_name,
                                    status=503, message="no host available")
             tried.add(host.cfg.name)
             host.requests_total += 1
@@ -3277,7 +3406,7 @@ class Ripple:
                 return self._error(None, model, t0, prompt_chars,
                                    thread.label if thread else None,
                                    prompt_tokens=prompt_tokens,
-                                   client=client,
+                                   client=client, key=key_name,
                                    thread_source=_thread_source(thread, source), status=503,
                                    message=f"{host.cfg.name} at {budget}")
             # Issue #18: the node is prefilling this model from here until the
@@ -3286,7 +3415,33 @@ class Ripple:
             # a node in a 26 s prefill answers a probe exactly like an idle one.
             # Set after `acquire()` and released with the slot, so the phase can
             # never outlive the request it belongs to.
-            host.begin_phase(model)
+            #
+            # Issue #211: a non-streaming request never reports a first token, so
+            # it used to stay `pp` for its whole life — 68 minutes of yellow dot
+            # for a request oMLX was decoding at 73 tok/s. The estimate below is
+            # the moment after which `pp` cannot be true any more: the host's own
+            # measured prefill rate, else the fleet default, else a generous
+            # fallback (0 and None both mean "not measured", config.py).
+            pp_tps = host.cfg.pp_tps or self.cfg.placement.rebind.default_pp_tps
+            prefill_seconds = (prompt_tokens / pp_tps
+                               if pp_tps and prompt_tokens
+                               else PREFILL_FALLBACK_SECONDS)
+            host.begin_phase(model, prefill_seconds)
+            # A request that can run for hours is visible while it runs (issue
+            # #211): the completion line is written at the end, and an hour of
+            # silence is indistinguishable from a fleet that is doing nothing.
+            # Same logger and the same `key=value` shape as `log_request`, and
+            # gated by the same switch (issue #140) — a fleet with the request
+            # log off must not get these lines either.
+            max_tokens = body.get("max_tokens")
+            if explicit_max_tokens \
+                    and isinstance(max_tokens, int) and not isinstance(max_tokens, bool) \
+                    and max_tokens >= REQUEST_START_MAX_TOKENS \
+                    and self.cfg.proxy.request_log:
+                reqlog.info("request_start model=%s host=%s prompt_tokens=%d "
+                            "max_tokens=%d key=%s client=%s agent=%s",
+                            model, host.cfg.name, prompt_tokens, max_tokens,
+                            key_name or "-", client or "-", _agent(request))
             if stream and not client_usage and host.cfg.backend == "omlx":
                 body["stream_options"] = {**(body.get("stream_options") or {}),
                                           "include_usage": True}
@@ -3300,17 +3455,33 @@ class Ripple:
                 self._supervise_load(host, model)
                 cold_load = False
             resp = None
+            client_gone = False
+            gone_elapsed = 0.0
             try:
                 resp, error = await self._forward(host, path, body, stream, request)
+            except _ClientGone as exc:
+                # Issue #212: the client closed the connection while the node
+                # was still generating. `_forward` cancelled the send (httpx
+                # closes the connection, and oMLX aborts a generation whose
+                # client is gone); the `finally` below gives back the slot and
+                # the phase, exactly as it does for every other request. This
+                # is not an upstream failure, so it is not retried and the
+                # error counters stay untouched.
+                client_gone = True
+                gone_elapsed = exc.elapsed
+                error = None
             finally:
                 # A stream keeps the slot until its body is done: `_forward`
                 # returns as soon as the headers are there, and the generation
                 # runs for minutes after that. The handover is therefore not a
                 # release — `_stream` releases when the last byte is out.
                 if not (stream and resp is not None):
-                    # The same moment for the phase (issue #18): a request that
-                    # never streamed was prefilling for its whole life, and one
-                    # that failed never reached a first token.
+                    # The same moment for the phase (issue #18): the phase is
+                    # released with the slot, and one that failed never reached a
+                    # first token. It is still `pp` in the counters even when the
+                    # prefill estimate reclassified it (issue #211) — the estimate
+                    # changes what the phase *reports*, not what it counts — so
+                    # `PHASE_PP` is the right key here.
                     host.end_phase(model, PHASE_PP)
                     host.release(is_utility=is_utility)
                     if thread is not None:
@@ -3329,6 +3500,28 @@ class Ripple:
                         and host.loading.get("model") == model
                         and host.loading.get("source") == "dispatch"):
                     host.end_loading("request_returned")
+            if client_gone:
+                # The completion line, in the shape the operator already reads
+                # (issue #212): `status=499` is the conventional "client closed
+                # the request", and the note says why this is not an answer.
+                duration_ms = (time.perf_counter() - t0) * 1000.0
+                log_request(model=model, host=host.cfg.name, reason=reason,
+                            prompt_chars=prompt_chars, prompt_tokens=prompt_tokens,
+                            duration_ms=duration_ms, status=499,
+                            thread=thread.label if thread else None,
+                            thread_source=_thread_source(thread, source), client=client,
+                            key=key_name,
+                            note=f"client_gone after {gone_elapsed:.1f}s",
+                            decision=decision_note,
+                            enabled=self.cfg.proxy.request_log)
+                self.stats.decision(model=model, host=host.cfg.name, reason=reason,
+                                    prompt_chars=prompt_chars,
+                                    prompt_tokens=prompt_tokens,
+                                    duration_ms=duration_ms, status=499,
+                                    thread=thread.label if thread else None,
+                                    thread_source=_thread_source(thread, source),
+                                    client=client, extra="client_gone")
+                return Response(status_code=499)
             if resp is not None:
                 break
             # retry only before the first byte, at most one attempt per node
@@ -3342,7 +3535,7 @@ class Ripple:
                 return self._error(None, model, t0, prompt_chars,
                                    thread.label if thread else None,
                                    prompt_tokens=prompt_tokens,
-                                   client=client,
+                                   client=client, key=key_name,
                                    thread_source=_thread_source(thread, source), status=502,
                                    message=f"upstream {host.cfg.name} failed: {error}")
             decision = choose(self.fleet, self.cfg, self.registry, model,
@@ -3355,7 +3548,7 @@ class Ripple:
                 return self._error(None, model, t0, prompt_chars,
                                    thread.label if thread else None,
                                    prompt_tokens=prompt_tokens,
-                                   client=client,
+                                   client=client, key=key_name,
                                    thread_source=_thread_source(thread, source), status=502,
                                    message=f"upstream {host.cfg.name} failed: {error}")
             self._count_bias(decision)
@@ -3394,6 +3587,7 @@ class Ripple:
                         duration_ms=duration_ms, status=status,
                         thread=thread.label if thread else None,
                         thread_source=_thread_source(thread, source), client=client,
+                        key=key_name,
                         note=("stream " + (reason if reason else "")).strip(),
                         decision=decision_note,
                         enabled=self.cfg.proxy.request_log)
@@ -3407,7 +3601,9 @@ class Ripple:
                                                   thread=thread,
                                                   ephemeral=ephemeral,
                                                   status=status,
-                                                  is_utility=is_utility),
+                                                  is_utility=is_utility,
+                                                  key_name=key_name,
+                                                  request=request),
                                      status_code=status, media_type=media,
                                      headers=headers)
 
@@ -3426,13 +3622,13 @@ class Ripple:
         # ledger's `client_seconds` is measured here, after the body arrived.
         self._record_usage(host, model, _json_usage(content),
                            (time.perf_counter() - t0) * 1000.0, status=status,
-                           thread=thread)
+                           thread=thread, key_name=key_name)
         log_request(model=model, host=host.cfg.name, reason=reason,
                     prompt_chars=prompt_chars, prompt_tokens=prompt_tokens,
                     duration_ms=duration_ms, status=status,
                     thread=thread.label if thread else None,
                     thread_source=_thread_source(thread, source), client=client,
-                    decision=decision_note,
+                    key=key_name, decision=decision_note,
                     enabled=self.cfg.proxy.request_log)
         self.stats.decision(model=model, host=host.cfg.name, reason=reason,
                             prompt_chars=prompt_chars, prompt_tokens=prompt_tokens,
@@ -3598,6 +3794,35 @@ class Ripple:
             return False
         return prompt_tokens < self.cfg.affinity.min_prompt_tokens
 
+    def _model_context_len(self, model: str) -> int | None:
+        """The context window the fleet reports for `model` (issue #212).
+
+        `/healthz` already carries `context_len` per model and host, so the
+        number is in the fleet view and needs no second question to a node. The
+        largest one wins: a model's ceiling is the model's, and a node that
+        reports a smaller window will refuse a prompt that does not fit by
+        itself. `None` means no host has said — an unknown ceiling must not
+        refuse a request.
+        """
+        values: list[int] = []
+        for h in self.fleet.hosts:
+            info = h.models.get(model)
+            if info is not None and info.context_len:
+                values.append(int(info.context_len))
+        return max(values) if values else None
+
+    async def _client_gone(self, request: Request) -> None:
+        """Return once the client that sent `request` has gone; never otherwise.
+
+        `Request.is_disconnected()` is the only fact a request carries about its
+        own client, and Starlette makes the poll cheap: the receive call inside
+        it is cancelled at once when no message is queued, so this costs a
+        cancelled coroutine per interval. The interval only bounds how long a
+        node keeps decoding for a client that is gone (issue #212).
+        """
+        while not await request.is_disconnected():
+            await asyncio.sleep(CLIENT_WATCH_INTERVAL_SECONDS)
+
     async def _forward(self, host: HostRuntime, path: str, body: dict, stream: bool,
                        request: Request) -> tuple[httpx.Response | None, str | None]:
         assert host.resolved_address is not None
@@ -3609,7 +3834,48 @@ class Ripple:
             headers["authorization"] = f"Bearer {api_key}"
         try:
             req = self.proxy_client.build_request("POST", url, json=body, headers=headers)
-            resp = await self.proxy_client.send(req, stream=stream)
+        except (httpx.HTTPError, OSError) as exc:
+            return None, f"{type(exc).__name__}: {exc}"
+        # Issue #212: a client that goes away must cancel its generation, not
+        # leave it running for a node that cannot know nobody is listening. The
+        # send is raced against a watcher on the client connection; whichever
+        # finishes first wins. Cancelling the send closes the httpx connection,
+        # and oMLX aborts a generation whose client is gone (measured: gone from
+        # `activity` within 3 s).
+        started = time.perf_counter()
+        send = asyncio.ensure_future(self.proxy_client.send(req, stream=stream))
+        watch = asyncio.create_task(self._client_gone(request),
+                                     name="ripple-client-watch")
+        try:
+            done, _ = await asyncio.wait({send, watch},
+                                         return_when=asyncio.FIRST_COMPLETED)
+        except asyncio.CancelledError:
+            # The request task itself was cancelled (a shutdown): the upstream
+            # must not outlive it either.
+            for task in (send, watch):
+                task.cancel()
+            for task in (send, watch):
+                with suppress(asyncio.CancelledError):
+                    await task
+            raise
+        if send not in done:
+            # The client left before the node answered. The cancel is what makes
+            # httpx close the socket — awaiting it lets the close happen before
+            # the slot is released, so the next request sees a free node.
+            send.cancel()
+            with suppress(asyncio.CancelledError):
+                await send
+            # A watcher that ended in an exception (a closed receive channel) is
+            # still "the client is gone"; consume its outcome either way.
+            watch.add_done_callback(_consume_task)
+            raise _ClientGone(time.perf_counter() - started)
+        # A normal answer: the watcher has nothing left to watch. Cancelling it
+        # here is what keeps a finished request from leaving a task behind.
+        watch.cancel()
+        with suppress(asyncio.CancelledError):
+            await watch
+        try:
+            resp = send.result()
         except (httpx.HTTPError, OSError) as exc:
             return None, f"{type(exc).__name__}: {exc}"
         if resp.status_code >= 500:
@@ -3620,13 +3886,24 @@ class Ripple:
     async def _stream(self, resp: httpx.Response, host: HostRuntime,
                       model: str, *, strip_usage: bool = False,
                       thread: Any = None, ephemeral: bool = False,
-                      status: int = 200, is_utility: bool = False) -> AsyncIterator[bytes]:
+                      status: int = 200, is_utility: bool = False,
+                      key_name: str | None = None,
+                      request: Request | None = None) -> AsyncIterator[bytes]:
         """Pass the stream through event by event.
 
         Event framing (not raw chunks) is needed for two reasons: the first token
         has to be identified to separate prefill from decode, and the usage-only
         chunk that RIPPLE asked for has to be removed again before the client sees
         it. Everything else is forwarded byte for byte.
+
+        `key_name` travels with the stream because the answer is measured at its
+        *end* (issue #208): the ledger row for the caller is written in the
+        `finally` below, and the request handler is long gone by then.
+
+        `request` is the client's own connection (issue #212): the stream is the
+        one path where the upstream is already open when the client goes away,
+        so the read — not a pending send — is what has to be interrupted. The
+        `finally` closes the upstream and releases the slot either way.
         """
         t0 = time.perf_counter()
         first_ms: float | None = None
@@ -3637,8 +3914,23 @@ class Ripple:
         # The dispatch marked it as prefill; the first token turns it into
         # decode, and `finally` gives back whichever one is still held.
         phase = PHASE_PP
+        # Issue #212: the same watcher as the non-streaming path. Here it
+        # interrupts `aiter_raw()` instead of a pending send; without it a
+        # stream nobody reads keeps the node decoding (measured: 76 minutes).
+        gone = (asyncio.create_task(self._client_gone(request),
+                                    name="ripple-client-watch")
+                if request is not None else None)
+        # Starlette cancels the response body on `http.disconnect`; a body that
+        # was cut short that way is a client that left, never a completion.
+        cancelled = False
+        # `_chunks_until_gone` records here why the read ended: an async
+        # generator that is closed while it awaits an inner generator's
+        # `__anext__` finishes its loop normally instead of raising, so the
+        # outer `except` below cannot see every disconnect on its own.
+        outcome = {"cut": False}
         try:
-            async for chunk in resp.aiter_raw():
+            async for chunk in (resp.aiter_raw() if gone is None
+                                else self._chunks_until_gone(resp, gone, outcome)):
                 buf += chunk
                 while True:
                     idx = buf.find(b"\n\n")
@@ -3666,30 +3958,114 @@ class Ripple:
                     yield event + b"\n\n"
             if buf:
                 yield buf
+        except (asyncio.CancelledError, GeneratorExit):
+            # Starlette cancels the response body on `http.disconnect`: that is
+            # the client leaving, and the only exception that means it. An
+            # upstream error is not a disconnect and must not be logged as one.
+            cancelled = True
+            raise
         finally:
-            await resp.aclose()
-            self._record_usage(host, model, usage, (time.perf_counter() - t0) * 1000.0,
-                               first_token_ms=first_ms, delta_tokens=deltas,
-                               status=status, thread=thread)
-            # The stream owns the slot: it is released when the last byte has
-            # gone out (or the client went away), not when the headers arrived.
-            # Without this, `inflight` was 0 for every streaming request — the
-            # normal case — so `max_inflight`, the spill threshold and the
-            # (inflight+1)/weight tie-break never saw a busy node, and
-            # `thread.active` was 0 while the request was still running, which
-            # made a running thread an eviction candidate.
-            host.end_phase(model, phase)
-            host.release(is_utility=is_utility)
-            if thread is not None:
-                self.registry.leave(thread)
-            elif ephemeral:
-                self.registry.note_ephemeral(host.cfg.name, model)
+            duration_ms = (time.perf_counter() - t0) * 1000.0
+            # The watcher fired, or the body was cancelled before its end. The
+            # watcher is cancelled first so a normal finish cannot be reported
+            # as a disconnect — the check has to happen before that cancel.
+            client_gone = gone is not None and (
+                cancelled or outcome["cut"]
+                or (gone.done() and not gone.cancelled()))
+            if gone is not None and not gone.done():
+                gone.cancel()
+                # No await: if this task is itself being cancelled (Starlette
+                # cancels the response on `http.disconnect`), an await here
+                # would be interrupted before the release below. The callback
+                # consumes the cancellation so nothing is left unretrieved.
+                gone.add_done_callback(_consume_task)
+            try:
+                # Closing the upstream is what makes oMLX stop generating
+                # (issue #212). It is shielded because the disconnect usually
+                # arrives as a cancellation of this very task: an unshielded
+                # await would be cut off at its first suspension point and the
+                # node would keep decoding. The release below still runs in a
+                # `finally`, so a cancelled close cannot cost the slot.
+                await asyncio.shield(resp.aclose())
+            finally:
+                self._record_usage(host, model, usage, duration_ms,
+                                   first_token_ms=first_ms, delta_tokens=deltas,
+                                   status=status, thread=thread, key_name=key_name)
+                # The stream owns the slot: it is released when the last byte has
+                # gone out (or the client went away), not when the headers arrived.
+                # Without this, `inflight` was 0 for every streaming request — the
+                # normal case — so `max_inflight`, the spill threshold and the
+                # (inflight+1)/weight tie-break never saw a busy node, and
+                # `thread.active` was 0 while the request was still running, which
+                # made a running thread an eviction candidate.
+                host.end_phase(model, phase)
+                host.release(is_utility=is_utility)
+                if thread is not None:
+                    self.registry.leave(thread)
+                elif ephemeral:
+                    self.registry.note_ephemeral(host.cfg.name, model)
+                if client_gone and self.cfg.proxy.request_log:
+                    # The dispatch line said `stream …` and status 200 when the
+                    # headers arrived; this is the line that says the stream did
+                    # not end because the answer was complete (issue #212).
+                    reqlog.info("client_gone model=%s host=%s duration_ms=%.1f "
+                                "thread=%s key=%s",
+                                model, host.cfg.name, duration_ms,
+                                thread.label if thread is not None else "-",
+                                key_name or "-")
+
+    async def _chunks_until_gone(self, resp: httpx.Response,
+                                 gone: "asyncio.Future[Any]",
+                                 outcome: dict[str, bool]) -> AsyncIterator[bytes]:
+        """`resp.aiter_raw()`, stopped the moment the client goes away (#212).
+
+        A non-streaming request is cancelled by cancelling the send; a stream is
+        already open, so the watcher has to interrupt the read instead. Without
+        it the upstream keeps decoding into a socket nobody reads: measured on
+        05.12.2026, 76 minutes of generation for a client that was gone.
+        """
+        chunks = resp.aiter_raw()
+        nxt: "asyncio.Future[Any] | None" = None
+        try:
+            while True:
+                nxt = asyncio.ensure_future(chunks.__anext__())
+                await asyncio.wait({nxt, gone},
+                                   return_when=asyncio.FIRST_COMPLETED)
+                if not nxt.done():
+                    # The watcher fired: the client is gone.
+                    outcome["cut"] = True
+                    nxt.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await nxt
+                    nxt = None
+                    return
+                try:
+                    chunk = nxt.result()
+                except StopAsyncIteration:
+                    nxt = None
+                    return
+                nxt = None
+                yield chunk
+        finally:
+            # A cancellation of this generator (Starlette cancels the response
+            # body when the client goes) leaves the pending read behind: cancel
+            # it and consume its outcome, or asyncio reports it at shutdown.
+            if nxt is not None:
+                if not nxt.done():
+                    # A read was still pending when this generator was closed:
+                    # the stream did not end, it was cut off — the client left.
+                    outcome["cut"] = True
+                    nxt.cancel()
+                nxt.add_done_callback(_consume_task)
+            close = getattr(chunks, "aclose", None)
+            if close is not None:
+                await close()
 
     def _record_usage(self, host: HostRuntime, model: str,
                       usage: dict[str, Any] | None, duration_ms: float,
                       first_token_ms: float | None = None,
                       delta_tokens: int = 0, status: int = 200,
-                      thread: Any = None) -> None:
+                      thread: Any = None, key_name: str | None = None) -> None:
         # The server's own five measurements first (issue #98): cached_tokens and
         # the two rates are read before anything below can return early, and they
         # are read for every answered request — including one that held no thread,
@@ -3700,9 +4076,12 @@ class Ripple:
         # including the ones the rate logic below returns early on. `duration_ms`
         # is RIPPLE's own wall clock (dispatch to last byte) — the client's wait,
         # never presented as the node's time.
+        # `key_name` (issue #208): the same work counters again, on the caller's
+        # row. One call, so a request can never land on the node and not on the
+        # key (or the other way round) because two places had to agree.
         self.host_stats.record(host.cfg.name, usage=usage,
                                client_seconds=max(0.0, duration_ms) / 1000.0,
-                               ok=status < 400)
+                               ok=status < 400, key_name=key_name)
         # oMLX reports what it measured itself; use that and stop guessing.
         # One SSE delta carries ~7.5 tokens on this oMLX (measured 14.11.2026), so
         # counting deltas underestimates the rate by that factor — a last resort,
@@ -3795,7 +4174,7 @@ class Ripple:
     def _error(self, decision, model: str, t0: float, prompt_chars: int,
                thread: str | None, *, client: str | None = None,
                thread_source: str | None = None, status: int | None = None,
-               prompt_tokens: int = 0,
+               prompt_tokens: int = 0, key: str | None = None,
                message: str | None = None, retry_after: int | None = None) -> JSONResponse:
         if decision is not None and decision.error_status:
             status = decision.error_status
@@ -3815,8 +4194,8 @@ class Ripple:
         log_request(model=model, host=None, reason=reason, prompt_chars=prompt_chars,
                     prompt_tokens=prompt_tokens,
                     duration_ms=duration_ms, status=status, thread=thread,
-                    thread_source=thread_source, client=client, note=message,
-                    enabled=self.cfg.proxy.request_log)
+                    thread_source=thread_source, client=client, key=key,
+                    note=message, enabled=self.cfg.proxy.request_log)
         self.stats.decision(model=model, host=None, reason=reason,
                             prompt_chars=prompt_chars, prompt_tokens=prompt_tokens,
                             duration_ms=duration_ms,
@@ -4014,6 +4393,10 @@ class Ripple:
             # `_node_row()`: `/admin/nodes` answers must not grow with it.
             row["capability_rate"] = h.capability_rate()
             row["relative_load"] = h.relative_load()
+            # The levels the merged curve can price on this node (issue #210):
+            # a list, not the rates — the page draws completeness, and the
+            # fleet-level `migration` object below says what is still missing.
+            row["curve_levels"] = h.curve_levels()
             # What this node measured about itself, over every request it
             # answered (issue #98) — the column in the node block reads
             # `usage.last.cached_tokens`. Deliberately not in `_node_row()`:
@@ -4148,6 +4531,11 @@ class Ripple:
                 "prefix_cache": "prefix_cache" in caps,
                 "eviction_guard": "residency" in caps and "capacity" in caps,
             },
+            # Whether the curve is complete enough to price a move (issue #210).
+            # One object for the page's banner and `ripple doctor`'s check, so
+            # the two cannot disagree; `enabled: false` means a fleet that
+            # cannot move at all and suppresses the banner.
+            "migration": curve_readiness(self.fleet, self.cfg, self.registry),
             "warnings": (list(self.cfg.warnings) + list(self.fleet.capability_notes)
                          + self._model_list_warnings()
                          + ([f"fleet overlay {self.overlay.path}: {self.overlay.error} — "

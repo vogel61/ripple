@@ -24,12 +24,18 @@ whose `state` is one of four words:
 
 The comparison is semantic and deliberately forgiving (`parse_version`): the
 numbers are read component by component, so ``0.10.0`` is newer than ``0.9.0``
-where a string compare would say the opposite. A leading ``v`` is dropped, build
-metadata (``+abc123``) and a pre-release suffix (``-rc1``) are ignored for the
-order — which means a pre-release of the same number (``1.2.0-rc1`` against
-``1.2.0``) is *not* newer, the honest answer for an offer that would install the
-release. A component that does not start with a digit reads as 0, so a tag like
-``nightly`` can never look newer than a real version.
+where a string compare would say the opposite. A leading ``v`` is dropped and
+build metadata (``+abc123``) orders nothing. A component that does not start
+with a digit reads as 0, so a tag like ``nightly`` can never look newer than a
+real version.
+
+A pre-release is **ordered, not dropped** (issue #209). For the same numbers the
+order is ``dev < alpha < beta < pre < rc < final``, and ``rc2`` is newer than
+``rc1``: ``1.2.0-rc1`` is older than ``1.2.0``, so an operator on a candidate
+does get the hint when the release lands, and the release is never offered to
+somebody already running it. `parse_version` keeps its old contract — the
+numeric core, suffix ignored — because that is what a *number* means; the full
+order is `version_key`, and `is_newer` is the only thing that uses it.
 
 The source is the public GitHub releases API, unauthenticated (handover §5): a
 private source would need a token on every installation just to show a hint.
@@ -63,6 +69,25 @@ Fetcher = Callable[[str, float], Awaitable[Any]]
 
 _LEADING_V = re.compile(r"^[vV]\s*")
 _LEADING_DIGITS = re.compile(r"^\d+")
+#: The pre-release tail of a tag, with or without a separator: `-rc1`, `rc1`,
+#: `.b2`, `-alpha.3`. Only the tail — `release-candidate` must not match.
+_PRE_SUFFIX = re.compile(r"[-_.]?(dev|alpha|beta|pre|rc)[-_.]?(\d*)$", re.IGNORECASE)
+#: Where each pre-release kind sits below the final release of the same number.
+_PRE_RANK = {"dev": 0, "alpha": 1, "beta": 2, "pre": 3, "rc": 4}
+#: The rank of a release that carries no pre-release suffix at all.
+_FINAL_RANK = 5
+
+
+def _split_version(text: Any) -> tuple[str, "re.Match[str] | None"]:
+    """A tag as (numeric part, pre-release match) — the two halves the order needs.
+
+    Build metadata (`+sha`) is cut first: it orders nothing. A leading `v` goes
+    too. The numeric part keeps whatever a careless tag put in it, so the caller
+    reads it with `parse_version`, which is tolerant on purpose.
+    """
+    raw = _LEADING_V.sub("", str(text or "").strip()).split("+", 1)[0]
+    found = _PRE_SUFFIX.search(raw)
+    return (raw[:found.start()], found) if found else (raw, None)
 
 
 def parse_version(text: Any) -> tuple[int, ...]:
@@ -70,12 +95,11 @@ def parse_version(text: Any) -> tuple[int, ...]:
 
     Tolerant by design — this parses a tag somebody else wrote, and a tag that
     does not fit the pattern must not crash a start-up. See the module docstring
-    for what is dropped and why.
+    for what is dropped and why. The pre-release suffix is dropped here and
+    ordered in `version_key`: a number is a number, and `1.2.0-rc1` is a 1.2.0.
     """
-    raw = str(text or "").strip()
-    raw = _LEADING_V.sub("", raw)
-    # Build metadata (`+sha`) and the pre-release suffix (`-rc1`) do not order
-    # releases for our purpose: the offer names a release, not a candidate.
+    raw = _LEADING_V.sub("", str(text or "").strip())
+    # Build metadata (`+sha`) does not order releases for our purpose.
     core = raw.split("+", 1)[0].split("-", 1)[0]
     parts: list[int] = []
     for piece in core.split("."):
@@ -88,9 +112,25 @@ def parse_version(text: Any) -> tuple[int, ...]:
     return tuple(parts)
 
 
+def version_key(text: Any) -> tuple[tuple[int, ...], int, int]:
+    """The full order: the numbers, then the pre-release kind, then its number.
+
+    `1.2.0` → ``((1, 2), 5, 0)``; `1.2.0-rc1` → ``((1, 2), 4, 1)``. Comparing
+    these tuples is the whole rule: a final release outranks its own candidate,
+    `rc2` outranks `rc1`, and a different number always wins first — so
+    `1.2.0-rc1` is still newer than `1.1.9`, which `parse_version` alone cannot
+    say.
+    """
+    core, found = _split_version(text)
+    if found is None:
+        return (parse_version(core), _FINAL_RANK, 0)
+    return (parse_version(core), _PRE_RANK[found.group(1).lower()],
+            int(found.group(2) or 0))
+
+
 def is_newer(latest: Any, current: Any) -> bool:
     """True only when `latest` is strictly newer than `current`."""
-    return parse_version(latest) > parse_version(current)
+    return version_key(latest) > version_key(current)
 
 
 @dataclass(frozen=True)

@@ -37,6 +37,7 @@ from .backends import (Backend, Capacity, Health, ModelInfo, OmlxBackend,
                        OpenAICompatibleBackend, probe_capabilities)
 from .calibration import Calibration, estimate, load as load_calibration
 from .config import Config, HostConfig, PlacementConfig
+from .curve import CurveStore
 from .model_policy import ModelPolicy
 from .stats import (BUCKET_SECONDS, SERIES_BUCKETS, SERIES_WINDOW_SECONDS, Bucket,
                     Stats, bucket_index, series_entry, series_points)
@@ -71,6 +72,26 @@ MIN_LOAD_ESTIMATE_SECONDS = 10.0
 # `rate_h(n)` (issue #80). Two buckets are a coincidence, one is an anecdote;
 # the optimizer may only divide by a number that was measured more than once.
 CURVE_MIN_BUCKETS = 3
+
+# How often one (host, model) may file its ring curve into the persisted store
+# (issue #210). The ring holds an hour of 5 s buckets; a level that moved inside
+# a minute is not worth a write, and the store is one file for the whole fleet.
+CURVE_FLUSH_SECONDS = 60.0
+
+# A level is only rewritten when its rate moved more than this fraction. A
+# stable curve is already on disk; rewriting the same number every minute is
+# churn, and it would make the file's `measured_at` claim a freshness that the
+# measurement does not have.
+CURVE_FLUSH_MOVE = 0.02
+
+# How old `metrics[model]["tg_tps"]` may be and still count as a measurement of
+# the current 5 s bucket (issue #211). The EMA is fed once per request, at its
+# completion, so a model that is decoding a 68-minute generation has a rate from
+# the *last finished* request — or from before it started. Filing that as a live
+# sample drew a curve level nobody measured, and since #210 that level was
+# persisted with `source=live` and became the price of a move. `n` alone is
+# still a sample; the rate is not.
+RATE_MAX_AGE_SECONDS = 60.0
 
 # Exception names that prove the node is gone. `Backend.health()` answers an
 # exception as `Health(healthy=False, error="<ExceptionName>: …")`, so the class
@@ -446,6 +467,14 @@ class HostRuntime:
     # An entry disappears when both counts are 0, so this never grows with every
     # model the node has ever served.
     phases: dict[str, dict[str, int]] = field(default_factory=dict)
+    # When each still-prefilling request stops being a prefill (issue #211): one
+    # monotonic deadline per `pp` request that was dispatched with an estimate
+    # (`begin_phase(model, prefill_seconds)`). Counts alone cannot say this — a
+    # request that never reports a first token stays `pp` in `phases` until it
+    # ends, and a 68-minute generation would blink yellow for an hour. The list
+    # is kept exactly as long as the requests it describes: `note_first_token`
+    # and `end_phase` each drop one, and the entry goes with the last one.
+    _prefill_deadlines: dict[str, list[float]] = field(default_factory=dict, repr=False)
     # How often a model's phase changed on this node (idle→pp, pp→tg, tg→idle).
     # Cheap (one comparison per transition) and the only way to see from outside
     # whether the dots are actually moving or the state got stuck.
@@ -463,6 +492,19 @@ class HostRuntime:
     # no second loop and no extra request to the node, because both numbers are
     # already in RIPPLE's own bookkeeping.
     series_ring: SeriesRing = field(default_factory=SeriesRing)
+    # The fleet's persisted curve (`ripple/curve.py`, issue #210): what the ring
+    # above measured before the last restart. One store for the whole fleet — the
+    # file is one document, and two writers would each drop the other's nodes —
+    # so this is a shared reference and not a per-host copy. None keeps a bare
+    # host in a test constructible, and then the curve is the ring's alone.
+    curve_store: CurveStore | None = None
+    # When the ring curve of each model was last filed into the store, read on
+    # the monotonic clock. Per model, because a node that runs two models
+    # measures two curves and they move independently.
+    _curve_flushed: dict[str, float] = field(default_factory=dict, repr=False)
+    # The clock seam for that throttle — `time.monotonic`, never `time.time`: a
+    # wall-clock step (NTP) must not silence the flush for an hour.
+    monotonic: Any = time.monotonic
 
     # -- placement predicate ------------------------------------------------
     @property
@@ -1579,15 +1621,51 @@ class HostRuntime:
         proxy marks the dispatch, the first token and the end. No probe, no
         extra call to oMLX: a node in a 26 s prefill looks exactly like an idle
         one over the network, which is the whole reason this state exists.
+
+        `pp` only while a running request is still *inside* its prefill estimate
+        (issue #211). A non-streaming request never reports a first token, so
+        without the estimate it counted as prefill for its whole life — an hour
+        of yellow blink for a request oMLX had long been decoding. A request
+        without an estimate keeps the old meaning: `pp` until it ends.
         """
         slot = self.phases.get(model)
         if not slot:
             return None
-        if slot.get("pp"):
+        if slot.get(PHASE_PP) and self._prefilling(model):
             return PHASE_PP
-        if slot.get("tg"):
+        if slot.get(PHASE_PP) or slot.get(PHASE_TG):
             return PHASE_TG
         return None
+
+    def _phase_clock(self) -> float:
+        """The clock a prefill estimate is measured on.
+
+        `time.monotonic`, never `time.time`: a wall-clock step (NTP) must not
+        move a deadline by an hour, in either direction. `self.monotonic` is the
+        seam — the same one the curve flush is throttled on, so a test drives
+        both with one clock.
+        """
+        return float(self.monotonic())
+
+    def _prefilling(self, model: str) -> bool:
+        """Is at least one running `pp` request still before its estimate?
+
+        One deadline per `pp` request that came with an estimate, so the ones
+        without one are `pp` minus the list: they never expire, which is exactly
+        the behaviour `begin_phase(model)` always had. A deadline in the future
+        is a prefill; one at or past the clock is a request that is decoding
+        without RIPPLE being able to see its first token.
+        """
+        slot = self.phases.get(model) or {}
+        pending = int(slot.get(PHASE_PP, 0))
+        deadlines = self._prefill_deadlines.get(model) or []
+        if pending <= 0:
+            return False
+        if not deadlines:
+            return True
+        now = self._phase_clock()
+        fresh = sum(1 for deadline in deadlines if deadline > now)
+        return pending - len(deadlines) + fresh > 0
 
     def model_inflight(self, model: str) -> int:
         """Requests RIPPLE has in flight for `model` on this node — nothing else.
@@ -1622,11 +1700,26 @@ class HostRuntime:
                 decode = True
         return PHASE_TG if decode else None
 
-    def begin_phase(self, model: str) -> str | None:
-        """A request was dispatched: this model is prefilling from now on."""
+    def begin_phase(self, model: str, prefill_seconds: float | None = None) -> str | None:
+        """A request was dispatched: this model is prefilling from now on.
+
+        `prefill_seconds` is RIPPLE's own estimate of how long *this* request
+        will prefill (`prompt_tokens / pp_tps`, issue #211). With it the request
+        stops counting as prefill once that estimate has passed, even if no
+        first token was ever reported — the only honest way to describe a
+        non-streaming generation RIPPLE cannot watch. Without it (the default)
+        nothing changes: `pp` lasts until `note_first_token` or `end_phase`.
+
+        A non-positive estimate is treated as no estimate at all: "prefills for
+        zero seconds" would reclassify the request at the very first read, and a
+        `pp` that never shows is worse than the old behaviour.
+        """
         before = self.model_phase(model)
         slot = self.phases.setdefault(model, {"pp": 0, "tg": 0})
         slot["pp"] += 1
+        if prefill_seconds is not None and float(prefill_seconds) > 0:
+            self._prefill_deadlines.setdefault(model, []).append(
+                self._phase_clock() + float(prefill_seconds))
         self._note_phase(model, before)
         return before
 
@@ -1636,6 +1729,7 @@ class HostRuntime:
         slot = self.phases.setdefault(model, {"pp": 0, "tg": 0})
         if slot["pp"]:
             slot["pp"] -= 1
+            self._drop_deadline(model)
         slot["tg"] += 1
         self._note_phase(model, before)
         return before
@@ -1646,6 +1740,11 @@ class HostRuntime:
         Idempotent in the sense that matters: a counter never goes below 0, and
         an unknown model is a no-op. The entry is dropped when the last request
         leaves, so `phases` holds only what is running.
+
+        A request that was reclassified by its prefill estimate (issue #211) is
+        still counted in `pp`, so the proxy keeps calling `end_phase(model,
+        PHASE_PP)` for it and the count comes back to zero — the deadline is
+        dropped with the same step, so nothing is left behind either.
         """
         before = self.model_phase(model)
         slot = self.phases.get(model)
@@ -1653,10 +1752,29 @@ class HostRuntime:
             key = PHASE_TG if phase == PHASE_TG else PHASE_PP
             if slot[key]:
                 slot[key] -= 1
+                if key == PHASE_PP:
+                    self._drop_deadline(model)
             if not slot["pp"] and not slot["tg"]:
                 self.phases.pop(model, None)
+                self._prefill_deadlines.pop(model, None)
         self._note_phase(model, before)
         return before
+
+    def _drop_deadline(self, model: str) -> None:
+        """Forget one prefill estimate — the oldest, i.e. the request that left.
+
+        Deadlines are appended at dispatch, so index 0 is the request that has
+        been running longest and the one whose estimate is nearest. Which one
+        leaves does not change the answer to "is anything still prefilling":
+        the list shrinks by one either way, and no request's deadline outlives
+        the counter it belongs to.
+        """
+        deadlines = self._prefill_deadlines.get(model)
+        if not deadlines:
+            return
+        deadlines.pop(0)
+        if not deadlines:
+            self._prefill_deadlines.pop(model, None)
 
     def _note_phase(self, model: str, before: str | None) -> None:
         after = self.model_phase(model)
@@ -1687,6 +1805,33 @@ class HostRuntime:
         m["tg_tps"] = round(rate, 1) if prev is None else round(prev + (rate - prev) * 0.3, 1)
         m["tg_samples"] = m.get("tg_samples", 0) + 1
         m["measured_at"] = round(time.time(), 1)
+
+    def _rate_age(self, model: str, moment: float) -> float | None:
+        """Seconds since this model's rate was measured; `None` when unknown.
+
+        `measured_at` is written by `record_rate` on the wall clock, so `moment`
+        is a wall-clock reading too (unlike the phase estimate, which is
+        monotonic). A stamp in the future — a test driving `now` against the
+        real clock, or an NTP step back — gives a negative age and is therefore
+        not stale: the comparison is `>`.
+        """
+        stamp = (self.metrics.get(model) or {}).get("measured_at")
+        if stamp is None:
+            return None
+        return moment - float(stamp)
+
+    def _rate_is_fresh(self, model: str, moment: float) -> bool:
+        """Is this model's rate still a measurement of the bucket at `moment`?
+
+        Unknown counts as fresh: a metrics dict that never carried a stamp (a
+        test fixture, a counter restored by hand) has no age to judge, and
+        reading it as stale would silently empty the chart for it. Only a stamp
+        that is *older than `RATE_MAX_AGE_SECONDS`* says "this number belongs to
+        a request that is over, or to one that has been decoding unmeasured ever
+        since" (issue #211).
+        """
+        age = self._rate_age(model, moment)
+        return age is None or age <= RATE_MAX_AGE_SECONDS
 
     # -- tachograph (issue #83) ---------------------------------------------
     def _model_streams(self, model: str) -> int:
@@ -1726,6 +1871,12 @@ class HostRuntime:
         `series_entry` enforces the same rule at the payload, this is where the
         lie would otherwise enter the mean.
 
+        And a stream that *is* running is not enough on its own (issue #211):
+        the EMA may be older than `RATE_MAX_AGE_SECONDS`, because the only
+        request on the model is a non-streaming generation that has not finished
+        yet. `n` alone is then the honest sample — the same rule as `n = 0`,
+        applied to the case the old one missed.
+
         `now` is a test seam; the default is the wall clock.
         """
         if self.status == "down":
@@ -1736,8 +1887,50 @@ class HostRuntime:
             if not rate or rate <= 0:
                 continue
             streams = self._model_streams(model)
-            self.series_ring.add(model, streams, rate if streams > 0 else None,
+            fresh = rate if self._rate_is_fresh(model, moment) else None
+            self.series_ring.add(model, streams, fresh if streams > 0 else None,
                                  now=moment)
+            # The ring is memory and dies with the process; the store is what
+            # the next process prices a move with (issue #210).
+            self._flush_curve(model)
+
+    def _flush_curve(self, model: str) -> None:
+        """File what the ring measured into the store — rarely, and only news.
+
+        Two throttles, and both are about the file being one document shared by
+        the whole fleet:
+
+        * at most once per `CURVE_FLUSH_SECONDS` per (host, model). The ring
+          already holds an hour, and a single 5 s bucket does not need a write.
+        * inside that, only a level that is **new** or whose rate moved more
+          than `CURVE_FLUSH_MOVE` is recorded. A stable curve is already on
+          disk; the file would otherwise claim a `measured_at` for a number
+          nobody re-measured.
+
+        The store's own save is throttled globally (5 s), so a fleet whose hosts
+        tick together writes once, not once per host. When that write is skipped
+        the stamp is cleared again: the points are still in memory, and the next
+        tick carries them instead of waiting a full minute.
+        """
+        store = self.curve_store
+        if store is None:
+            return
+        clock = float(self.monotonic())
+        last = self._curve_flushed.get(model)
+        if last is not None and clock - last < CURVE_FLUSH_SECONDS:
+            return
+        self._curve_flushed[model] = clock
+        node = self.curve_key()
+        known = store.points(node, model)
+        for level, (rate, count) in self._ring_curve(
+                SERIES_WINDOW_SECONDS, model).items():
+            old = known.get(level)
+            if (old is not None and old.rate > 0
+                    and abs(rate - old.rate) <= CURVE_FLUSH_MOVE * old.rate):
+                continue
+            store.record(node, model, int(level), rate, count, source="live")
+        if not store.save(now=clock) and store.dirty:
+            self._curve_flushed.pop(model, None)
 
     def series(self, window_s: float | None = None) -> list[dict]:
         """The tachograph digest for `/healthz` — oldest first, per model.
@@ -1779,18 +1972,101 @@ class HostRuntime:
         neither. So a caller that decides about *one* model passes it, and gets
         that model's curve alone (issue #80); the level is then simply absent
         until that model has been measured.
+
+        Since issue #210 the answer is a **merge**: the ring's live points win
+        per level, and the persisted store (`ripple/curve.py`) fills the levels
+        the ring has none for. That is what lets a restart keep its price list —
+        before it, an empty ring meant `no_curve` until the node had run a model
+        three times at the same concurrency. The merge changes no rule above: a
+        level the ring measured still needs its `CURVE_MIN_BUCKETS` buckets, and
+        a level only the file knows is still a measurement, just an older one.
         """
         window = SERIES_WINDOW_SECONDS if window_s is None else window_s
+        live = {level: round(mean, 1)
+                for level, (mean, _count) in
+                self._ring_curve(window, model).items()}
+        persisted = self._persisted_curve(model)
+        if persisted:
+            # Live wins at a level both know: it is the same machine *now*.
+            persisted.update(live)
+            return dict(sorted(persisted.items()))
+        return dict(sorted(live.items()))
+
+    def _ring_curve(self, window: float,
+                    model: str | None) -> dict[float, tuple[float, int]]:
+        """The ring's own `rate_h(n)`: the mean rate and the buckets behind it.
+
+        Split out of `curve()` for the flush (issue #210): the store needs the
+        bucket count as `samples` for its weighted mean, and recomputing the
+        grouping there would be the second place that decides what a clean
+        bucket is.
+
+        A bucket whose rate is older than `RATE_MAX_AGE_SECONDS` is not a
+        measurement of a level (issue #211). The sample side already refuses to
+        write such a rate, so this is the second gate and the one that matters
+        for the file: a level assembled from stale EMAs must not reach
+        `curve.json` as `source=live` either.
+        """
+        moment = time.time()
         grouped: dict[float, list[float]] = {}
         for row_model, n, rate in self.series_ring.points(window):
             if model is not None and row_model != model:
                 continue
             if n < 1 or n != round(n):
                 continue
+            if not self._rate_is_fresh(row_model, moment):
+                continue
             grouped.setdefault(float(round(n)), []).append(rate)
-        return {n: round(sum(rates) / len(rates), 1)
-                for n, rates in sorted(grouped.items())
+        return {n: (sum(rates) / len(rates), len(rates))
+                for n, rates in grouped.items()
                 if len(rates) >= CURVE_MIN_BUCKETS}
+
+    def _persisted_curve(self, model: str | None) -> dict[float, float]:
+        """The store's levels for this node, as `curve()` would report them.
+
+        `model=None` is the node's answer across every model, the same question
+        the ring answers without a model: the level is the plain mean of the
+        models' persisted rates, exactly as the live curve means buckets of
+        different models. It is the number nobody should decide on, but it is
+        the number `/healthz` has always shown for that question.
+        """
+        store = self.curve_store
+        if store is None:
+            return {}
+        node = self.curve_key()
+        if model is not None:
+            return {level: point.rate
+                    for level, point in store.points(node, model).items()}
+        grouped: dict[float, list[float]] = {}
+        for name in store.models(node):
+            for level, point in store.points(node, name).items():
+                grouped.setdefault(level, []).append(point.rate)
+        return {level: round(sum(rates) / len(rates), 1)
+                for level, rates in grouped.items()}
+
+    def curve_key(self) -> str:
+        """The store key for this node: its verified `node_id`, else its name.
+
+        The id is what survives a rename and what a second instance of RIPPLE
+        would also read off the node; a host that never answered identity has
+        only the name the operator gave it, and a name is still better than a
+        curve filed under nothing.
+        """
+        return self.cfg.node_id or self.node_id_seen or self.cfg.name
+
+    def curve_levels(self, model: str | None = None) -> list[int]:
+        """The integer concurrency levels the merged curve has a point for.
+
+        Exactly the keys of `curve()`: a level the ring has lost but the store
+        remembers is still a level the optimizer may divide by, and `/healthz`
+        (wave 3) reports this list instead of re-deriving it.
+
+        A level the ring only knows from a stale EMA is not one of them (issue
+        #211): `_ring_curve` drops those buckets, so the level either comes from
+        the store's dated measurement or is absent — "not measured now" rather
+        than a number carried over from a request that ended an hour ago.
+        """
+        return [int(level) for level in self.curve(model=model)]
 
     def capability_rate(self, model: str | None = None) -> float | None:
         """The single-stream rate `rate_h(1)` — the denominator of the load.
@@ -2285,6 +2561,11 @@ class Fleet:
         # One store for the whole fleet, read once at start-up: the curve is
         # written by the calibration job (wave W3) and read on every estimate.
         self.calibration = load_calibration(cfg.placement.loading.calibration_file)
+        # The persisted concurrency curve (issue #210): one store for the whole
+        # fleet — the file is one document — read once here and written by the
+        # hosts' own ticks. Missing or corrupt is an empty store, so the fleet
+        # starts and measures again instead of refusing to run on a bad file.
+        self.curves = CurveStore.load(cfg.placement.curve_file)
         # The operator's model policy, shared with every host so that
         # `model_available()` — the one predicate placement, admission and rebind
         # all ask — sees a change without an apply step.
@@ -2293,6 +2574,7 @@ class Fleet:
             HostRuntime(cfg=h, client=self.client,
                         placement=cfg.placement, stats=stats,
                         calibration=self.calibration, policy=self.policy,
+                        curve_store=self.curves,
                         # The back-reference the intersection needs (issue #88):
                         # a node that re-reads its capabilities tells the fleet.
                         fleet=self)
@@ -2661,7 +2943,7 @@ class Fleet:
         """
         host = HostRuntime(cfg=host_cfg, client=self.client, placement=self.cfg.placement,
                            stats=self.stats, calibration=self.calibration,
-                           policy=self.policy, fleet=self)
+                           policy=self.policy, curve_store=self.curves, fleet=self)
         if not await host.resolve():
             # Not a fleet member: the fleet never holds a host that was never
             # seen, so `POST /admin/nodes` cannot half-add one.

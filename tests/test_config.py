@@ -121,6 +121,35 @@ def test_rebind_keeps_its_own_block_untouched(tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# `placement.max_tokens_default` (issue #212)
+#
+# A body that names no `max_tokens` used to leave the ceiling to the node, and
+# oMLX reads a missing value as the model's whole context window — 262 144 on
+# every request measured on 05.12.2026. The key is the proxy's own ceiling for
+# such a request; 0 is the off switch.
+# ---------------------------------------------------------------------------
+def test_the_max_tokens_default_is_off_when_the_file_says_nothing(tmp_path):
+    cfg = load_config(write_config(tmp_path))
+    assert cfg.placement.max_tokens_default == 0
+
+
+def test_a_configured_max_tokens_default_is_read_as_written(tmp_path):
+    cfg = load_config(write_config(tmp_path, placement={"max_tokens_default": 4096}))
+    assert cfg.placement.max_tokens_default == 4096
+
+
+def test_a_max_tokens_default_of_zero_is_the_off_switch(tmp_path):
+    cfg = load_config(write_config(tmp_path, placement={"max_tokens_default": 0}))
+    assert cfg.placement.max_tokens_default == 0
+
+
+def test_a_negative_max_tokens_default_is_refused(tmp_path):
+    """0 is "no default"; a negative one is a typo, not a ceiling."""
+    with pytest.raises(ConfigError, match="placement.max_tokens_default"):
+        load_config(write_config(tmp_path, placement={"max_tokens_default": -1}))
+
+
+# ---------------------------------------------------------------------------
 # 2. Set values are read
 # ---------------------------------------------------------------------------
 def test_set_values_are_read(tmp_path):

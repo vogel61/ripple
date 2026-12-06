@@ -123,6 +123,11 @@ affinity:
 # Binding and hysteresis (FA-2, §6.1)
 placement:
   binding_strategy: deficit    # deficit | consistent_hash | least_threads
+  max_tokens_default: 0        # a body without `max_tokens` gets this ceiling;
+                               # 0 = leave it to the node (the default: most
+                               # clients never name one, and oMLX would use the
+                               # whole context window — 262 144 measured).
+                               # Set e.g. 16384 to bound a runaway (#212)
   balance_abs_threshold: 1     # must stay small for two Macs (see FA-2)
   balance_rel_threshold: 1.5   # corresponds to the 3:2 target
   thread_decay_seconds: 300    # idle threads fade out of the deficit (quadratic,
@@ -164,6 +169,16 @@ placement:
     max_seconds: 900           # ceiling: a hung load must not suspend probes forever
     calibration_file: ~/.ripple/calibration.yaml
     samples: 3                 # sizes per calibration run (2 or 3)
+  # The measured concurrency curve (issue #210). The live ring holds one hour of
+  # 5 s buckets in memory; this file is what makes a level survive a restart, so
+  # `placement.decide_migration` has a `rate_h(n)` to price a move with instead
+  # of `no_curve`. Written by RIPPLE itself (atomic, mode 0600), read at start-up.
+  curve_file: ~/.ripple/curve.json
+  curve:                       # what a calibration run measures per node
+    levels: 4                  # concurrency levels visited, n = 1 … levels
+    samples_per_level: 2       # repetitions per level (the point is a mean)
+    prompt_tokens: 512         # fixed sizes, so two runs are comparable
+    max_tokens: 128
 
 # Client authentication (FA-23). Off = every request is accepted, as before.
 auth:
@@ -229,16 +244,18 @@ stats:
   flush_seconds: 30            # write interval; a reset writes at once, whatever
                                # this says. Reset: POST /admin/stats/reset (admin key)
 
-# The start-up update check (issue #123): RIPPLE asks the public GitHub releases
-# API once, in the background after the listeners are up, whether a newer release
-# exists. If one does, the dashboard header shows the offer in the page's language
-# plus the command to run (`ripple update` — it fetches, runs the suite and
-# restarts only if the suite is green). Nothing is downloaded or installed here.
+# The update check (issue #123): RIPPLE asks the public GitHub releases API, in
+# the background after the listeners are up, whether a newer release exists, and
+# asks again every `interval_hours` — a fleet runs day and night, and a one-shot
+# answer from the minute it started would never name a release published later.
+# If one exists, the dashboard header shows the offer in the page's language plus
+# the command to run (`ripple update` — it fetches, runs the suite and restarts
+# only if the suite is green). Nothing is downloaded or installed here.
 # A local build NEWER than the newest release (a GitHub checkout) is `current` and
-# shows nothing: the hint never points backwards. No answer — no internet, a
-# timeout, a 404 because no release exists yet — is a silent `unknown`: no warning
-# in the log, no line in the header. The check runs once per start, never on a
-# timer.
+# shows nothing: the hint never points backwards. A pre-release is older than its
+# final, so an operator on `0.3.0rc1` does see `0.3.0` when it lands. No answer —
+# no internet, a timeout, a 404 because no release exists yet — is a silent
+# `unknown`: no warning in the log, no line in the header.
 update:
   check: true                  # false = no request at all. For a machine without
                                # internet: otherwise every start pays a DNS lookup
@@ -247,6 +264,9 @@ update:
                                # unauthenticated on purpose: a private source would
                                # need a token on every installation to show a hint.
   timeout_seconds: 3           # short: it is a hint, and it runs in the background.
+  interval_hours: 24           # how often the question is asked again; 24 = once
+                               # per day. Floor is 0.01 (36 s) — anything shorter
+                               # is polling, not a hint.
 
 # The dashboard's own switches (issue #202). This changes what the page
 # *measures*, never where a request is routed.

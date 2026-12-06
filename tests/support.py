@@ -69,6 +69,15 @@ TEST_FLEET_FILE = str(Path(tempfile.gettempdir()) /
                       f"ripple-test-{os.getpid()}-runtime.yaml")
 
 
+# And for the persisted curve (issue #210): the file is the operator's measured
+# price list. A test that wrote it would make the next *test* see a curve it did
+# not measure — every `Fleet` reads this path at start-up — so each config gets
+# its own file rather than the pid-shared name the other stores use.
+def curve_file_path() -> str:
+    return str(Path(tempfile.gettempdir()) /
+               f"ripple-test-{os.getpid()}-{uuid.uuid4().hex[:8]}-curve.json")
+
+
 # ---------------------------------------------------------------------------
 # Where a test applies, and what this machine can do
 # ---------------------------------------------------------------------------
@@ -658,6 +667,8 @@ def make_config(hosts: list[HostConfig], *,
         cfg.placement = replace(cfg.placement, model_policy_file=TEST_MODEL_POLICY_FILE)
     if cfg.placement.maintenance_file == PlacementConfig().maintenance_file:
         cfg.placement = replace(cfg.placement, maintenance_file=TEST_MAINTENANCE_FILE)
+    if cfg.placement.curve_file == PlacementConfig().curve_file:
+        cfg.placement = replace(cfg.placement, curve_file=curve_file_path())
     # The per-host ledger (issue #33). Both halves matter: the path, so a test
     # never writes the operator's history, and `persist: false`, so two tests in
     # one run cannot read each other's counters through the same file. A test

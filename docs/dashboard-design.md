@@ -185,6 +185,37 @@ den Overhead aber nur zwischen „Flotte" und „Verteilung".
   zwei Icons für einen Zustand würden zwei Zustände behaupten. Die Einzelregeln
   stehen unter *Das Schloss in der Modellzeile*.
 
+### Was ein blinkender Punkt verspricht (issue #211)
+
+Ein Punkt sagt etwas über **jetzt**. Er steht für „geladen"; solange er blinkt,
+arbeitet der Knoten in diesem Moment an diesem Modell — nicht „hat zuletzt
+gearbeitet" und nicht „wird gleich". Deshalb sind `pp` und `tg` getrennt: `pp`
+heißt, die Anfrage liegt zwischen Auslieferung und ihrem ersten Token; `tg`
+heißt, das erste Token ist da und die restlichen folgen.
+
+**Eine nicht-streamende Anfrage hat kein erstes Token, auf das sie warten
+könnte.** Sie liefert ihre Antwort erst am Ende. Ohne #211 blieb sie deshalb ihr
+ganzes Leben in `pp`, und eine lange Generierung sah aus wie ein Prefill, der
+nicht endet. Seit #211 schaltet sie nach einer **Prefill-Schätzung** auf `tg`:
+`prompt_tokens / pp_tps`, wobei `pp_tps` die gemessene kalte Prefill-Rate des
+Knotens ist (`hosts[].pp_tps`) oder `placement.rebind.default_pp_tps`; ist
+keine von beiden gemessen, gilt eine feste Frist von 30 s. Die Schätzung
+behauptet nicht, das erste Token sei da — sie sagt, dass die Prefill-Zeit
+vorbei ist, die dieser Knoten für diesen Prompt braucht. Für eine
+nicht-streamende Anfrage heißt `tg` also „der geschätzte Prefill ist vorbei",
+nicht „erstes Token gesehen".
+
+**Der Ring schreibt nur frische Raten.** Der Fahrtenschreiber
+(`hosts[].series`) übernimmt eine Rate nur, wenn sie in den letzten 60 s
+gemessen wurde. `tg_tps` ist ein EMA, der einmal je **beendeter** Anfrage
+gefüttert wird; während eine Anfrage läuft, steht dort der Wert der vorigen.
+Diesen als Live-Probe zu buchen, würde eine Rate in die Kurve schreiben, die in
+diesem Moment auf diesem Knoten nicht gemessen wurde — und die Kurve ist der
+Preis einer Verschiebung: `rate_h(n)` liest sie als Messung. Ohne frische Rate
+trägt die Probe nur `n`, keine Rate. Es ist dieselbe Regel, die schon für
+`n = 0` gilt: eine Zahl ohne Messung ist keine Null und kein Punkt, sondern
+eine Lücke.
+
 ### Der Host-Streifen (issue #89)
 
 Dreißig Threads lesen zu müssen, um zu wissen, welcher auf welchem Knoten
@@ -800,6 +831,7 @@ RIPPLE.
 | **max. inflight** | Obergrenze gleichzeitiger Anfragen; darüber spillt RIPPLE auf den anderen Knoten (FA-5). | `/healthz → hosts[].max_inflight` |
 | **Spill-Schwelle** | Ab dieser Zahl laufender Anfragen gilt der Knoten als voll und neue Arbeit geht bevorzugt woandershin. | `/healthz → hosts[].spill_threshold` |
 | **Thread-Slots** | Belegte Slots: Gespräche, die diesem Knoten zugeordnet sind und ihren Prefix-Cache dort halten. Die Zelle zeigt **eine** Angabe (belegt / maximal); wie sie sich auf arbeitende, ruhende und stille Threads verteilt, steht im Tooltip (`1 arbeitend · 2 ruhend · 1 still`, #93). | `/healthz → hosts[].thread_slots`, `threads.registry[]` |
+| **Kurve** | Die Nebenläufigkeitsstufen, für die dieser Knoten eine gemessene Dekodierrate hat — als Spanne (`1–4`), als Liste bei einer Lücke (`1, 3`) oder `—` für keine. Sie sagt Vollständigkeit, nicht Geschwindigkeit: was fehlt, kann der Optimierer nicht bepreisen (#210). | `/healthz → hosts[].curve_levels` |
 | **max. Threads** | Wie viele Thread-Slots der Knoten führen darf. | `/healthz → hosts[].max_threads` |
 | **Zielanteil** | Anteil der Thread-Slots, den dieser Knoten nach seiner Gewichtung bekommen soll (M5 3 : M3 2). | `/healthz → hosts[].target_share` |
 | **relative Last** | Anteil der Einzelstrom-Rate, der gerade verloren geht: `1 − aktuelle Rate / Einzelstrom-Rate`. 0 % heißt, die Maschine liefert noch ihre Einzelstrom-Geschwindigkeit; `—` heißt noch nicht gemessen. | `/healthz → hosts[].relative_load` |
@@ -812,20 +844,19 @@ RIPPLE.
 | **Fehler** | Fehlgeschlagene Anfragen an diesen Knoten seit dem Start. | `/healthz → hosts[].errors_total` |
 | **Modelle verfügbar** | Modelle, die der Knoten anbietet — nicht: gerade geladen. | `/healthz → hosts[].models_available` |
 
-**Fünf gleich breite Zellen, zwei Raten (issue #145).** Die Karte trug vier
-Kennzahlen und **eine** tok/s-Zahl — die geglättete Rate je Anfrage —, die
-Cache-Zelle darunter über die volle Breite. Seit #145 stehen fünf Zellen gleicher
-Breite nebeneinander (`inflight`, `thread slots`, `RTT`, `tok/s je Thread`, `tok/s
-gesamt`); die Cache-Zelle bleibt die volle Zeile darunter. Beide Raten kommen aus
-**demselben Bucket**, dem letzten mit einer `total`-Probe: `lastNum()` je Reihe
-zeigte im Leerlauf „0,0" neben „23,9" aus einem 20 s alten Bucket, und die Karte
-widersprach sich selbst. `per_thread` steht in `--maint`, `total` im
-Vordergrundton, damit die zwei Zellen nicht um dieselbe Aufmerksamkeit
-konkurrieren. Bei 1440 px sind fünf Spalten 117 px breit; die längste Unterzeile
-(„Ziel 60 % · Last 0,36") braucht gemessen 130 px und darf deshalb umbrechen —
-sie ist die kleinste Zeile der Karte, und zwei Zeilen kosten Höhe nur dort, wo
-der Text sie braucht. Die Karten bleiben pixelgleich, weil beide Knoten dieselbe
-Beschriftung tragen.
+**Sechs gleich breite Zellen, zwei Raten (issue #145, die sechste seit #210).** Die
+Karte trug vier Kennzahlen und **eine** tok/s-Zahl — die geglättete Rate je Anfrage —,
+die Cache-Zelle darunter über die volle Breite. Seit #145 stehen Zellen gleicher
+Breite nebeneinander, seit #210 sind es sechs (`inflight`, `thread slots`, `Kurve`,
+`RTT`, `tok/s je Thread`, `tok/s gesamt`); die Cache-Zelle bleibt die volle Zeile
+darunter. Beide Raten kommen aus **demselben Bucket**, dem letzten mit einer
+`total`-Probe: `lastNum()` je Reihe zeigte im Leerlauf „0,0" neben „23,9" aus einem
+20 s alten Bucket, und die Karte widersprach sich selbst. `per_thread` steht in
+`--maint`, `total` im Vordergrundton, damit die zwei Zellen nicht um dieselbe
+Aufmerksamkeit konkurrieren. Die längste Unterzeile („Ziel 60 % · Last 0,36") braucht
+gemessen 130 px und darf deshalb umbrechen — sie ist die kleinste Zeile der Karte, und
+zwei Zeilen kosten Höhe nur dort, wo der Text sie braucht. Die Karten bleiben
+pixelgleich, weil beide Knoten dieselbe Beschriftung tragen.
 
 **Relative Last neben dem Gewicht (issue #80).** Das Gewicht ist die **Absicht**:
 `target_share` sagt, welchen Anteil der Thread-Slots der Optimierer diesem Knoten
@@ -872,8 +903,35 @@ jeder andere (`data-tip`), und er sagt weiterhin, wie viele abgeschlossene
 Anfragen in die Rate eingegangen sind (`fleet.samples`). Alle 16 Kataloge tragen
 die vier Einheiten-Ids; `fleet.ago` gibt es nicht mehr, damit die Sekunden nicht
 zurückkommen. Das Grid stand bis #145 bei `repeat(4,minmax(0,1fr))` — der Text war
-die Ursache, nicht die Spalte; seit den zwei Rate-Zellen sind es
-`repeat(5,minmax(0,1fr))` (siehe „Fünf gleich breite Zellen" oben).
+die Ursache, nicht die Spalte; seit den zwei Rate-Zellen und der Kurve (#210) sind es
+`repeat(6,minmax(0,1fr))` (siehe „Sechs gleich breite Zellen" oben).
+
+### Die Kurve und die Meldung, wenn sie fehlt (issue #210)
+
+Eine Flotte kann gesund sein und trotzdem keinen Thread verschieben: jede Zahl auf der
+Seite ist in Ordnung, der Verkehr liegt auf einem Knoten, und der Grund stand bisher
+nur im Log — ein Nebenläufigkeitsgrad, den niemand gemessen hat. Genau das ist der
+Fall, den die Seite nicht verschweigen darf, weil er wie ein funktionierendes System
+aussieht. `migration` in `/healthz` ist die eine Antwort, aus der Banner und
+`ripple doctor` lesen; sie können deshalb nicht verschiedener Meinung sein.
+
+**Der Banner.** Über den Karten, und nur wenn `migration.enabled` gilt und `ready`
+nicht `ready` ist, steht `Thread-Migration kann nicht greifen: {reason}`. Der Satz ist
+der Grund und keine Zusammenfassung: er nennt Knoten, Modell und die fehlenden Stufen,
+also das, was zu kalibrieren ist. Zwei Zustände bekommen bewusst keinen Banner:
+`enabled: false` ist eine Entscheidung — eine Flotte, die nicht verschieben darf, hat
+nichts zu erklären — und `ready: ready` ist der Arbeitszustand. Ein Banner, das immer
+steht, wird nach zwei Tagen nicht mehr gelesen.
+
+**Die Zelle.** Die Karte trägt eine sechste Kennzahl, `Kurve`: die Stufen, für die
+dieser Knoten eine gemessene Dekodierrate hat — `1–4` als Spanne, `1, 3` bei einer
+Lücke, `—` für keine. Eine Zahl in der Zelle, der Satz im Tooltip, dieselbe Regel wie
+bei der relativen Last: eine Zelle dieser Breite trägt in keiner der 16 Sprachen einen
+zweiten Wert, und die Karten bleiben pixelgleich, weil die Beschriftung überall
+dieselbe ist. Die Zelle sagt Vollständigkeit, nicht Geschwindigkeit; die Raten selbst
+stehen in keiner Zelle, weil ein Preis pro Stufe die Karte in eine Tabelle verwandeln
+würde. Der Tooltip nennt Definition und Feld (`tip.curve_levels`, `/healthz →
+hosts[].curve_levels`), und `—` heißt keine Messung, nicht Stufe null.
 
 ### Der Fahrtenschreiber je Knoten (issue #83)
 
@@ -910,6 +968,9 @@ Interpolation. Ein Neustart leert den Ringpuffer; die Kurve beginnt dann neu,
 statt einen Absturz zu behaupten, den es nicht gab. Dieselbe Regel gilt für eine
 fehlende oder leere `series`: die Karte zeichnet **nichts** — kein leerer Rahmen,
 keine Nulllinie.
+
+Welche Rate überhaupt als Probe zählt, steht unter *Was ein blinkender Punkt
+verspricht*: nur eine, die in den letzten 60 s gemessen wurde.
 
 **Achse, Maßstab, Höhe.** Beide Linien teilen eine lineare Skala von 0 bis zum
 höchsten Wert des Fensters; es gibt kein Gitternetz und keine Skalenstriche.
@@ -1275,6 +1336,46 @@ die Teile, nicht die Summe.
 | **seit** | Beginn des Fensters (letzter Reset oder Prozessstart) und seine Länge. | `/healthz → load.since, load.window_seconds` |
 | **Gegenprobe** | Die eigene Zählung der Knoten aus ihrer SQLite (`range=today`), neben RIPPLEs Buch und nie darin. Die Lücke zwischen beiden ist der Verkehr, der an RIPPLE vorbei ging. | `GET /admin/api/usage?range=today` je Knoten → `totals` |
 | **Zurücksetzen** | Setzt die Zählung auf null und zählt ab jetzt neu; die Datei auf der Platte hält die Nullen, bevor die Antwort kommt. Braucht den Admin-Schlüssel. | `POST /admin/stats/reset` |
+
+### Last je API-Token (2.2, issue #208)
+
+Der Balken bleibt beim Knoten. Ein Knoten ist im Leerlauf, lädt, prefilled oder
+decodiert — das sind Zustände **eines Knotens über die Zeit**, und es gibt keine
+ehrliche Zuordnung davon zu einem Aufrufer: ein Knoten lädt ein 453-GB-Modell,
+weil es zuerst jemand braucht, und diese zwei Minuten gehören keinem Token. Was
+einem Aufrufer gehört, sind die Zähler — jeder davon wird an einer Antwort
+gemessen, und eine Antwort hat einen Autor. Deshalb steht unter der
+Arbeitstabelle von 2.1 eine zweite Tabelle je Client-Key, und **kein** zweiter
+Balken. Das ist die Betreiberentscheidung, nicht eine Auslassung.
+
+**Dieselben drei Spalten, eine Definition.** Die Tabelle zeigt Anfragen,
+Prompt-Tokens und Completion-Tokens, und sie definiert sie nicht neu: `RQ`,
+`PTK` und `CTK` bedeuten hier dasselbe wie darüber, das Fenster ist dasselbe
+(`load.since`, `load.window_seconds`), und `Reset` ist derselbe Knopf — er nullt
+beide Tabellen und schreibt die Datei auf die Platte, bevor die Antwort kommt.
+Zwei Tabellen mit zwei Definitionen derselben Spalte wären zwei Zahlen, die man
+gegeneinander liest.
+
+**Die Zeile „ohne Key".** Loopback-Anfragen kommen ohne Key an: kein Name, kein
+Token. Ohne diese Zeile wäre die Summe der Key-Zeilen leise kleiner als die
+Summe der Host-Zeilen, und nirgends stünde, warum. Sie heißt in der Seite „ohne
+Key" (`load.no_key`) und steht an ihrem sortierten Platz, nicht am Ende — sie
+ist eine Zeile wie jede andere, nur ohne Key.
+
+**Kumulativ, und bei null beginnend.** Die Zahlen laufen seit dem letzten Reset,
+wie in 2.1. Nachgefüllt wird nichts: weder das Buch auf der Platte
+(`~/.ripple/host_stats.json`) noch die Zeile im Anfrage-Log hat je einen Key
+getragen, und oMLX selbst sieht nur einen Flotten-Schlüssel. Jede
+Rekonstruktion wäre eine Schätzung, und geschätzte Zahlen stehen in diesem
+Dashboard nicht. Der alte `Stats.by_key`-Zähler bleibt, wo er ist: im RAM,
+verloren beim Neustart, vom Reset nicht erfasst und voller `/v1/models`-Abfragen
+— er ist nicht dieselbe Zahl wie `requests_total` (gemessen: 4376 gegen 4118 bei
+27 h Laufzeit).
+
+**Was prüfbar ist.** Die Summe der Key-Zeilen ist die Summe der Host-Zeilen —
+`sum(keys[].requests) == total.requests` —, solange die Flotte im Fenster nicht
+gewechselt hat: jede beantwortete Anfrage wird genau einmal gezählt. Ein Test
+hält das fest.
 
 ### Zwei Fristen, die herunterzählen (issue #34)
 

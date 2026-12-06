@@ -17,16 +17,19 @@ service.
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
 
 from ripple import __main__ as cli
-from ripple import service
-from ripple.config import Config
+from ripple import calibrate, service
+from ripple.config import Config, HostConfig
 
 from tests.support import darwin_only
 
@@ -34,12 +37,12 @@ from tests.support import darwin_only
 # --- dispatch ---------------------------------------------------------------
 
 def test_the_first_run_words_are_wired():
-    assert cli.FIRST_RUN_WORDS == ("init", "discover", "doctor")
+    assert cli.FIRST_RUN_WORDS == ("init", "discover", "doctor", "calibrate")
     assert cli.SERVICE_WORDS == ("start", "status", "shutdown", "restart", "update")
     assert cli.SUBCOMMANDS == cli.FIRST_RUN_WORDS + cli.SERVICE_WORDS
 
 
-@pytest.mark.parametrize("word", ["init", "discover", "doctor"])
+@pytest.mark.parametrize("word", ["init", "discover", "doctor", "calibrate"])
 def test_each_first_run_word_reaches_its_module_with_the_rest_of_argv(monkeypatch, word):
     module = __import__(f"ripple.{word}", fromlist=["main"])
     seen: dict = {}
@@ -786,3 +789,208 @@ def test_ripple_config_still_wins(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     assert service.config_path() == tmp_path / "somewhere.yaml"
     assert service.job_config_path() == tmp_path / "somewhere.yaml"
+
+
+# --- calibrate: the command the readiness sentence names (#210) -------------
+#
+# A real HTTP server on 127.0.0.1:0, so the request path, the query string, the
+# bearer header and the JSON parsing are all exercised. It is a stub, not a
+# RIPPLE instance: no model is loaded, no curve is written, nothing outside the
+# process is touched.
+
+def _calibrate_config(tmp_path):
+    """Two enabled hosts, an admin key, and both files in tmp — never ~/.ripple."""
+    cfg = Config()
+    cfg.source = tmp_path / "config.yaml"
+    cfg.listen_port = 8011
+    cfg.auth.admin_key = "admin-secret"
+    cfg.hosts = [HostConfig(name="a", addresses=["127.0.0.1:8000"]),
+                 HostConfig(name="b", addresses=["127.0.0.1:8001"])]
+    cfg.placement.curve_file = str(tmp_path / "curve.json")
+    cfg.placement.loading.calibration_file = str(tmp_path / "calibration.yaml")
+    return cfg
+
+
+def _curve_job(state="running", levels=3, current=0, model="qwen",
+               error=None, step="curve qwen n=1"):
+    """The `job` block `GET /calibration` carries, in the API's own shape."""
+    rows = [{"level": level,
+             "state": "done" if level <= current else "pending",
+             "rate": 41.3 if level <= current else None,
+             "samples": 3 if level <= current else 0}
+            for level in range(1, levels + 1)]
+    return {"id": "job-1", "state": state, "step": step, "error": error,
+            "what": "curve", "models": [model],
+            "curve": {"models": [model], "model": model, "levels": rows,
+                      "current": current, "total": levels, "reason": None,
+                      "results": {}}}
+
+
+@pytest.fixture
+def stub():
+    """A stub proxy: records every request, answers from `state`."""
+    state = {"post": (202, {"job": "job-1", "node": "a", "node_id": "n-a",
+                            "models": ["qwen"], "unloads": [], "evicts": []}),
+             "gets": [], "posts": [], "url": ""}
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):          # no noise on the test output
+            pass
+
+        def _answer(self, code, payload):
+            body = json.dumps(payload).encode("utf-8")
+            self.send_response(code)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):
+            length = int(self.headers.get("content-length") or 0)
+            if length:
+                self.rfile.read(length)
+            state["posts"].append({"path": self.path,
+                                   "authorization": self.headers.get("authorization")})
+            answer = state["post"]
+            self._answer(*(answer() if callable(answer) else answer))
+
+        def do_GET(self):
+            state["gets"].append(self.path)
+            answer = state["get"]
+            self._answer(*(answer(len(state["gets"])) if callable(answer)
+                           else answer))
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    state["url"] = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        yield state
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.fixture
+def calibrating(stub, monkeypatch, tmp_path):
+    """The config is this fixture's; the poll is fast; the URL is the stub."""
+    cfg = _calibrate_config(tmp_path)
+    monkeypatch.setattr(calibrate, "load_config", lambda path: cfg)
+    monkeypatch.setattr(calibrate, "POLL_SECONDS", 0.01)
+    stub["get"] = (200, {"job": _curve_job(state="done", current=3)})
+    stub["cfg"] = cfg
+    return stub
+
+
+def test_the_calibrate_word_is_no_longer_unknown(monkeypatch):
+    """`ripple calibrate` reaches ripple.calibrate.main, not 'unknown command'."""
+    seen: dict = {}
+
+    def fake_main(argv=None):
+        seen["argv"] = argv
+        return 7
+
+    monkeypatch.setattr(calibrate, "main", fake_main)
+    assert cli.main(["calibrate", "--curve"]) == 7
+    assert seen["argv"] == ["--curve"]
+
+
+def test_calibrate_defaults_to_the_load_half(calibrating, capsys):
+    # The API's default is `load`; the CLI must not change the meaning of an
+    # existing habit (`ripple calibrate` used to mean the load calibration).
+    assert calibrate.main(["--url", calibrating["url"]]) == 0
+    post = calibrating["posts"][0]
+    assert "what=load" in post["path"]
+    assert "force" not in post["path"]
+    assert post["authorization"] == "Bearer admin-secret"
+    assert "what: load" in capsys.readouterr().out
+
+
+def test_calibrate_curve_maps_to_what_curve(calibrating):
+    assert calibrate.main(["--url", calibrating["url"], "--curve"]) == 0
+    assert "what=curve" in calibrating["posts"][0]["path"]
+
+
+def test_calibrate_both_maps_to_what_both(calibrating):
+    assert calibrate.main(["--url", calibrating["url"], "--both"]) == 0
+    assert "what=both" in calibrating["posts"][0]["path"]
+
+
+def test_calibrate_force_becomes_force_1(calibrating):
+    assert calibrate.main(["--url", calibrating["url"], "--force"]) == 0
+    assert "force=1" in calibrating["posts"][0]["path"]
+
+
+def test_calibrate_refuses_two_halves_at_once(capsys):
+    with pytest.raises(SystemExit) as exc:
+        calibrate.main(["--curve", "--load"])
+    assert exc.value.code == 2
+    assert "not allowed with argument" in capsys.readouterr().err
+
+
+def test_calibrate_refuses_an_unknown_node_and_names_the_known_ones(
+        calibrating, capsys):
+    assert calibrate.main(["--url", calibrating["url"], "--node", "nope"]) == 2
+    err = capsys.readouterr().err
+    assert "unknown node" in err and "nope" in err
+    assert "a, b" in err                     # the known names, listed
+    assert calibrating["posts"] == []        # nothing was started
+
+
+def test_calibrate_visits_every_enabled_node_in_order(calibrating):
+    assert calibrate.main(["--url", calibrating["url"]]) == 0
+    paths = [post["path"] for post in calibrating["posts"]]
+    assert paths == ["/admin/nodes/a/calibrate?what=load",
+                     "/admin/nodes/b/calibrate?what=load"]
+
+
+def test_calibrate_passes_the_servers_409_message_to_stderr(calibrating, capsys):
+    calibrating["post"] = (409, {"error": {
+        "message": "a is not healthy (last error: connection refused); a "
+                   "calibration on a node that cannot answer is not a measurement"}})
+    assert calibrate.main(["--url", calibrating["url"], "--curve"]) == 6
+    err = capsys.readouterr().err
+    assert "a is not healthy" in err
+    assert "not a measurement" in err
+
+
+def test_calibrate_names_the_admin_key_on_a_401(calibrating, capsys):
+    calibrating["post"] = (401, {"error": {"message": "unauthorized"}})
+    assert calibrate.main(["--url", calibrating["url"]]) == 4
+    err = capsys.readouterr().err
+    assert "HTTP 401" in err and "auth.admin_key" in err
+    assert "admin-secret" not in err         # the key itself is never printed
+
+
+def test_calibrate_prints_one_line_per_finished_level(calibrating, capsys):
+    # First read: level 1 done, the job still running. Second: the whole job.
+    answers = [(200, {"job": _curve_job(current=1)}),
+               (200, {"job": _curve_job(state="done", current=3)})]
+    calibrating["get"] = lambda _n: answers.pop(0)
+    assert calibrate.main(["--url", calibrating["url"], "--curve",
+                           "--node", "a"]) == 0
+    out = capsys.readouterr().out
+    assert "level 1/3 · 41.3 tok/s · 3 samples" in out
+    assert "level 2/3 · 41.3 tok/s · 3 samples" in out
+    assert "level 3/3 · 41.3 tok/s · 3 samples" in out
+    assert "3 level(s) written" in out
+    assert str(calibrating["cfg"].placement.curve_file) in out
+
+
+def test_calibrate_prints_the_jobs_error_and_exits_nonzero(calibrating, capsys):
+    calibrating["get"] = (200, {"job": _curve_job(
+        state="failed", current=0, error="no concurrency level produced a "
+                                          "decode rate")})
+    assert calibrate.main(["--url", calibrating["url"], "--curve"]) != 0
+    err = capsys.readouterr().err
+    assert "failed" in err
+    assert "no concurrency level produced a decode rate" in err
+
+
+def test_calibrate_says_which_url_has_no_ripple(calibrating, capsys, monkeypatch):
+    # A port nobody listens on: connection refused, and the URL is named.
+    calibrating["post"] = lambda: pytest.fail("no server to answer")
+    assert calibrate.main(["--url", "http://127.0.0.1:9"]) == 3
+    err = capsys.readouterr().err
+    assert "no RIPPLE on http://127.0.0.1:9" in err
+    assert "ripple status" in err

@@ -169,6 +169,10 @@ def _host(name: str, **row) -> dict:
         "site_derived": None, "site_derived_name": "", "site_mismatch": False,
         "site_unconfirmed": False, "requests_by_model": {}, "series": [],
         "capability_rate": None, "relative_load": None, "usage": None,
+        # The migration curve (#210): the concurrency levels this node has a
+        # measured decode rate for. Empty by default — a node without a curve
+        # says so with a dash, and the rows that do carry one set it.
+        "curve_levels": [],
     }
     base.update(row)
     return base
@@ -294,6 +298,41 @@ def healthz(now: float | None = None, commit: str = "0000000",
                       "requests_without_usage": 5, "idle": 10330.0,
                       "loading": 240.0, "prefill": 2080.0, "decode": 8180.0,
                       "mixed": 230.0, "sampled_seconds": 21060.0},
+            # Die Arbeitstabelle ein zweites Mal, je API-Schlüssel (#208). Die
+            # Namen sind die des Schlüsselblatts (§5.7) und nicht neu erfunden:
+            # ein Bild, das Schlüssel zeigt, die es auf der Schlüsselseite nicht
+            # gibt, widerspricht dem nächsten Bild derselben Anleitung.
+            # Die Zahlen sind Dokumentation und müssen deshalb aufgehen — die
+            # vier Zeilen addieren sich zeilengenau auf `total` darüber, sonst
+            # zeigte die Tabelle zwei Summen derselben Sache. `None` ist der
+            # Aufruf ohne Schlüssel (Loopback, Fingerabdruck); er steht an
+            # seinem sortierten Platz und ist keine Summenzeile.
+            "keys": [
+                {"name": "manual", "requests": 780, "errors": 2,
+                 "prompt_tokens": 1_842_000, "completion_tokens": 176_000,
+                 "prefill_seconds": 2900.0, "generation_seconds": 6900.4,
+                 "client_seconds": 10240.0, "requests_without_usage": 3},
+                {"name": "ingest", "requests": 412, "errors": 1,
+                 "prompt_tokens": 968_000, "completion_tokens": 92_000,
+                 "prefill_seconds": 2100.5, "generation_seconds": 3600.2,
+                 "client_seconds": 5100.0, "requests_without_usage": 1},
+                {"name": "notebook", "requests": 71, "errors": 0,
+                 "prompt_tokens": 98_000, "completion_tokens": 11_000,
+                 "prefill_seconds": 200.8, "generation_seconds": 460.0,
+                 "client_seconds": 900.0, "requests_without_usage": 1},
+                {"name": None, "requests": 21, "errors": 0,
+                 "prompt_tokens": 17_518, "completion_tokens": 2_333,
+                 "prefill_seconds": 60.0, "generation_seconds": 40.0,
+                 "client_seconds": 184.6, "requests_without_usage": 0},
+            ],
+            # Dieselben Felder ohne `name` — die Summe über die Zeilen.
+            "keys_total": {"requests": 1284, "errors": 3,
+                           "prompt_tokens": 2_925_518,
+                           "completion_tokens": 281_333,
+                           "prefill_seconds": 5261.3,
+                           "generation_seconds": 11000.6,
+                           "client_seconds": 16424.6,
+                           "requests_without_usage": 5},
             "cross": {
                 "range": "today",
                 "hosts": [
@@ -374,6 +413,7 @@ def healthz(now: float | None = None, commit: str = "0000000",
                 models_loaded=[ATLAS32, ATLAS9, ATLAS14, SCRIBE],
                 requests_by_model={ATLAS32: 512, ATLAS9: 171, ATLAS14: 178},
                 addr_switches=1, capability_rate=TG_A, relative_load=0.71,
+                curve_levels=[1, 2, 3, 4],
                 metrics={ATLAS32: {"model": ATLAS32, "tg_tps": TG_A, "tg_samples": 309,
                                "measured_at": round(now - 12, 1)}},
                 usage={"samples": 40,
@@ -400,7 +440,7 @@ def healthz(now: float | None = None, commit: str = "0000000",
                 target_threads=8.0, requests_total=423, errors_total=1,
                 models_available=5, models_loaded=[ATLAS32, ATLAS9, LUMEN],
                 requests_by_model={ATLAS32: 300, LUMEN: 123}, capability_rate=TG_B,
-                relative_load=0.28,
+                relative_load=0.28, curve_levels=[1, 2],
                 metrics={ATLAS32: {"model": ATLAS32, "tg_tps": TG_B, "tg_samples": 128,
                                "measured_at": round(now - 40, 1)}},
                 usage={"samples": 22,
@@ -411,6 +451,18 @@ def healthz(now: float | None = None, commit: str = "0000000",
                 series=[_series(TG_B, spread=2.1)],
             ),
         ],
+        # The migration curve as the fleet reports it (#210): node-a measured
+        # all four levels, node-b only the first two, so a thread that asks for
+        # three or four cannot move to node-b. `partial` and `enabled: true` is
+        # the state the manual's picture is about — a healthy fleet whose
+        # movement is silently priced out of one node.
+        "migration": {
+            "ready": "partial",
+            "reason": ("node-b has no measured decode rate at concurrency 3–4 for "
+                       + ATLAS32 + "."),
+            "enabled": True,
+            "missing": {NODE_B: {ATLAS32: [3, 4]}},
+        },
         "models": [
             # node-a's loaded models sum to 41.9 GB measured / 46.8 GB estimated,
             # node-b's to 68.4 / 71.2 — the two numbers each card's memory bar

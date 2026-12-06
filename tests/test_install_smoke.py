@@ -88,7 +88,11 @@ FORBIDDEN_IN_LOG = (
 #: second instance must not be able to create it behind this test's back.
 LIVE_FILES = frozenset({"host_stats.json", "host_stats.json.tmp",
                         "cluster-host_stats.json", "cluster-host_stats.json.tmp",
-                        "cluster-runtime.yaml"})
+                        "cluster-runtime.yaml",
+                        # The persisted curve (issue #210): a running instance
+                        # files its ring into it on its own clock, so its
+                        # content is not this test's to compare.
+                        "curve.json", "curve.json.tmp"})
 
 #: The checkout this module lives in — the `ripple start` subprocess runs from
 #: here so it imports this tree's package and not an installed copy.

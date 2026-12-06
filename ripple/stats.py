@@ -550,9 +550,10 @@ class Stats:
 def log_request(*, model: str, host: str | None, reason: str, prompt_chars: int,
                 duration_ms: float, status: int, thread: str | None = None,
                 thread_source: str | None = None, client: str | None = None,
+                key: str | None = None,
                 prompt_tokens: int = 0, note: str | None = None,
                 decision: str | None = None, enabled: bool = True) -> None:
-    """Exactly one line per request (FA-14). No prompt content, no keys.
+    """Exactly one line per request (FA-14). No prompt content, no key values.
 
     `enabled` is `proxy.request_log` (issue #140): off means the line is not
     written at all, while the counters that `/stats` reads are untouched —
@@ -581,13 +582,19 @@ def log_request(*, model: str, host: str | None, reason: str, prompt_chars: int,
     layer's note — the text that explains *why* this host: a prefill bias, a
     spill, an evicted thread. Without it a decision that the bias made is only
     visible as a counter, not as a reason.
+
+    `key` is the *name* of the client key that asked (issue #208), `-` when the
+    request carried none. It is the one field that makes a line attributable
+    later: the ledger's per-token table starts at zero and the log is the only
+    record of what came before. The key's value never reaches this line — a log
+    is read, mailed and archived, and a secret in it cannot be recalled.
     """
     if not enabled:
         return
     log.info(
-        "model=%s host=%s reason=%s client=%s thread=%s thread_source=%s "
+        "model=%s host=%s reason=%s client=%s key=%s thread=%s thread_source=%s "
         "prompt_chars=%d prompt_tokens=%d duration_ms=%.1f status=%d%s%s",
-        model, host or "-", reason, client or "-", thread or "-",
+        model, host or "-", reason, client or "-", key or "-", thread or "-",
         thread_source or "-", prompt_chars, prompt_tokens, duration_ms, status,
         f" note={note}" if note else "",
         f" decision={decision!r}" if decision else "",

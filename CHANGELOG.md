@@ -3,6 +3,48 @@
 All notable changes to this project. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.3.1] - 2026-12-06
+
+### Fixed
+
+- **A client that disconnected left its generation running, and a body without
+  `max_tokens` got the model's whole context window** (issue #212). Measured on
+  05.12.2026: a non-streaming request whose client was long gone kept a node
+  decoding for 76 minutes (207 060 of 262 144 tokens) while RIPPLE's own socket
+  for it was already `CLOSED` — RIPPLE awaited the upstream and never looked at
+  the client, so oMLX had no reason to stop. A control run sent directly to
+  oMLX and killed after 3 s is gone from `activity` within 3 s, so the node was
+  never the problem. The send is now raced against a watcher on the client
+  connection and cancelled when the client goes away, for streaming and
+  non-streaming alike (`status=499 note=client_gone`); the slot and the phase
+  are released once, as before. A `max_tokens` above the model's context length
+  is answered `400` instead of being forwarded, and `placement.max_tokens_default`
+  substitutes a ceiling into a body that names none — shipped as `0` (off),
+  because half of all logged requests never name one and cutting their answers
+  is the worse trade; the runaway the key would bound is ended by the watcher.
+
+- **A non-streaming request sat in `pp` for its whole life, and its stale rate
+  became a curve point** (issue #211). A request that never reports a first token
+  stayed "prefilling" until it ended, so a 68-minute generation blinked the model
+  cell yellow for an hour. `tg_tps` is an EMA fed once per request, at its
+  completion, so the fleet card showed the *previous* request's speed (25 tok/s
+  while oMLX decoded at 73) and the tachograph filed that EMA as a live sample —
+  three clean buckets made it a level, and since #210 it was persisted with
+  `source=live` and became the price of a move. A request now leaves `pp` once
+  its own prefill estimate (`prompt_tokens / pp_tps`, 30 s when no rate is
+  measured) has passed, the ring files a rate only if it was measured in the last
+  60 s, and a request with `max_tokens >= 8192` writes a `request_start` line
+  with `agent=` at dispatch, so it is visible while it runs.
+
+- **The update hint names a release published after the start, and it names it
+  for a pre-release too** (issue #209). Two defects met: the check ran once per
+  start and never again, and `parse_version` dropped the pre-release suffix, so
+  `0.3.0rc1` and `v0.3.0` compared equal — an operator on the candidate never saw
+  the release. The check now asks again every `update.interval_hours` (24 h by
+  default, floor 36 s), and a pre-release orders below its final
+  (`dev < alpha < beta < pre < rc < final`, `rc2 > rc1`) instead of being read as
+  the same number.
+
 ## [0.3.0] - 2026-12-02
 
 0.3.0 is 0.3.0rc1 after a day on someone else's fleet. An operator ran the

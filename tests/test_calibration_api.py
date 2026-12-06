@@ -679,3 +679,142 @@ async def test_a_single_resident_model_still_refuses(stub_factory, ripple_factor
     assert refused.status_code == 409, refused.text
     assert a.state.unload_calls == []
     assert a.state.model("only").loaded is True
+
+
+# ---------------------------------------------------------------------------
+# Issue #210, part 3 — `?what=` and the cancel route on this endpoint
+# ---------------------------------------------------------------------------
+async def test_the_calibration_view_carries_the_persisted_curve(stub_factory,
+                                                                ripple_factory,
+                                                                tmp_path):
+    """`curve` is added; every key the page already read is still there.
+
+    The sweep's points are the optimizer's price list, so the admin view serves
+    them straight from the store (model → level → rate/samples/when/source)
+    instead of making the dashboard read the file.
+    """
+    a = stub_factory(models=_three_models())
+    harness = await ripple_factory(_cfg(tmp_path, [
+        host_config("A", a.url, node_id=_node_id(a))]))
+
+    got = await _get(harness)
+    assert set(got) == {"node", "node_id", "source", "samples", "fit",
+                        "calibrated_at", "calibrated_by", "curve", "job", "plan"}
+    assert got["curve"] == {}          # nothing measured yet, not an error
+
+
+async def test_cancel_without_a_running_job_is_409(stub_factory, ripple_factory,
+                                                   tmp_path):
+    a = stub_factory(models=_three_models())
+    harness = await ripple_factory(_cfg(tmp_path, [
+        host_config("A", a.url, node_id=_node_id(a))]))
+
+    assert (await harness.client.post("/admin/nodes/A/calibrate/cancel")).status_code == 401
+    assert (await harness.client.post("/admin/nodes/nope/calibrate/cancel",
+                                      headers=ADMIN)).status_code == 404
+    idle = await harness.client.post("/admin/nodes/A/calibrate/cancel", headers=ADMIN)
+    assert idle.status_code == 409, idle.text
+    assert "no calibration is running" in idle.json()["error"]["message"]
+
+
+async def test_a_running_load_calibration_cannot_be_cancelled(stub_factory,
+                                                              ripple_factory, tmp_path):
+    """The load job unloads models and has to put them back; a cancel would
+    leave the node worse than it found it, so it is refused — not ignored."""
+    a = stub_factory(models=_three_models(), load_simulates=True, load_delay=0.4)
+    harness = await ripple_factory(_cfg(tmp_path, [
+        host_config("A", a.url, node_id=_node_id(a))]))
+
+    assert (await _post(harness)).status_code == 202
+    refused = await harness.client.post("/admin/nodes/A/calibrate/cancel",
+                                        headers=ADMIN)
+    assert refused.status_code == 409, refused.text
+    assert "load calibration" in refused.json()["error"]["message"]
+
+    job = await _wait_done(harness)
+    assert job["state"] == "done", job
+
+
+async def test_the_sweep_reuses_the_guards_of_the_load_job(stub_factory,
+                                                           ripple_factory, tmp_path):
+    """`what=curve` is not a way around the checks the POST already had.
+
+    An unhealthy node, a node out of the pool, a bound thread and a locked model
+    all refuse a sweep exactly as they refuse a load calibration — one guard,
+    not a second copy of it.
+    """
+    a = stub_factory(models=[StubModel(id="small", estimated_size=SMALL, loaded=True),
+                             StubModel(id="mid", estimated_size=MID, loaded=True),
+                             StubModel(id="big", estimated_size=BIG, loaded=True)],
+                     load_simulates=True)
+    cfg = _cfg(tmp_path, [host_config("A", a.url, node_id=_node_id(a))])
+    cfg.placement = replace(cfg.placement,
+                            model_policy_file=str(tmp_path / "models.yaml"))
+    harness = await ripple_factory(cfg)
+    host = harness.host("A")
+
+    # out of the pool
+    host.status = "down"
+    refused = await harness.client.post("/admin/nodes/A/calibrate?what=curve",
+                                        headers=ADMIN)
+    assert refused.status_code == 409 and "not in the pool" in refused.text
+    host.status = "healthy"
+
+    # unhealthy
+    host.healthy = False
+    refused = await harness.client.post("/admin/nodes/A/calibrate?what=curve",
+                                        headers=ADMIN)
+    assert refused.status_code == 409 and "not healthy" in refused.text
+    host.healthy = True
+
+    # a bound thread, and `force` still overrides it
+    harness.ripple.registry.register(key="session", model="small", host="A",
+                                     text="a conversation", holds_slot=True,
+                                     source="header")
+    refused = await harness.client.post("/admin/nodes/A/calibrate?what=curve",
+                                        headers=ADMIN)
+    assert refused.status_code == 409 and "bound thread" in refused.text
+    started = await harness.client.post("/admin/nodes/A/calibrate?what=curve&force=1",
+                                        headers=ADMIN)
+    assert started.status_code == 202, started.text
+    # stop it again so the locked-model check below sees an idle node
+    assert (await harness.client.post("/admin/nodes/A/calibrate/cancel",
+                                      headers=ADMIN)).status_code == 202
+    await _wait_done(harness)
+
+    # a locked model: the sweep must never evict or unload one, and `force`
+    # does not override the lock
+    harness.ripple.policy.set_lock("small")
+    host.models["small"].loaded = True
+    refused = await harness.client.post("/admin/nodes/A/calibrate?what=curve&force=1",
+                                        headers=ADMIN)
+    assert refused.status_code == 409, refused.text
+    assert "small" in refused.json()["error"]["message"]
+    assert a.state.load_calls == []
+
+
+async def test_the_sweep_leaves_utility_models_alone(stub_factory, ripple_factory,
+                                                     tmp_path):
+    """An embedding has no decode curve, so a sweep must not ask it for one.
+
+    The plan names every model a *load* calibration would measure, embeddings
+    included — a chat request sent to an embedding model answers 400, and a
+    readiness that demanded its rates could never reach `ready` (found on the
+    live fleet, 05.12.2026). The filter is the dispatcher's own classifier.
+    """
+    a = stub_factory(models=[
+        StubModel(id="chat", estimated_size=SMALL, loaded=True),
+        StubModel(id="embed", estimated_size=BIG, loaded=True,
+                  model_type="embedding"),
+    ])
+    harness = await ripple_factory(_cfg(tmp_path, [
+        host_config("A", a.url, node_id=_node_id(a))]))
+
+    started = await harness.client.post("/admin/nodes/A/calibrate?what=curve",
+                                        headers=ADMIN)
+    assert started.status_code == 202, started.text
+    assert started.json()["models"] == ["chat"]
+
+    job = await _wait_done(harness)
+    assert job["state"] == "done", job
+    assert set(job["curve"]["results"]) == {"chat"}

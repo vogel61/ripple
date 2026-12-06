@@ -418,6 +418,26 @@ class LoadingConfig:
 
 
 @dataclass
+class CurveConfig:
+    """What a calibration run measures about one node (issue #210).
+
+    `levels` is how many concurrency levels a run visits (`n = 1 … levels`),
+    `samples_per_level` how often it repeats each one. The prompt and completion
+    sizes are what makes a rate comparable across runs: a decode rate measured on
+    a 512-token prompt is not the one a 32k-token conversation sees, and a curve
+    whose points were taken at different sizes is not a curve.
+
+    These are the numbers the calibration job reads, not ones RIPPLE measures:
+    they exist here so the file and the job cannot disagree about them.
+    """
+
+    levels: int = 4
+    samples_per_level: int = 2
+    prompt_tokens: int = 512
+    max_tokens: int = 128
+
+
+@dataclass
 class ReplicationHostConfig:
     """Per-host facts a model copy needs (issue #13, issue #67).
 
@@ -535,6 +555,20 @@ class AuthConfig:
 @dataclass
 class PlacementConfig:
     binding_strategy: str = "deficit"   # deficit | consistent_hash | least_threads
+    # The ceiling a request that names no `max_tokens` is dispatched with
+    # (issue #212). Left to itself the node decides, and oMLX reads a missing
+    # `max_tokens` as the model's whole context window — measured 05.12.2026:
+    # 262 144 on every request, including agent turns that never asked for one.
+    #
+    # Off by default, and that is a decision with a reason: most clients never
+    # name one (20 200 of 40 000 logged requests, 50 %), so a substituted value
+    # is a behaviour change for the majority of traffic — an answer that would
+    # have been 20 000 tokens comes back cut at the ceiling with
+    # `finish_reason=length`. The runaway it was meant to bound is handled where
+    # it actually starts: a client that hangs up cancels its generation
+    # (`_forward`'s watcher), measured at 1.5 s. This key is the belt for the
+    # operator who wants one anyway, not the braces.
+    max_tokens_default: int = 0
     balance_abs_threshold: float = 1.0
     balance_rel_threshold: float = 1.5
     rebind: "RebindConfig" = field(default_factory=lambda: RebindConfig())
@@ -562,6 +596,11 @@ class PlacementConfig:
     # pair that is `disabled` (no dispatch) or `hidden` (gone from /v1/models).
     # Persisted for the same reason.
     model_policy_file: str = "~/.ripple/models.yaml"
+    # The measured concurrency curve (`ripple/curve.py`, issue #210). The live
+    # ring holds one hour; this file is what makes a level survive the restart
+    # that would otherwise leave the optimizer with nothing to divide by.
+    curve_file: str = "~/.ripple/curve.json"
+    curve: "CurveConfig" = field(default_factory=lambda: CurveConfig())
 
 
 @dataclass
@@ -590,15 +629,18 @@ class StatsConfig:
 
 @dataclass
 class UpdateConfig:
-    """The start-up update check (issue #123): is a newer release published?
+    """The update check (issue #123, once per day since #209): is a newer release published?
 
-    RIPPLE asks the public GitHub releases API **once**, in the background after
-    the listeners are up (the #117 lesson — nothing on the start-up path waits
-    for a network), and the dashboard header offers what it found. `check: false`
-    is the off switch, and it exists for a real machine: a host without internet
-    would otherwise pay a DNS lookup and a timeout on every start. The failure
-    itself is silent either way (`unknown`), but a switch the operator can throw
-    is cheaper to reason about than "it is quiet, it must be fine".
+    RIPPLE asks the public GitHub releases API in the background after the
+    listeners are up (the #117 lesson — nothing on the start-up path waits for a
+    network), and the dashboard header offers what it found. It asks again every
+    `interval_hours`, because a fleet runs for weeks: a one-shot answer from the
+    minute it started is how 0.3.0 stayed invisible on a machine running
+    0.3.0rc1. `check: false` is the off switch, and it exists for a real machine:
+    a host without internet would otherwise pay a DNS lookup and a timeout on
+    every start. The failure itself is silent either way (`unknown`), but a
+    switch the operator can throw is cheaper to reason about than "it is quiet,
+    it must be fine".
 
     The check is ON by default because the point of the issue is that nobody
     notices a new release; `timeout_seconds` stays short for the same reason the
@@ -610,6 +652,7 @@ class UpdateConfig:
     check: bool = True
     url: str = "https://api.github.com/repos/vogel61/ripple/releases/latest"
     timeout_seconds: float = 3.0
+    interval_hours: float = 24.0
 
 
 @dataclass
@@ -2167,6 +2210,11 @@ def _parse_placement(raw: dict[str, Any]) -> PlacementConfig:
     and `loading` — the loader's one reading of it (see `_parse_affinity`)."""
     plc = PlacementConfig(
         binding_strategy=str(raw.get("binding_strategy", "deficit")),
+        # Issue #212: the ceiling for a body that names no `max_tokens`. 0 is
+        # the off switch, not a ceiling of zero — a request with max_tokens 0
+        # asks for no completion at all, which is not what "unset" means.
+        max_tokens_default=_int(raw.get("max_tokens_default", 0),
+                                "placement.max_tokens_default", minimum=0),
         balance_abs_threshold=_num(raw.get("balance_abs_threshold", 1),
                                    "placement.balance_abs_threshold"),
         balance_rel_threshold=_num(raw.get("balance_rel_threshold", 1.5),
@@ -2179,6 +2227,9 @@ def _parse_placement(raw: dict[str, Any]) -> PlacementConfig:
                              or PlacementConfig().maintenance_file),
         model_policy_file=str(raw.get("model_policy_file")
                               or PlacementConfig().model_policy_file),
+        # The persisted curve (issue #210): the file the fleet's one store reads
+        # and writes. A default path, so an existing config keeps loading.
+        curve_file=str(raw.get("curve_file") or PlacementConfig().curve_file),
     )
     rb_raw = raw.get("rebind") or {}
     plc.rebind = RebindConfig(
@@ -2274,6 +2325,22 @@ def _parse_placement(raw: dict[str, Any]) -> PlacementConfig:
     )
     if plc.loading.samples > 5:
         raise ConfigError("placement.loading.samples must be between 2 and 5")
+
+    # What a calibration run measures (issue #210). Every key has a working
+    # default: the block is a description of a run, not a switch, and a config
+    # written before it existed keeps loading unchanged.
+    cv_raw = raw.get("curve") or {}
+    if not isinstance(cv_raw, dict):
+        raise ConfigError("placement.curve must be a mapping")
+    plc.curve = CurveConfig(
+        levels=_int(cv_raw.get("levels", 4), "placement.curve.levels", minimum=1),
+        samples_per_level=_int(cv_raw.get("samples_per_level", 2),
+                               "placement.curve.samples_per_level", minimum=1),
+        prompt_tokens=_int(cv_raw.get("prompt_tokens", 512),
+                           "placement.curve.prompt_tokens", minimum=1),
+        max_tokens=_int(cv_raw.get("max_tokens", 128),
+                        "placement.curve.max_tokens", minimum=1),
+    )
     plc.flap_guard_failures = _int(raw.get("flap_guard_failures", 3),
                                    "placement.flap_guard_failures", minimum=1)
     return plc
@@ -2411,6 +2478,11 @@ def load_config(path: str | Path) -> Config:
         url=str(update_raw.get("url") or UpdateConfig().url),
         timeout_seconds=_num(update_raw.get("timeout_seconds", 3),
                              "update.timeout_seconds", minimum=0.1),
+        # Once per day is the default (issue #209): the check used to run once
+        # per start, so a fleet that stays up never heard about a release.
+        # Anything below ~36 s would be polling, not a hint — the floor says so.
+        interval_hours=_num(update_raw.get("interval_hours", 24),
+                            "update.interval_hours", minimum=0.01),
     )
 
     # The page's own switches (issue #202). Absent means `requests`, the block

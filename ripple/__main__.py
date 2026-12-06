@@ -23,7 +23,7 @@ from .service import STOP_GRACE_SECONDS
 
 #: `ripple <word>` — the first-run commands. Each module owns its own flags and
 #: returns an exit code; `main()` only decides which one runs.
-FIRST_RUN_WORDS = ("init", "discover", "doctor")
+FIRST_RUN_WORDS = ("init", "discover", "doctor", "calibrate")
 
 #: `ripple <word>` — the service commands (#121). One module owns all five, and
 #: `ripple` with no word at all is `start`.
@@ -227,6 +227,9 @@ first-run commands: ripple init, ripple discover, ripple doctor
   `ripple init` refuses while a config.yaml exists; `ripple init --force`
   replaces it, and copies the previous configuration and key store aside first
   (config.yaml.bak-<YYYYmmdd-HHMMSS>, keys.yaml.bak-<YYYYmmdd-HHMMSS>).
+  `ripple calibrate [--curve|--load|--both] [--node NAME]…` calibrates the
+  running instance: the load timing (the default), the decode sweep that fills
+  the migration curve, or both — one line per level, Ctrl-C cancels the sweep.
 
 The flags above belong to the foreground run (`ripple` alone, and exactly what
 the launchd job calls). `ripple update` runs the suite named by

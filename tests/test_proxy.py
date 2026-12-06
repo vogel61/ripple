@@ -13,9 +13,11 @@ touches a real node.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, List
@@ -23,13 +25,18 @@ from urllib.parse import urlparse
 
 import httpx
 import pytest
+import uvicorn
 import yaml
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, StreamingResponse
 
-from ripple.config import (FleetConfig, host_from_block, load_config,
+from ripple.config import (FleetConfig, PlacementConfig, host_from_block, load_config,
                            load_overlay)
 from ripple.init import Node, config_document, secrets_document
 from ripple.proxy import Ripple
-from tests.support import bearer, closed_port, host_config, keyed_config
+from tests.support import (bearer, chat_body, closed_port, host_config, keyed_config,
+                           make_config, prompt_for, StubModel, stub_model_loaded,
+                           wait_until)
 from tests.test_discover import NodeConfig, StubNode
 
 ADMIN = bearer("test-admin-key")
@@ -449,3 +456,510 @@ async def test_the_preview_reads_the_model_list_with_the_key_it_is_given(
         # and nothing was written by either call
         assert harness.ripple.cfg.host("127.0.0.1") is None
         assert not (tmp_path / "runtime.yaml").exists()
+
+
+# ---------------------------------------------------------------------------
+# The dispatch line for a request that can run for hours (issue #211)
+#
+# Measured on 05.12.2026: five non-streaming requests with `max_tokens` set to
+# the whole context window ran for ~68 minutes each. The request log is written
+# at completion, so for an hour the log said nothing at all — the fleet looked
+# idle while oMLX was decoding at 73 tok/s. A request whose `max_tokens` can
+# keep a node busy for hours now says so when it is dispatched.
+# ---------------------------------------------------------------------------
+def _request_starts(caplog: Any) -> List[str]:
+    return [r.getMessage() for r in caplog.records
+            if r.name == "ripple.request" and r.getMessage().startswith("request_start")]
+
+
+async def test_a_long_request_says_so_while_it_runs(stub_factory, ripple_factory,
+                                                    caplog) -> None:
+    """`max_tokens >= 8192`: one line at dispatch, with `agent=`."""
+    caplog.set_level(logging.INFO, logger="ripple.request")
+    a = stub_factory(models=[stub_model_loaded("m1")])
+    harness = await ripple_factory(make_config(
+        [host_config("A", a.url, node_id=a.state.node_id, weight=1)]))
+
+    await harness.ok(chat_body("m1", prompt_for(0), turns=1, max_tokens=8192),
+                     headers={"user-agent": 'weird "agent"\t2'})
+
+    lines = _request_starts(caplog)
+    assert len(lines) == 1, lines
+    line = lines[0]
+    assert "model=m1" in line
+    assert "host=A" in line
+    assert "prompt_tokens=" in line
+    assert "max_tokens=8192" in line
+    assert "key=-" in line                      # no key on a loopback request
+    assert "client=" in line
+    # The header is not ours: quotes gone, whitespace and the tab to `_`.
+    assert "agent=weird_agent_2" in line, line
+
+
+async def test_a_short_request_writes_no_dispatch_line(stub_factory, ripple_factory,
+                                                       caplog) -> None:
+    """Below the threshold the completion line is the whole story."""
+    caplog.set_level(logging.INFO, logger="ripple.request")
+    a = stub_factory(models=[stub_model_loaded("m1")])
+    harness = await ripple_factory(make_config(
+        [host_config("A", a.url, node_id=a.state.node_id, weight=1)]))
+
+    await harness.ok(chat_body("m1", prompt_for(0), turns=1, max_tokens=1024))
+    await harness.ok(chat_body("m1", prompt_for(1), turns=1))       # no max_tokens
+    await harness.ok(chat_body("m1", prompt_for(2), turns=1, max_tokens="many"))
+
+    assert _request_starts(caplog) == []
+
+
+def test_the_agent_field_is_fitted_for_one_line() -> None:
+    """A header cannot break the line, and a missing one is `-`."""
+    from ripple.proxy import _agent
+
+    class _Request:
+        def __init__(self, value: str | None) -> None:
+            self.headers = {} if value is None else {"user-agent": value}
+
+    assert _agent(None) == "-"
+    assert _agent(_Request(None)) == "-"
+    assert _agent(_Request("")) == "-"
+    assert _agent(_Request("curl/8.7.1")) == "curl/8.7.1"
+
+    agent = _agent(_Request('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) '
+                            'AppleWebKit/605.1.15\ninjected=yes'))
+    assert len(agent) <= 40
+    assert " " not in agent and "\n" not in agent
+    assert agent.startswith("Mozilla/5.0_(Macintosh;")
+    assert "injected" not in agent
+
+
+# ---------------------------------------------------------------------------
+# A client that goes away cancels its generation (issue #212)
+#
+# Measured 05.12.2026: twelve requests ran for 1–1.5 hours with prompts of 51–98
+# tokens. RIPPLE's own socket for the last one was CLOSED while oMLX still
+# reported `generating` at 207 060 tokens after 76 minutes — the client was
+# gone, the node kept decoding. A control experiment against oMLX directly
+# showed the fix: a generation whose client disconnects disappears from
+# `activity` within 3 s. So RIPPLE only has to cancel its own request, and the
+# stub below records exactly that — whether the upstream connection was closed.
+# ---------------------------------------------------------------------------
+class _WatchingNode:
+    """An oMLX-shaped node whose completion never finishes on its own.
+
+    The completion handler waits for `http.disconnect` and sets `closed`, which
+    is what a real node observes when RIPPLE cancels its request (oMLX aborts
+    the generation then). Everything the fleet reads to place a request is
+    answered statically.
+    """
+
+    def __init__(self, *, context_len: int = 32768) -> None:
+        self.context_len = context_len
+        self.bodies: List[dict[str, Any]] = []
+        self.closed = threading.Event()          # non-streaming
+        self.streaming_closed = threading.Event()
+        self.url = ""
+        self._server: uvicorn.Server | None = None
+        self._thread: threading.Thread | None = None
+        self.app = self._build()
+
+    def _build(self) -> FastAPI:
+        app = FastAPI()
+
+        @app.get("/health")
+        async def health() -> dict[str, Any]:
+            return {"status": "healthy", "engine_pool": {
+                "final_ceiling": 1 << 40, "current_model_memory": 0,
+                "model_count": 1, "loaded_count": 1}}
+
+        @app.get("/v1/models")
+        async def models() -> dict[str, Any]:
+            return {"object": "list", "data": [
+                {"id": "m1", "object": "model",
+                 "max_model_len": self.context_len, "model_type": "llm"}]}
+
+        @app.get("/v1/models/status")
+        async def models_status() -> dict[str, Any]:
+            return {"models": [{
+                "id": "m1", "loaded": True, "pinned": False,
+                "estimated_size": 0, "actual_size": 0,
+                "max_context_window": self.context_len, "engine_type": "llm",
+                "last_access": 0.0, "is_loading": False,
+                "loading_started_at": None}]}
+
+        @app.get("/api/cluster/node_id")
+        async def node_id() -> dict[str, Any]:
+            return {"node_id": "node-212", "version": "0.8.0"}
+
+        @app.post("/v1/chat/completions")
+        async def chat(request: Request) -> Any:
+            body = await request.json()
+            self.bodies.append(body)
+            if body.get("stream"):
+                return StreamingResponse(self._trickle(request),
+                                         media_type="text/event-stream")
+            while not await request.is_disconnected():
+                await asyncio.sleep(0.01)
+            self.closed.set()
+            return JSONResponse({"id": "never-sent"})
+
+        return app
+
+    async def _trickle(self, request: Request):
+        """One token every 20 ms, until the response is closed or cancelled.
+
+        The `finally` is the signal: Starlette cancels a streaming response when
+        its client disconnects, so the generator ends without reaching any line
+        after the loop — exactly what a node sees when RIPPLE closes the stream.
+        """
+        i = 0
+        try:
+            while not await request.is_disconnected():
+                chunk = {"id": "c", "object": "chat.completion.chunk",
+                         "model": "m1",
+                         "choices": [{"index": 0, "delta": {"content": f"t{i} "}}]}
+                yield f"data: {json.dumps(chunk)}\n\n".encode()
+                i += 1
+                await asyncio.sleep(0.02)
+        finally:
+            self.streaming_closed.set()
+
+    def __enter__(self) -> "_WatchingNode":
+        server = uvicorn.Server(uvicorn.Config(
+            self.app, host="127.0.0.1", port=0, log_config=None,
+            access_log=False, lifespan="off", timeout_graceful_shutdown=1))
+        thread = threading.Thread(target=server.run, name="stub-node-212", daemon=True)
+        thread.start()
+        deadline = time.monotonic() + 10
+        while not server.started:
+            if not thread.is_alive() or time.monotonic() > deadline:
+                raise RuntimeError("watching node failed to start")
+            time.sleep(0.005)
+        self._server, self._thread = server, thread
+        port = server.servers[0].sockets[0].getsockname()[1]
+        self.url = f"http://127.0.0.1:{port}"
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        server, thread = self._server, self._thread
+        self._server = self._thread = None
+        if server is None:
+            return
+        server.should_exit = True
+        if thread is not None:
+            thread.join(timeout=10)
+
+
+class _Client:
+    """A request driven straight into the ASGI app, disconnect included.
+
+    `httpx.ASGITransport` cannot simulate a mid-flight disconnect: its `receive`
+    waits for the response to complete before it ever answers `http.disconnect`.
+    So the test owns the receive channel: the body once, then a disconnect as
+    soon as `leave()` is called — the exact sequence a killed curl produces.
+    """
+
+    def __init__(self, app: Any, path: str, body: dict[str, Any]) -> None:
+        self.app = app
+        self.path = path
+        self.payload = json.dumps(body).encode()
+        self.gone = asyncio.Event()
+        self.messages: List[dict[str, Any]] = []
+        self.status: int | None = None
+        self.task: asyncio.Task[Any] | None = None
+        self._body_sent = False
+
+    async def _receive(self) -> dict[str, Any]:
+        if not self._body_sent:
+            self._body_sent = True
+            return {"type": "http.request", "body": self.payload, "more_body": False}
+        await self.gone.wait()
+        return {"type": "http.disconnect"}
+
+    async def _send(self, message: dict[str, Any]) -> None:
+        self.messages.append(message)
+        if message["type"] == "http.response.start":
+            self.status = int(message["status"])
+
+    def leave(self) -> None:
+        """The client is gone: every receive from here on says `disconnect`."""
+        self.gone.set()
+
+    def start(self) -> "_Client":
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0", "spec_version": "2.3"},
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": "/" + self.path,
+            "raw_path": ("/" + self.path).encode(),
+            "query_string": b"",
+            "root_path": "",
+            "headers": [(b"host", b"ripple"),
+                        (b"content-type", b"application/json"),
+                        (b"content-length", str(len(self.payload)).encode())],
+            "client": ("127.0.0.1", 45678),
+            "server": ("127.0.0.1", 8011),
+        }
+        self.task = asyncio.create_task(self.app(scope, self._receive, self._send),
+                                        name="test-client-212")
+        return self
+
+    async def finish(self, timeout: float = 10.0) -> None:
+        assert self.task is not None
+        await asyncio.wait_for(self.task, timeout)
+
+
+def _release_calls(host: Any) -> dict[str, int]:
+    """Count the two calls that hand a slot back — one each, never two."""
+    calls = {"release": 0, "end_phase": 0}
+    release, end_phase = host.release, host.end_phase
+
+    def counting_release(*args: Any, **kwargs: Any) -> Any:
+        calls["release"] += 1
+        return release(*args, **kwargs)
+
+    def counting_end_phase(*args: Any, **kwargs: Any) -> Any:
+        calls["end_phase"] += 1
+        return end_phase(*args, **kwargs)
+
+    host.release = counting_release
+    host.end_phase = counting_end_phase
+    return calls
+
+
+def _request_lines(caplog: Any) -> List[str]:
+    return [r.getMessage() for r in caplog.records if r.name == "ripple.request"]
+
+
+def _watchers() -> List[asyncio.Task[Any]]:
+    return [t for t in asyncio.all_tasks()
+            if t.get_name() == "ripple-client-watch" and not t.done()]
+
+
+async def test_a_client_that_disconnects_cancels_the_upstream_request(
+        ripple_factory: Callable[..., Any], caplog: Any) -> None:
+    """#212: the socket closes, the slot comes back, and the log says why.
+
+    The node here never answers on its own, so the request can only end by
+    RIPPLE cancelling it — which is exactly what a disconnected client must
+    cause. `closed` is the proof that the upstream connection did not stay open.
+    """
+    caplog.set_level(logging.INFO, logger="ripple.request")
+    with _WatchingNode() as node:
+        harness = await ripple_factory(make_config(
+            [host_config("A", node.url, node_id="node-212")]))
+        host = harness.host("A")
+        calls = _release_calls(host)
+        client = _Client(harness.ripple.app, "v1/chat/completions",
+                         chat_body("m1", prompt_for(0), turns=1)).start()
+
+        await wait_until(lambda: bool(node.bodies), timeout=5.0)
+        assert host.inflight == 1, "the request should hold the slot while it runs"
+
+        client.leave()
+        await client.finish()
+
+        await wait_until(lambda: node.closed.is_set(), timeout=5.0)
+        assert host.inflight == 0
+        assert host.phases == {}
+        assert calls == {"release": 1, "end_phase": 1}, calls
+        assert client.status == 499
+
+        lines = _request_lines(caplog)
+        assert len(lines) == 1, lines
+        assert "client_gone" in lines[0], lines[0]
+        assert "status=499" in lines[0], lines[0]
+        assert "duration_ms=" in lines[0], lines[0]
+        assert _watchers() == []
+
+
+async def test_a_normal_request_is_never_reported_as_client_gone(
+        stub_factory: Callable[..., Any], ripple_factory: Callable[..., Any],
+        caplog: Any) -> None:
+    """The watcher must not turn a finished request into a disconnect (#212)."""
+    caplog.set_level(logging.INFO, logger="ripple.request")
+    a = stub_factory(models=[stub_model_loaded("m1")])
+    harness = await ripple_factory(make_config(
+        [host_config("A", a.url, node_id=a.state.node_id)]))
+    host = harness.host("A")
+    calls = _release_calls(host)
+
+    await harness.ok(chat_body("m1", prompt_for(0), turns=1))
+
+    lines = _request_lines(caplog)
+    assert len(lines) == 1, lines
+    assert "client_gone" not in lines[0], lines[0]
+    assert "status=200" in lines[0], lines[0]
+    assert calls == {"release": 1, "end_phase": 1}, calls
+    assert host.inflight == 0
+    # Give a cancelled watcher a turn to be observed as gone.
+    await asyncio.sleep(0.3)
+    assert _watchers() == []
+
+
+async def test_a_streaming_client_that_disconnects_closes_the_upstream(
+        ripple_factory: Callable[..., Any], caplog: Any) -> None:
+    """#212, streaming: the open response is closed, not read to the end.
+
+    A stream is already open when the client leaves, so the send race of the
+    non-streaming path cannot help: the read has to be interrupted and the
+    upstream response closed.
+    """
+    caplog.set_level(logging.INFO, logger="ripple.request")
+    with _WatchingNode() as node:
+        harness = await ripple_factory(make_config(
+            [host_config("A", node.url, node_id="node-212")]))
+        host = harness.host("A")
+        calls = _release_calls(host)
+        client = _Client(harness.ripple.app, "v1/chat/completions",
+                         chat_body("m1", prompt_for(0), turns=1,
+                                   stream=True)).start()
+
+        await wait_until(lambda: bool(node.bodies), timeout=5.0)
+        await asyncio.sleep(0.1)          # let a few tokens flow
+        assert host.inflight == 1
+
+        client.leave()
+        await client.finish()
+
+        await wait_until(lambda: node.streaming_closed.is_set(), timeout=5.0)
+        assert host.inflight == 0
+        assert calls == {"release": 1, "end_phase": 1}, calls
+        lines = _request_lines(caplog)
+        assert any("client_gone" in line for line in lines), lines
+        assert _watchers() == []
+
+
+async def test_a_finished_stream_is_not_reported_as_client_gone(
+        stub_factory: Callable[..., Any], ripple_factory: Callable[..., Any],
+        caplog: Any) -> None:
+    """The streaming watcher must stay quiet when the body reaches its end."""
+    caplog.set_level(logging.INFO, logger="ripple.request")
+    a = stub_factory(models=[stub_model_loaded("m1")])
+    harness = await ripple_factory(make_config(
+        [host_config("A", a.url, node_id=a.state.node_id)]))
+    host = harness.host("A")
+    calls = _release_calls(host)
+
+    resp = await harness.chat(chat_body("m1", prompt_for(0), turns=1, stream=True))
+    assert resp.status_code == 200
+    assert "data: [DONE]" in resp.text
+
+    lines = _request_lines(caplog)
+    assert lines and not any("client_gone" in line for line in lines), lines
+    assert calls == {"release": 1, "end_phase": 1}, calls
+    assert host.inflight == 0
+    await asyncio.sleep(0.3)
+    assert _watchers() == []
+
+
+# ---------------------------------------------------------------------------
+# `max_tokens`: a default when the client names none, a refusal above the window
+# (issue #212)
+# ---------------------------------------------------------------------------
+async def test_a_body_without_max_tokens_gets_the_configured_default(
+        stub_factory: Callable[..., Any], ripple_factory: Callable[..., Any]) -> None:
+    """#212: with a ceiling configured, the proxy decides it — not the node."""
+    a = stub_factory(models=[stub_model_loaded("m1")])
+    harness = await ripple_factory(make_config(
+        [host_config("A", a.url, node_id=a.state.node_id)],
+        placement=PlacementConfig(max_tokens_default=16384)))
+
+    await harness.ok(chat_body("m1", prompt_for(0), turns=1))
+
+    assert a.state.chat_bodies[-1]["max_tokens"] == 16384
+
+
+async def test_the_shipped_default_leaves_a_silent_body_alone(
+        stub_factory: Callable[..., Any], ripple_factory: Callable[..., Any]) -> None:
+    """The shipped default is 0, on purpose: half of all clients never name a
+    `max_tokens`, and a substituted ceiling cuts the answers of the majority.
+    The runaway it would bound is ended by the disconnect watcher instead."""
+    a = stub_factory(models=[stub_model_loaded("m1")])
+    harness = await ripple_factory(make_config(
+        [host_config("A", a.url, node_id=a.state.node_id)]))
+
+    await harness.ok(chat_body("m1", prompt_for(0), turns=1))
+
+    assert "max_tokens" not in a.state.chat_bodies[-1]
+
+
+async def test_a_configured_default_is_what_reaches_the_node(
+        stub_factory: Callable[..., Any], ripple_factory: Callable[..., Any]) -> None:
+    a = stub_factory(models=[stub_model_loaded("m1")])
+    harness = await ripple_factory(make_config(
+        [host_config("A", a.url, node_id=a.state.node_id)],
+        placement=PlacementConfig(max_tokens_default=4096)))
+
+    await harness.ok(chat_body("m1", prompt_for(0), turns=1))
+
+    assert a.state.chat_bodies[-1]["max_tokens"] == 4096
+
+
+async def test_a_clients_own_max_tokens_is_untouched(
+        stub_factory: Callable[..., Any], ripple_factory: Callable[..., Any]) -> None:
+    a = stub_factory(models=[stub_model_loaded("m1")])
+    harness = await ripple_factory(make_config(
+        [host_config("A", a.url, node_id=a.state.node_id)]))
+
+    await harness.ok(chat_body("m1", prompt_for(0), turns=1, max_tokens=4000))
+
+    assert a.state.chat_bodies[-1]["max_tokens"] == 4000
+
+
+async def test_a_default_of_zero_sends_no_max_tokens_at_all(
+        stub_factory: Callable[..., Any], ripple_factory: Callable[..., Any]) -> None:
+    """0 is the off switch: the body goes on as it arrived."""
+    a = stub_factory(models=[stub_model_loaded("m1")])
+    harness = await ripple_factory(make_config(
+        [host_config("A", a.url, node_id=a.state.node_id)],
+        placement=PlacementConfig(max_tokens_default=0)))
+
+    await harness.ok(chat_body("m1", prompt_for(0), turns=1))
+
+    assert "max_tokens" not in a.state.chat_bodies[-1]
+
+
+async def test_a_utility_call_is_not_given_a_completion_budget(
+        stub_factory: Callable[..., Any], ripple_factory: Callable[..., Any]) -> None:
+    """An embedding has no `max_tokens`; the default must not invent one."""
+    a = stub_factory(models=[StubModel(id="e1", loaded=True, model_type="embedding")])
+    harness = await ripple_factory(make_config(
+        [host_config("A", a.url, node_id=a.state.node_id)]))
+
+    resp = await harness.client.post("/v1/embeddings",
+                                     json={"model": "e1", "input": ["hello"]})
+    assert resp.status_code == 200, resp.text
+
+    assert "max_tokens" not in a.state.embeddings_bodies[-1]
+
+
+async def test_a_max_tokens_above_the_context_window_is_refused(
+        stub_factory: Callable[..., Any], ripple_factory: Callable[..., Any]) -> None:
+    """#212: refused with both numbers, before a node is asked to try."""
+    a = stub_factory(models=[stub_model_loaded("m1", context_len=32768)])
+    harness = await ripple_factory(make_config(
+        [host_config("A", a.url, node_id=a.state.node_id)]))
+
+    resp = await harness.chat(chat_body("m1", prompt_for(0), turns=1,
+                                        max_tokens=32769))
+
+    assert resp.status_code == 400, resp.text
+    message = resp.json()["error"]["message"]
+    assert "32769" in message and "32768" in message, message
+    assert a.state.chat_calls == 0
+
+
+async def test_a_max_tokens_at_the_context_window_is_left_to_the_node(
+        stub_factory: Callable[..., Any], ripple_factory: Callable[..., Any]) -> None:
+    """Only *above* the window is impossible; the boundary is not RIPPLE's to move."""
+    a = stub_factory(models=[stub_model_loaded("m1", context_len=32768)])
+    harness = await ripple_factory(make_config(
+        [host_config("A", a.url, node_id=a.state.node_id)]))
+
+    resp = await harness.chat(chat_body("m1", prompt_for(0), turns=1,
+                                        max_tokens=32768))
+
+    assert resp.status_code == 200, resp.text
+    assert a.state.chat_bodies[-1]["max_tokens"] == 32768
