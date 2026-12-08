@@ -118,21 +118,45 @@ class Bucket:
     n_count: int = 0
     rate_sum: float = 0.0
     rate_count: int = 0
+    #: How many of `rate_count` carried a rate that was **not** measured in this
+    #: bucket (issue #219). Counted apart from the measured ones so that the
+    #: payload can say "held" instead of claiming a measurement.
+    held_count: int = 0
 
-    def add(self, n: float, rate: float | None) -> "Bucket":
+    def add(self, n: float, rate: float | None, *,
+            held: bool = False) -> "Bucket":
         """Fold one sample in. A sample without a rate still counts for `n`.
 
         `rate=None` means "this sample measured no rate", not "0 tok/s": a
         bucket in which nothing ran has no per-stream rate at all, and a zero
         would be a claim in its own right. Such a sample is left out of the
         rate mean instead of dragging it down.
+
+        `held=True` marks a rate the sampler carried over from an earlier
+        measurement because a stream is still running and nothing has completed
+        since (issue #219). It enters the mean like any other rate — it is a
+        real number, and `total = n · rate` is a lower bound worth drawing — but
+        the bucket remembers that it was not measured here, so `series_entry`
+        can keep `per_thread` a gap and mark `total` as held.
         """
         self.n_sum += float(n)
         self.n_count += 1
         if rate is not None:
             self.rate_sum += float(rate)
             self.rate_count += 1
+            if held:
+                self.held_count += 1
         return self
+
+    @property
+    def held(self) -> bool:
+        """Was the rate in this bucket held rather than measured (issue #219)?
+
+        Only when **no** sample in it measured a rate: a bucket that holds one
+        measurement and one carried-over sample is still a measured bucket, and
+        its mean is the measurement's.
+        """
+        return self.rate_count > 0 and self.held_count == self.rate_count
 
     @property
     def n(self) -> float:
@@ -166,7 +190,7 @@ def _count(value: float) -> float:
     return int(number) if float(number).is_integer() else number
 
 
-def series_entry(model: str, n: list, per_thread: list, *,
+def series_entry(model: str, n: list, per_thread: list, *, held: list | None = None,
                  bucket_s: int = BUCKET_SECONDS,
                  window_s: int = SERIES_WINDOW_SECONDS) -> dict[str, Any]:
     """One model's series in the shape `/healthz → hosts[].series` carries.
@@ -190,30 +214,199 @@ def series_entry(model: str, n: list, per_thread: list, *,
     dashed line breaks) while `total` stays `0.0` — nothing running really is
     zero throughput, and that is a statement about the fleet, not a per-stream
     rate. A rate without a positive count is not a point either way.
+
+    **A held rate fills `total` and leaves `per_thread` a gap** (issue #219).
+    `held[i]` says that the rate behind bucket `i` was carried over from an
+    earlier measurement because a stream was running and nothing had completed
+    since. `n` is measured, so `total = n · rate` is a lower bound the operator
+    can act on and the solid line draws it instead of tearing; a *per-stream*
+    rate without a completion is a claim nobody can make, so `per_thread` stays
+    `None` there and the dashed line keeps its break. The `held` array is what
+    lets the page say so (`~` in the readout, "held" in the card's cells)
+    instead of presenting a carried-over number as a fresh one.
     """
     if len(n) != len(per_thread):
         raise ValueError(f"series {model}: {len(n)} n against {len(per_thread)} rates")
+    if held is None:
+        flags = [False] * len(per_thread)
+    else:
+        if len(held) != len(per_thread):
+            raise ValueError(f"series {model}: {len(held)} held flags against "
+                             f"{len(per_thread)} rates")
+        flags = [bool(flag) for flag in held]
     counts = [None if value is None else _count(value) for value in n]
     rates = [None if value is None else round(float(value), 1) for value in per_thread]
     threads: list = []
     totals: list = []
-    for count, rate in zip(counts, rates):
+    marks: list = []
+    for count, rate, was_held in zip(counts, rates, flags):
         if count is None:
             threads.append(None)
             totals.append(None)
+            marks.append(False)
         elif count == 0:
             # No stream ran in this bucket: total 0.0, no per-thread rate.
             threads.append(None)
             totals.append(0.0)
+            marks.append(False)
         elif rate is None:
             # Streams ran, but no rate was measured for them: a gap, not a zero.
             threads.append(None)
             totals.append(None)
+            marks.append(False)
+        elif was_held:
+            # Streams ran and the last measured rate is held (issue #219):
+            # the total is a lower bound, the per-stream rate stays unclaimed.
+            threads.append(None)
+            totals.append(derive_total(count, rate))
+            marks.append(True)
         else:
             threads.append(rate)
             totals.append(derive_total(count, rate))
+            marks.append(False)
     return {"model": model, "bucket_s": int(bucket_s), "window_s": int(window_s),
-            "n": counts, "total": totals, "per_thread": threads}
+            "n": counts, "total": totals, "per_thread": threads, "held": marks}
+
+
+def node_series(entries: list[dict], *, window_s: float, bucket_s: int, now: float,
+                last_at: float | None, rate_ages: dict[str, float | None]) -> dict[str, Any]:
+    """One node's throughput: the sum over the models it ran (issue #237).
+
+    `entries` is exactly what `SeriesRing.digest()` returns — one `series_entry`
+    per model, oldest first, the arrays index-aligned across models because the
+    digest computes one `start`/`end` from one clock and fills every model over
+    that range. This function is **pure**: it re-derives nothing, samples
+    nothing, and reads no wall clock — the caller passes `now` so that the node
+    and the per-model series it sits beside are the same instant, and it passes
+    `rate_ages` because `measured_at` lives in `Host.metrics` and not in the ring.
+
+    **The four sets are a strict partition, and `Z` has a numeric total.** Per
+    model, per bucket, `series_entry` emits one of:
+
+    * `N` — `n is None`: no sample in this bucket;
+    * `Z` — `n == 0`: sampled, nothing ran, `total == 0.0` — numeric, and *not*
+      a rate;
+    * `U` — `n > 0`, `total is None`: the model ran and no rate exists for it;
+    * `K` — `n > 0` and `total` numeric: the model ran and is rated (measured or
+      held).
+
+    So "has a numeric total" is **not** the test for `K`; `K` is `n > 0 and
+    total is not None`. An idle model that leaked into `K` would sum `0.0` into
+    the node total, and a node with one idle rated model and one busy unrated
+    model would print `0.0 tok/s` with `partial` — the exact lie this change
+    exists to remove.
+
+    Per bucket, in this order (the order *is* the rule):
+
+    | bucket | `n` | `total` | `partial` | `unrated_n` |
+    |---|---|---|---|---|
+    | every model in `N` | `None` | `None` | `False` | `0` |
+    | `K` non-empty | Σ n over `K`∪`U` | Σ `total` over `K` | held or `U` non-empty | Σ n over `U` |
+    | `K` empty, `U` non-empty | Σ n over `U` | **`None`** | `True` | Σ n over `U` |
+    | only `Z` | `0` | `0.0` | `False` | `0` |
+
+    Row 3 is the one a naive `sum()` gets wrong: the sum over an empty set is
+    `0.0`, which would print `0.0 tok/s` for a node that is working. Row 2 must
+    be tried first, or that empty sum wins.
+
+    The sums are over the **emitted** values (`n` through `_count`, `total`
+    already rounded by `derive_total`), so the node agrees with its parts
+    instead of with an intermediate nobody sees.
+
+    `bucket` is the newest index whose `n` is numeric for **any** entry — not
+    the newest index with a numeric `total`. A bucket in which the node worked
+    and no rate exists is the state this whole change is about; skipping it
+    would make the card print an older number.
+
+    `age_s` is seconds since the newest sample of any kind, clamped at `0.0`
+    because an NTP correction must not produce a negative age. `rate_age_s` is
+    seconds since the rate behind the positive total was measured, and its
+    **contributors are the models in `K` of `bucket`** — a model idle in the
+    same bucket adds `0.0` to the sum and must not age it, and a sum is only as
+    fresh as its weakest part, so the oldest contributor wins.
+
+    There is **no `per_thread` key**, not even `None`: `total / n` across models
+    averages a 400 GB DeepSeek with a 9B Qwen and describes neither. The key's
+    absence is the statement.
+    """
+    models = len(entries)
+    width = max((len(entry.get("n") or ()) for entry in entries), default=0)
+    counts_out: list = []
+    totals_out: list = []
+    partials_out: list = []
+    unrated_out: list = []
+    rated_at: list[list[Any]] = []      # per bucket: the models in K
+    newest: int | None = None
+    for index in range(width):
+        sampled = False                 # some model has a numeric n here
+        rated_n = 0.0                   # Σ n over K
+        rated_total = 0.0               # Σ total over K
+        unrated_n = 0.0                 # Σ n over U
+        held = False                    # any K carried a rate over
+        rated_models: list[Any] = []
+        for entry in entries:
+            counts = entry.get("n") or ()
+            if index >= len(counts) or counts[index] is None:
+                continue
+            count = counts[index]
+            sampled = True
+            totals = entry.get("total") or ()
+            total = totals[index] if index < len(totals) else None
+            if not count > 0:
+                continue                # Z — sampled, nothing ran; 0.0 is no rate
+            if total is None:
+                unrated_n += float(count)       # U — ran, no rate exists
+                continue
+            rated_n += float(count)             # K — ran and is rated
+            rated_total += float(total)
+            rated_models.append(entry.get("model"))
+            helds = entry.get("held") or ()
+            if index < len(helds) and helds[index]:
+                held = True
+        rated_at.append(rated_models)
+        if not sampled:                 # row 1 — no model has a sample at all
+            counts_out.append(None)
+            totals_out.append(None)
+            partials_out.append(False)
+            unrated_out.append(0)
+            continue
+        newest = index
+        if rated_models:                # row 2 — before row 3, the order is the rule
+            counts_out.append(_count(rated_n + unrated_n))
+            totals_out.append(round(rated_total, 1))
+            partials_out.append(bool(held or unrated_n > 0))
+            unrated_out.append(_count(unrated_n))
+        elif unrated_n > 0:             # row 3 — ran, nothing rated: total unknown
+            counts_out.append(_count(unrated_n))
+            totals_out.append(None)
+            partials_out.append(True)
+            unrated_out.append(_count(unrated_n))
+        else:                           # row 4 — sampled, nothing ran
+            counts_out.append(0)
+            totals_out.append(0.0)
+            partials_out.append(False)
+            unrated_out.append(0)
+    rate_age_s = None
+    if newest is not None:
+        ages = []
+        for name in rated_at[newest]:
+            age = rate_ages.get(name)
+            if age is not None:
+                ages.append(float(age))
+        if ages:
+            rate_age_s = round(max(ages), 1)      # the oldest contributor wins
+    return {
+        "bucket_s": int(bucket_s),
+        "window_s": int(window_s),
+        "models": models,
+        "bucket": newest,
+        "n": counts_out,
+        "total": totals_out,
+        "partial": partials_out,
+        "unrated_n": unrated_out,
+        "age_s": None if last_at is None else round(max(0.0, float(now) - float(last_at)), 1),
+        "rate_age_s": rate_age_s,
+    }
 
 
 # -- the server's own measurements (issue #98) -------------------------------

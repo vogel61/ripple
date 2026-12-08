@@ -141,6 +141,16 @@ representation as the other three (`source: "preload"`):
    from the residency answer, logged (`preload_evict host=… model=… displaced=…`)
    and kept in `hosts[].displaced` / `models[].hosts[].evicted_by`, so the model
    view says why a model went instead of just showing it cold.
+   **Only a model the forecast named counts as displaced** (issue #217): a load
+   that fits evicts nothing, so a model that leaves the node inside its window was
+   taken by somebody else — another client, a manual load, a maintenance switch.
+   That case is logged as `preload_gone_unattributed` and stays out of
+   `hosts[].displaced`; the alternative is a sentence that blames a 2.4 GB
+   embedding preload for a 402 GB model's departure. And the sentence is a
+   displacement, not a loss: a model that is resident again is pruned from
+   `hosts[].preloads[].displaced` on the next residency read, the same way
+   `hosts[].displaced` heals, so the Fleet tab cannot keep showing a line about
+   13:02 at 14:20.
 5. **What does not fit fails loudly, once.** Two 400 GB models do not fit on one
    512 GB host. The forecast (`HostRuntime.preload_forecast`, the same arithmetic
    as FA-18) names the shortfall — `does not fit: 400.0 GB needed, 40.8 GB free;

@@ -1,0 +1,369 @@
+[
+  {
+    "term": "Fleet",
+    "body": "All nodes one RIPPLE instance knows about, with their weights, sites and state. The unit the dashboard shows and the unit placement reasons about.",
+    "see": [
+      "Node",
+      "Share, target share"
+    ]
+  },
+  {
+    "term": "Node",
+    "body": "One oMLX installation behind RIPPLE, identified by a stable name and a `node_id`, reachable through one or more addresses. A node is where a model is actually loaded and where the tokens are actually produced.",
+    "see": [
+      "Fleet",
+      "Cluster"
+    ]
+  },
+  {
+    "term": "Site",
+    "body": "The place a node stands, named in `config.yaml` (`sites[].networks`): the card prints it beside the role, and RIPPLE checks it against the networks of the address it actually reaches the machine through — a contradiction shows as `declared x, reached in y` and as one line in `ripple doctor`. A location, not a routing rule: placement never reads it, so a node in the wrong site is a wrong label, not a wrong decision.",
+    "see": [
+      "Node",
+      "Fleet"
+    ]
+  },
+  {
+    "term": "Cluster",
+    "body": "One oMLX deployment that runs a single model across more than one machine: the engine is split into ranks, the Macs serve it together, and one coordinator answers while the others feed it. In RIPPLE a cluster is **one node** — one card, one model row, one capacity — declared with `cluster: true` and one address per machine. The configuration says how many machines and which; the node confirms what it can: `distributed: true` on the model and its `world_size` (§6.7). Not the same word as in §9.4, where \"a cluster\" means several independent Macs behind one RIPPLE: those are separate nodes with separate models, and a cluster deployment is what replaces them while it runs.",
+    "see": [
+      "Node"
+    ]
+  },
+  {
+    "term": "Snapshot",
+    "body": "The moment the numbers on the page belong to — the word and the clock in the header, filled from the last pull of `/healthz` and `/stats`. The word sounds frozen and the values are not: the page is never reloaded, it replaces every value every two seconds, so a snapshot is the newest one and not a copy you can hold still.",
+    "see": [
+      "Series (tachograph)",
+      "RTT"
+    ]
+  },
+  {
+    "term": "RTT",
+    "body": "Round-trip time: how many milliseconds a probe took to answer, `hosts[].rtt_ms` — the `/health` call RIPPLE makes to decide whether the node is there at all. It is a property of the wire and of this moment, not of the machine's speed; a node reached over a WAN shows it here first, long before anything about its tokens is known.",
+    "see": [
+      "Node",
+      "Snapshot"
+    ]
+  },
+  {
+    "term": "Request",
+    "body": "One call to the API — one prompt, one answer, one row in the History table. Three counters carry the word and they count different things. `requests total` in the KPI strip is incremented at the top of the handler, before any node is chosen: it counts **incoming** requests, once each — a request that fails on one node and is retried on a second counts once, and a request that never reached a node at all (a 503 with no host available) still counts. `6 requests` in a card's footer is incremented inside the per-node attempt, so it is an **attempt** count: a request retried counts twice, once per node it was sent to. `RQ` in the ledger counts the calls a node **answered**, added when the answer is recorded. It is not a thread: a thread is the conversation, a request is one turn of it, one thread carries hundreds of requests, and a one-off request carries no thread at all. `RQ` and `inflight` still answer different questions: what the node has answered since its counter began, and what is running right now.",
+    "see": [
+      "Thread",
+      "RQ, PTK, CTK, PP, TG",
+      "Error",
+      "Inflight",
+      "Requests in the window"
+    ]
+  },
+  {
+    "term": "Token",
+    "body": "One unit of text as the model counts it — a word, a piece of a word or a punctuation mark; prompts, answers and context lengths are counted in tokens, never in characters, and `tok/s` is tokens per second. It is also the word for the credential a client sends (`API key`), which is why the ledger's table is called *Load per API token*: there it means the caller, not the text.",
+    "see": [
+      "RQ, PTK, CTK, PP, TG",
+      "API key"
+    ]
+  },
+  {
+    "term": "RQ, PTK, CTK, PP, TG",
+    "body": "The abbreviations over the work in **Load per host**: `RQ` requests — counted by RIPPLE itself, one per answered call — and `PTK` prompt tokens and `CTK` completion tokens, which the node reports from its own usage figures; the two token columns are in millions (`Mtok`). `PP` and `TG` are the trap: in the ledger's table they are **seconds** — the time the node spent prefilling and generating, summed from oMLX's own `prompt_eval_duration` and `generation_duration` — while on the card the same two letters print the **rates** in tok/s (`prefill 812 tok/s · decode 61 tok/s`). Same letters, two quantities; the column header carries the unit, not the letter. PTK is what the node read, CTK what it wrote.",
+    "see": [
+      "Request",
+      "Token"
+    ]
+  },
+  {
+    "term": "Error",
+    "body": "A request that did not come back as an answer. The card's `n errors` (`hosts[].errors_total`) counts the ones the node never answered — it was down, unreachable or refused the connection — while the ledger's `errors` column counts those too and adds every answer the node returned with a 4xx or 5xx, so the two numbers differ by the refusals the node itself sent. A request that never reached the node is an error and not a request; one the node answered with an error is both.",
+    "see": [
+      "Request",
+      "Ledger"
+    ]
+  },
+  {
+    "term": "Thread",
+    "body": "One conversation, the unit of placement and of the prefix cache. A thread holds a slot on exactly one node until it is rebound, deleted, its TTL expires, or it is evicted. Eviction is the fourth ending and the only one nobody asked for: when a new conversation arrives and the node has no free slot, RIPPLE drops the least recently used idle thread to make room, counted in the KPI strip under `Threads new`, as the `… evicted` line — the alternative was measured before eviction existed: 24 finished threads, `inflight 0`, and every new conversation refused with `503 no_slot`. The cost is at most one re-prefill if that conversation comes back. Identified by the client's `X-Session-Id` (`sid:…`) or by a fingerprint of its first message (`fp:…`).",
+    "see": [
+      "Slot",
+      "Request",
+      "Prefix cache",
+      "Thread hit"
+    ]
+  },
+  {
+    "term": "Thread hit",
+    "body": "A request that arrived with a session id RIPPLE already knows and found its thread — the KPI strip's `Thread hits`, counted at the moment the thread is found. It is not a cache hit: nothing is checked about whether the prefix is still warm, and a thread that was just moved to another node, or whose cache the node dropped, still counts as a hit. A high number says the conversations stayed together, not that the prefill was skipped.",
+    "see": [
+      "Thread",
+      "Prefix cache"
+    ]
+  },
+  {
+    "term": "Slot",
+    "body": "The place a conversation keeps on one node: while its thread holds a slot there, the prefix cache stays valid and the next request skips the prefill. The `thread slots` cell is the slots bound right now against the slots the node may hold — `3 / 20`, where the second number is `max_threads`. A slot is not `inflight`: a slot is held by an idle conversation too, until its TTL runs out, the thread is rebound or it is deleted, while `inflight` counts only what is running this second. So `3 / 20` beside `inflight 0 / 6` is an ordinary state — three conversations keep caches here, none of them is answering.",
+    "see": [
+      "Inflight",
+      "Thread",
+      "Prefix cache"
+    ]
+  },
+  {
+    "term": "Slot states (working, idle, silent)",
+    "body": "The three words under the `thread slots` cell, counting the slots a node holds: *working* means a request of that conversation is running right now, *idle* means the slot is held while nothing runs, and *silent* means nothing has run for fifteen minutes (`THREAD_SILENT_SECONDS`, 900 s). They are not a partition: a silent thread is idle as well, so `2 working · 5 idle · of those 3 silent` is one split with a warning inside it, and the tooltip's `of those` is what keeps the third number from being read as a fourth bucket — a silent thread still holds its slot and its cache until its TTL runs out or someone deletes it, and only the same conversation can wake it.",
+    "see": [
+      "Slot",
+      "Thread"
+    ]
+  },
+  {
+    "term": "Inflight",
+    "body": "The requests running on this node at this moment — the left number of the `inflight` cell, against `max_inflight` on the right. It can be 0 while slots are bound (see **Slot**) and 0 while the curve still shows 1–4 (see **Series**): a running count says nothing about what the node did before. `max_inflight` is the cap on simultaneous work, `spill_threshold` the lower number from which new work prefers another node.",
+    "see": [
+      "Slot",
+      "Spill",
+      "Series (tachograph)"
+    ]
+  },
+  {
+    "term": "Ephemeral",
+    "body": "A short one-off request — under `affinity.min_prompt_tokens` (8192) or sent with a one-shot key — that holds no thread, no slot and no cache: nothing is lost by placing it anywhere, so load alone decides (`x-ripple-reason: ephemeral`). It still counts as load on its node for `affinity.ephemeral_window_seconds` (60 s) after it finished, so a burst of short calls is not immediately forgotten by placement.",
+    "see": [
+      "Thread",
+      "Inflight"
+    ]
+  },
+  {
+    "term": "Embedding",
+    "body": "A model that turns text into a vector instead of answering in words — a utility model, so a call to it holds no thread and no slot and is placed by load and residency alone, against the node's utility budget. Its work is counted in tokens, not in conversation slots, because there is no conversation to hold one.",
+    "see": [
+      "Reranker",
+      "Inflight"
+    ]
+  },
+  {
+    "term": "Reranker",
+    "body": "A model that scores a list of documents against a query and hands them back in order — utility like an embedding, no thread, no slot, admitted against `max_inflight_utility`. Fifty one-document reranks are not fifty fifty-document reranks, which is why the Distribution block measures it in tokens when work share is on rather than counting calls.",
+    "see": [
+      "Embedding",
+      "Inflight"
+    ]
+  },
+  {
+    "term": "Share, target share",
+    "body": "The part of the fleet's thread budget a node *should* carry, derived from its weight — weights `3` and `2` mean 60 % and 40 % — and printed in the slots cell as `target 60 %`. It is an intention, not a measurement. It is a property of the **node**: there is no per-model target, so the same 60/40 stands in every block of the Distribution and the column's sub-label says `node weight`. What a block measures against it is that model's own share of its slots (`Ist %`, from `threads.model_share`); the fleet's own split — every bound slot on the node, whatever model it holds — stands once above the blocks. And it is not the `relative load` in the same cell: the target is where the node ought to be, the relative load is what the traffic costs it right now.",
+    "see": [
+      "Relative load",
+      "Fleet"
+    ]
+  },
+  {
+    "term": "Relative load",
+    "body": "The share of its own single-stream speed a node is losing right now — `1 − current rate / solo rate`, printed as a percentage in the slots cell's sentence, `Load 16 %`. `0 %` means it still runs at its solo speed, and a `—` means *not measured*, which is not the same as 0. It is not the target share: the target is the share the node should carry, the relative load is the speed it is losing at this moment.",
+    "see": [
+      "Share, target share",
+      "Curve"
+    ]
+  },
+  {
+    "term": "Spill",
+    "body": "`spill_threshold` — the number of running requests from which a node counts as full and new work prefers the other one; the inflight cell's tooltip names it (`spills from 4`). It sits below `max_inflight` on purpose: the cap is what the node can still take, the spill threshold is where RIPPLE stops filling it.",
+    "see": [
+      "Inflight",
+      "Guard"
+    ]
+  },
+  {
+    "term": "Rebind",
+    "body": "A thread taken from one node and bound to another, counted in the KPI strip's `rebind` cell (`threads_rebound`). One counter, two events, and both are rebinds: the sweep's priced move, which evens out the distribution and logs `rebind thread=… src=… dst=…`, and an arriving request that is re-homed before its dispatch, logged `migrate thread=… from=… to=…` and recorded in the History with reason `moved`. What separates them is who pays: the sweep moves an idle thread for the fleet's balance, the arriving turn moves itself because the prefill pays for itself over the turns that remain. The counter does not tell the two apart — the reason in the History does.",
+    "see": [
+      "Share, target share",
+      "Curve"
+    ]
+  },
+  {
+    "term": "Sweep",
+    "body": "The periodic pass behind `placement.optimizer` (issue #80): every `interval_seconds` (30 s) it asks which node carries the highest relative load and whether moving one idle thread would raise the fleet's **total** throughput, and it moves at most `max_moves_per_hour` (4) threads an hour. It is not the per-request rebind decision — the sweep scans the fleet, the rebind guards each single move — but a move the sweep makes is counted in the same `rebind` cell. A node whose concurrency curve has never been measured is skipped (`no_curve`), so a fresh install moves nothing.",
+    "see": [
+      "Rebind",
+      "Curve",
+      "Relative load"
+    ]
+  },
+  {
+    "term": "Curve",
+    "body": "The decode rate a node has measured at the concurrency levels it has a point for — the `curve` cell's list, e.g. `1–6, 8` on one node and `1–5, 7, 8` on another, with the age of that measurement under it. A level counts when it has at least `CURVE_MIN_BUCKETS` (3) clean 5-second buckets or a dated point in the curve store that survives a restart; a level the series knows only from a stale EMA is dropped (issue #211), because \"carried over from a request that ended an hour ago\" is not a measurement. Calibration measures a handful of levels and live traffic adds more up to `max_inflight`, so the list differs per node and per model — a level nobody measured is estimated from its neighbours. Above the **highest measured** level the *total* is held constant, `r(k) = T(k_max)/k` — not the rate — and below the lowest the rate is clamped; nothing anywhere saturates at 4. It says how fast the node delivers *at that load*, not how loaded it is now. Placement reads it to decide whether moving a conversation here is worth it, and it is written to `~/.ripple/curve.json`, so it survives a restart.",
+    "see": [
+      "Calibration",
+      "Series (tachograph)"
+    ]
+  },
+  {
+    "term": "Calibration",
+    "body": "A measurement run on one node, started with its `Calibrate` button or `ripple calibrate`: the *load* half loads the node's own models one after another and times each, and the *decode* half streams a fixed prompt at 1, 2, 3 and 4 parallel requests and fills the curve with measured points. What the load half yields is **seconds**: every sample is a size in gigabytes and the time it took, and a load nobody measured is read off those points piecewise-linearly between them — which is the remaining time on a loading line. Nothing is tuned and nothing is statistical. It does not calibrate memory: no part of the run measures or corrects how many gigabytes a model occupies, and the size on the card comes from the node's own report, not from here. It needs the node quiet: the button is off while a request runs there, a script needs `--force` for a node that still holds a thread, and a model that is locked and resident refuses the load half (the sweep evicts nothing, so it does not care).",
+    "see": [
+      "Curve",
+      "Series (tachograph)",
+      "Lock"
+    ]
+  },
+  {
+    "term": "Node total",
+    "body": "The throughput the fleet card shows for a node: the sum of the rates of every model the node ran in the measured bucket, `n · rate` per model, added up. Throughput is additive across models — two models decoding 60 and 30 tok/s mean the machine produced 90 tokens per second — and that is the statement *how busy is this node* asks for. The `n` in `n · rate` is the streams in the bucket, a mean over its samples, so it can be fractional and is comparable to `inflight` rather than identical to it. It is not a measure of load: a token from a 400 GB model and a token from a 9B one are not the same amount of machine work, and when traffic moves from the small model to the big one the sum falls while the machine works harder. Load is `inflight` against the admission limit. There is no per-request counterpart at node level, because `total / n` across different models describes none of them; the per-request rate lives in the distribution tab, per model. Three states, and `partial` in the payload is true for the last two: measured; **held**, the last measured rate carried over while a generation runs, an estimate and not a lower bound; and **unvollständig** (`unrated_n > 0`), a model ran that has no rate yet, so the sum covers only the rated models. Two ages: the bucket age, since the last sample of any kind, and the rate age, when the rate behind a positive total was actually measured — it can be minutes old while the node is busy. A node with no sample at all says `no measurement since the restart`; a node that is working without a rate says `working, rate unknown`.",
+    "see": [
+      "Node",
+      "Inflight",
+      "Series (tachograph)"
+    ]
+  },
+  {
+    "term": "Series (tachograph)",
+    "body": "The line under a card's metrics: the **Node total** in 5-second buckets over the window named at its right edge (15 minutes), fed by the 10-second probe and held in memory. One line, not two — the per-request rate left the chart for the distribution tab, where the model it belongs to has a name. A bucket without a rate is a gap, not a zero: the chart never interpolates. Four states, four looks: no sample (no point), nothing ran (`0.0`, a point at zero), ran without a rate (no point), measured (a point, marked `~` when the rate was held). `hosts[].series` stays per model — the concurrency curve prices moves from it — while the card reads `hosts[].series_node`; the `per_thread` key inside a series entry is historical naming, and what it holds is a per-request rate, so the page must not call it per thread. It is not `inflight`, the cell beside it: that one is the node's count **now** and includes requests that never produce a rate, while every point here belongs to one past bucket. It is not the `curve` either: the series is live and starts empty with the process, while the curve is a measurement that outlives a restart — which is why a card can show `1–4 parallel` in `curve`, `no measurement since the restart` under the series and `inflight 0` with no slot bound at the same time.",
+    "see": [
+      "Node total",
+      "Curve",
+      "Inflight"
+    ]
+  },
+  {
+    "term": "Ceiling",
+    "body": "The memory a node may use at all: the right-hand number of the `41.9 GB of 64.0 GB` line over the memory bar, as the node reports it in its own `/health`. Nothing is loaded beyond it. It is not the `hard threshold`: the ceiling is the absolute wall in GB, the hard threshold is the share of it from which the guard refuses.",
+    "see": [
+      "Hard threshold",
+      "Guard"
+    ]
+  },
+  {
+    "term": "Guard",
+    "body": "Whether the node refuses a cold load that would push memory past the hard threshold — `Guard on` or `Guard off` in the card's footer. On, such a load is answered with `507` instead of an eviction; off, it is allowed unchecked and oMLX's own LRU decides what makes room.",
+    "see": [
+      "Hard threshold",
+      "Ceiling"
+    ]
+  },
+  {
+    "term": "Hard threshold",
+    "body": "The share of the ceiling from which the guard refuses a load — `0.95`, i.e. 95 %, the dashed marker in the memory bar, printed as `limit 95 % (estimated)`. The guard compares it with the *estimate* (`used_bytes`), not with the measurement, so the marker applies to the hatched estimate stretch of the bar rather than to the solid fill.",
+    "see": [
+      "Ceiling",
+      "Guard"
+    ]
+  },
+  {
+    "term": "Prefix cache",
+    "body": "The KV state of a conversation's prompt that a node keeps after answering, so the thread's next request reuses it instead of paying the prefill again — the reason a thread is worth keeping in place. The `cache` row shows the tokens of the last answer that came from it against that request's prompt (`689 / 694`); `0` means the prefix was cold, `—` that the node reported nothing.",
+    "see": [
+      "Thread",
+      "Prefill"
+    ]
+  },
+  {
+    "term": "Prefill",
+    "body": "The phase in which the node reads the prompt and builds the KV cache, before the first token appears. It is the expensive part of a cold start, and the reason a thread is worth keeping in place: a cached prefix skips it.",
+    "see": [
+      "Decode",
+      "Prefix cache"
+    ]
+  },
+  {
+    "term": "Decode",
+    "body": "The phase in which the node produces tokens one at a time — the `tok/s` number on the cards. Prefill and decode are the two phases the dot next to a loaded model blinks for.",
+    "see": [
+      "Prefill",
+      "Curve"
+    ]
+  },
+  {
+    "term": "Ledger",
+    "body": "The per-node record of what each machine *did* since the last reset: idle, loading, prefill, mixed and decode as exclusive seconds, plus requests and tokens. The five states add up to `sampled_seconds` — the time the node was actually observed in that window, each ten-second tick charged to the state seen at its start — and that is the denominator of every percentage in the load rows: a state's share is its seconds divided by `sampled_seconds`, not by the window's wall clock (see **Window, since**). It lives in `/stats → host_stats` and `/healthz → load`, is persisted in `~/.ripple/host_stats.json`, and is the table *Load per host* — the first of the three in the **Loads (hosts, API, models)** section. It counts the node's work, not RIPPLE's decisions.",
+    "see": [
+      "RQ, PTK, CTK, PP, TG",
+      "Window, since",
+      "Segment",
+      "Overlay"
+    ]
+  },
+  {
+    "term": "Uptime",
+    "body": "The runtime of the RIPPLE process since its last start (`uptime_seconds`), printed in the KPI strip and cleared only by a restart — not by a ledger reset: **Window, since** is the stretch the ledger covers, and `POST /admin/stats/reset` moves that window while the uptime keeps counting.",
+    "see": [
+      "Window, since",
+      "Ledger"
+    ]
+  },
+  {
+    "term": "Window, since",
+    "body": "The stretch of time the ledger's numbers cover: `since` is when it began — the last reset, or the start of the process if the ledger was never reset — and the length printed after the dot is the wall clock until now (`window_seconds`). Inside it, `sampled_seconds` is the time the states were actually observed: a tick the node did not answer adds to the window and to no state, so the five states add up to `sampled_seconds` and not to `window_seconds`.",
+    "see": [
+      "Ledger",
+      "Segment"
+    ]
+  },
+  {
+    "term": "Requests in the window",
+    "body": "The per-model `requests` column of the Distribution block — not the `Requests since start` cell beside it, which is a different counter: that one sums `by_host[].requests` since the process began and only a restart clears it. This column: the dispatches RIPPLE sent per node and model inside the **900-second** window the series also serves (`hosts[].requests_by_model`, `requests_window_seconds`), not since the start — a model that served one request an hour ago shows 0. It counts what RIPPLE sent, so a retry is a second dispatch and counts again, even to the same node; one request retried on the other node appears under both. Its end is always now, so the number falls as traffic ages out, and it is not the ledger's `RQ`, which counts answers since the last reset.",
+    "see": [
+      "Request",
+      "Window, since",
+      "Series (tachograph)"
+    ]
+  },
+  {
+    "term": "Segment",
+    "body": "One stretch of a node's load bar: the width of a single state in that row, drawn as its share of the row's sampled window, with its duration and percentage in the tooltip. A state with zero seconds gets no segment at all — a hairline of nothing would look like a measurement — so an empty bar means nothing was sampled in that window — with idle hidden, that the whole window was idle — and not a row of zeros.",
+    "see": [
+      "Ledger",
+      "Window, since"
+    ]
+  },
+  {
+    "term": "Cross-check",
+    "body": "The second book under the Load block: `RQ`, `PTK` and `CTK` read from each node's own SQLite (`GET /admin/api/usage?range=today`), printed beside RIPPLE's ledger and never added to it. It is there to be compared, not merged — the gap is the traffic that went past RIPPLE — and it is deliberately independent: `POST /admin/stats/reset` zeroes RIPPLE's ledger and leaves the node's table counting, so right after a reset the two disagree and both are right.",
+    "see": [
+      "Ledger",
+      "RQ, PTK, CTK, PP, TG",
+      "Window, since"
+    ]
+  },
+  {
+    "term": "Overlay",
+    "body": "The operator state RIPPLE keeps *on top of* oMLX without writing into it: maintenance windows, model policy and locks, and the fleet itself — `~/.ripple/maintenance.yaml`, `models.yaml`, `runtime.yaml`. It is an overlay in the literal sense — RIPPLE reads it before it routes, oMLX never sees it — which is why switching a model off, putting a node into maintenance or adding a machine is always reversible and never changes the oMLX installation. `config.yaml` is the baseline underneath it and is never written back to; a node in `runtime.yaml` is one that only exists there, which is why it can be removed again and why the fleet card marks it `added at the page` (§5.1). The baseline is the one thing that cannot be undone from the page: a node `config.yaml` declares answers `DELETE /admin/nodes/{name}` with `409 config_host` and the words *disable it instead*, because a click must not be able to delete a machine from the file — disabled, it stays in the file, leaves the pool, and the decision survives a restart.",
+    "see": [
+      "Lock",
+      "Maintenance",
+      "Drain"
+    ]
+  },
+  {
+    "term": "API key",
+    "body": "The bearer token a caller presents: a *client key* made on `/keys`, which opens `/v1/*`, names the caller in the ledger's *Load per API token* table and can be limited to a model list — or the *admin key* from `config.yaml`, which opens `/admin/*` and every write control on the dashboard. The page asks for the admin key once and keeps it in the tab; without it the controls are greyed out and say why.",
+    "see": [
+      "Token",
+      "Lock"
+    ]
+  },
+  {
+    "term": "Lock",
+    "body": "A promise of residency, set with the padlock on the Models tab: a locked model is not evicted to make room for another, and RIPPLE preloads it as soon as a node that lists it is healthy. It belongs to the model, not to a machine, and it is not the policy field — `disabled` and `hidden` decide whether a model is routed to, the lock decides whether its weights may be unloaded. Not to be confused with a pinned *thread*, which has spent its moves and has nothing to do with memory.",
+    "see": [
+      "Overlay",
+      "Guard"
+    ]
+  },
+  {
+    "term": "Maintenance",
+    "body": "A window the operator declares on a node: it takes no new work, the requests already running finish, and RIPPLE changes nothing on oMLX — the window lives in `~/.ripple/maintenance.yaml` and survives a restart of RIPPLE. A window with an end returns the node by itself, one without an end runs until it is ended. Not the same as **Drain**: a window keeps the node in the fleet, a drain is the bounded wait before a node is removed or disabled.",
+    "see": [
+      "Drain",
+      "Overlay"
+    ]
+  },
+  {
+    "term": "Drain",
+    "body": "Taking a node out of the pool *and waiting*: no new work is dispatched to it from the first moment, the requests it already accepted finish, and only then is the node removed (`DELETE /admin/nodes/{name}`) or kept and disabled (`POST /admin/nodes/{name}/disable`). The wait is bounded by `fleet.drain_seconds` (120 s by default); when it expires nothing is removed and the node is left disabled. Draining is the difference between a removal and a cut — a request pulled out from under a node answers with a truncated stream instead of an error.",
+    "see": [
+      "Maintenance",
+      "Overlay"
+    ]
+  }
+]

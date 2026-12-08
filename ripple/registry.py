@@ -854,6 +854,18 @@ class ThreadRegistry:
         self._prune_ephemeral()
         return len(self._ephemeral.get((host, model), ()))
 
+    def ephemeral_models(self, host: str) -> set[str]:
+        """The models with a short request inside the ephemeral window on `host`.
+
+        The twin of `ephemeral_count`, for callers that ask "what is on this node"
+        rather than "how much of this model" (issue #238: the per-model share has
+        to know which models a node holds anything for at all, and an ephemeral
+        request holds no thread).
+        """
+        self._prune_ephemeral()
+        return {model for (h, model), dq in self._ephemeral.items()
+                if h == host and dq}
+
     # -- counting ----------------------------------------------------------
     # Counting must ignore expired threads: the purge loop runs every 30 s, and
     # in between a thread whose TTL has passed must not occupy a slot any more
@@ -870,7 +882,19 @@ class ThreadRegistry:
                    if t.host == host and t.model == model and t.holds_slot)
 
     def slots_on_host(self, host: str) -> int:
-        return sum(1 for t in self._live() if t.host == host and t.holds_slot)
+        return len(self.bound_on_host(host))
+
+    def bound_on_host(self, host: str) -> list[Thread]:
+        """The live conversations bound to this node — one per held slot.
+
+        A bound thread is **not** a running request (issue #220): it keeps its
+        slot for the TTL, and the request that created it was answered minutes
+        ago. Two questions, two answers — this one is capacity (what the slot
+        limit and the share are about), `HostRuntime.inflight` is work. The
+        calibration guard asks the second, and the dashboard names these threads
+        in its confirmation because a model load costs them their prefix cache.
+        """
+        return [t for t in self._live() if t.host == host and t.holds_slot]
 
     def weighted_slots(self, host: str, model: str, decay_seconds: float,
                        now: float | None = None) -> float:

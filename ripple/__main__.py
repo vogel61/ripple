@@ -171,14 +171,6 @@ def run_foreground(cfg: Config) -> int:
     import uvicorn
     from .proxy import Ripple
 
-    # Issue #81: one line, once, at start-up — the same sentence `ripple
-    # doctor` reports, built in one place (`Config.rebind_cannot_fire`). A
-    # rebind that can never fire is otherwise invisible: the proxy runs,
-    # requests are served, and only the balancing between nodes is missing.
-    _rebind_finding = cfg.rebind_cannot_fire()
-    if _rebind_finding is not None:
-        logging.getLogger("ripple").warning("%s", _rebind_finding)
-
     app = Ripple(cfg).app
     # `proxy_headers=False`: uvicorn's own middleware rewrites `scope["client"]`
     # from `X-Forwarded-For` for every loopback peer — so any local process could

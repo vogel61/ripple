@@ -460,7 +460,10 @@ def test_the_adapter_speaks_the_placement_vocabulary_and_carries_the_price():
 
     allowed = {"moved", "no_repayment", "cost_exceeds_ttl", "gain_below_band",
                "no_curve", "delta_non_positive", "cooldown", "budget", "pinned",
-               "disabled", "batch_no_rebind", "no_target", "start"}
+               "disabled", "batch_no_rebind", "no_target", "start",
+               # No prefill price *yet*: the chain has asked the node to
+               # measure one (issue #218).
+               "measuring"}
     assert {reason for _turn, reason, _priced in decider.decisions} <= allowed
 
     for _turn, reason, priced in decider.decisions:

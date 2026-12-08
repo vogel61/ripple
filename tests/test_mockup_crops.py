@@ -85,11 +85,11 @@ def test_every_picture_the_install_guides_show_is_a_crop():
         assert not missing, "%s shows pictures no crop produces: %s" % (name, missing)
 
 
-def test_the_seventeen_manual_crops_are_the_ones_the_manual_names():
+def test_the_sixteen_manual_crops_are_the_ones_the_manual_names():
     # The issue named fifteen; #131 added the parameter table and #210 the
-    # migration banner, so it is seventeen. The tool must produce exactly those
-    # plus the four install views. A crop nobody shows is as much a drift as a
-    # picture nobody produces.
+    # migration banner, which #218 removed again — so it is sixteen. The tool
+    # must produce exactly those plus the four install views. A crop nobody
+    # shows is as much a drift as a picture nobody produces.
     manual = ROOT / "docs" / "manual-en.md"
     if not manual.is_file():
         pytest.skip("the manual is not in this tree")
@@ -296,7 +296,36 @@ def test_the_fleet_card_has_a_series_with_real_samples():
     assert series["model"] in health["hosts"][0]["metrics"]
     samples = [v for v in series["total"] if v is not None]
     assert len(samples) >= 5, "the line needs several measured points"
-    assert any(v == 0.0 for v in series["total"]), "the empty tail is a real zero"
+    assert any(v == 0.0 for v in series["total"]), "a sampled lull is a real zero"
+
+
+def test_the_fleet_card_has_a_node_series_that_sums_its_models():
+    """#237: the card draws the node total, and it is computed, not typed.
+
+    The payload has to be one the page can draw: `series_node` covers the same
+    window as the per-model arrays (one axis), carries no per-request rate, and
+    its newest bucket is the sum of what the models in that bucket produced.
+    The busy node's newest bucket has to be busy — the card reads it.
+    """
+    health = fleet.healthz(1_763_000_000.0)
+    host = health["hosts"][0]
+    node = host["series_node"]
+    assert "per_thread" not in node, "a node has no per-request rate"
+    assert node["models"] == len(host["series"])
+    assert node["window_s"] == host["series"][0]["window_s"]
+    assert len(node["total"]) == len(host["series"][0]["total"]), "one axis, one window"
+    bucket = node["bucket"]
+    assert bucket is not None and node["total"][bucket] > 0.0
+    rated = [s["total"][bucket] for s in host["series"]
+             if s["n"][bucket] and s["total"][bucket] is not None]
+    assert node["total"][bucket] == round(sum(rated), 1), "the node total is the sum"
+    assert node["n"][bucket] == sum(s["n"][bucket] for s in host["series"]
+                                    if s["n"][bucket])
+    assert node["partial"][bucket] is False and node["unrated_n"][bucket] == 0
+    assert node["age_s"] == 4.0 and node["rate_age_s"] == 12.0
+    idle = health["hosts"][1]["series_node"]
+    assert idle["total"][idle["bucket"]] == 0.0, "an idle node is a measured zero"
+    assert idle["partial"][idle["bucket"]] is False
 
 
 def test_the_shim_answers_the_three_endpoints_and_the_admin_calls():

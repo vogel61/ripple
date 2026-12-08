@@ -69,3 +69,13 @@ version = { attr = "ripple.__version__" }
 
 [tool.setuptools.package-data]
 ripple = ["static/**/*"]
+
+# The glossary is one English file with two consumers (issue #226): `/glossary`
+# renders it and `tools/pdf_manual.py` generates §10 of the manual from it.
+# `docs/` is not part of the import package, so it travels as a data file —
+# `ripple/glossary_page.py` looks under `sys.prefix/share/ripple/` when the
+# checkout's copy is not there. Without it a wheel install serves a 500 behind
+# the header's Glossar button. The translations (#241) travel with it: a wheel
+# that ships only the English file silently loses every translated page.
+[tool.setuptools.data-files]
+"share/ripple" = ["docs/glossary.json", "docs/glossary.*.json"]

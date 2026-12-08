@@ -1,0 +1,182 @@
+{
+  "lang": "de",
+  "source": "docs/glossary.json",
+  "entries": {
+    "Fleet": {
+      "term": "Flotte",
+      "body": "Alle Knoten, die eine RIPPLE-Instanz kennt, mit ihren Gewichten, Standorten und ihrem Zustand. Die Einheit, die das Dashboard zeigt und über die die Platzierung nachdenkt."
+    },
+    "Node": {
+      "term": "Knoten",
+      "body": "Eine oMLX-Installation hinter RIPPLE, identifiziert durch einen stabilen Namen und eine `node_id`, erreichbar über eine oder mehrere Adressen. Ein Knoten ist der Ort, an dem ein Modell tatsächlich geladen wird und an dem die Token tatsächlich entstehen."
+    },
+    "Site": {
+      "term": "Standort",
+      "body": "Der Ort, an dem ein Knoten steht, benannt in `config.yaml` (`sites[].networks`): die Karte druckt ihn neben die Rolle, und RIPPLE prüft ihn gegen die Netze der Adresse, über die es die Maschine tatsächlich erreicht — ein Widerspruch erscheint als `declared x, reached in y` und als eine Zeile in `ripple doctor`. Ein Standort, keine Routing-Regel: die Platzierung liest ihn nie, ein Knoten am falschen Standort ist also ein falsches Etikett, keine falsche Entscheidung."
+    },
+    "Cluster": {
+      "term": "Cluster",
+      "body": "Eine oMLX-Bereitstellung, die ein einzelnes Modell über mehr als einen Rechner laufen lässt: die Engine ist in Ränge aufgeteilt, die Macs bedienen sie gemeinsam, und ein Koordinator antwortet, während die anderen ihn speisen. In RIPPLE ist ein Cluster **ein Knoten** — eine Karte, eine Modellzeile, eine Kapazität — deklariert mit `cluster: true` und einer Adresse je Rechner. Die Konfiguration sagt, wie viele Rechner und welche; der Knoten bestätigt, was er kann: `distributed: true` am Modell und sein `world_size` (§6.7). Nicht dasselbe Wort wie in §9.4, wo „ein Cluster“ mehrere unabhängige Macs hinter einem RIPPLE meint: das sind getrennte Knoten mit getrennten Modellen, und eine Cluster-Bereitstellung ist das, was sie ersetzt, solange sie läuft."
+    },
+    "Snapshot": {
+      "term": "Momentaufnahme",
+      "body": "Der Moment, zu dem die Zahlen auf der Seite gehören — das Wort und die Uhr im Kopf, gefüllt aus dem letzten Abruf von `/healthz` und `/stats`. Das Wort klingt eingefroren, die Werte sind es nicht: die Seite wird nie neu geladen, sie ersetzt jeden Wert alle zwei Sekunden, ein Snapshot ist also der neueste und keine Kopie, die man festhalten kann."
+    },
+    "RTT": {
+      "term": "Umlaufzeit",
+      "body": "Umlaufzeit: wie viele Millisekunden eine Probe zum Antworten brauchte, `hosts[].rtt_ms` — der `/health`-Aufruf, den RIPPLE macht, um zu entscheiden, ob der Knoten überhaupt da ist. Sie ist eine Eigenschaft der Leitung und dieses Moments, nicht der Geschwindigkeit der Maschine; ein über ein WAN erreichter Knoten zeigt sie hier zuerst, lange bevor irgendetwas über seine Token bekannt ist."
+    },
+    "Request": {
+      "term": "Anfrage",
+      "body": "Ein Aufruf der API — ein Prompt, eine Antwort, eine Zeile in der Verlaufstabelle. Drei Zähler tragen das Wort, und sie zählen Verschiedenes. `requests total` im KPI-Streifen wird am Anfang des Handlers erhöht, bevor ein Knoten gewählt ist: er zählt **ankommende** Anfragen, jede einmal — eine Anfrage, die an einem Knoten scheitert und an einem zweiten wiederholt wird, zählt einmal, und eine Anfrage, die nie einen Knoten erreicht hat (ein 503 ohne verfügbaren Host), zählt trotzdem. `6 requests` im Fuß einer Karte wird innerhalb des Versuchs je Knoten erhöht, ist also ein **Versuchs**-Zähler: eine wiederholte Anfrage zählt zweimal, einmal je Knoten, an den sie geschickt wurde. `RQ` im Buch zählt die Aufrufe, die ein Knoten **beantwortet** hat, addiert, wenn die Antwort festgehalten wird. Es ist kein Thread: ein Thread ist das Gespräch, eine Anfrage ist ein Zug daraus, ein Thread trägt hunderte Anfragen, und eine Einzelanfrage trägt überhaupt keinen Thread. `RQ` und `inflight` beantworten weiterhin verschiedene Fragen: was der Knoten seit Beginn seines Zählers beantwortet hat, und was gerade läuft."
+    },
+    "Token": {
+      "term": "Token",
+      "body": "Eine Einheit Text, wie das Modell sie zählt — ein Wort, ein Stück eines Wortes oder ein Satzzeichen; Prompts, Antworten und Kontextlängen werden in Token gezählt, nie in Zeichen, und `tok/s` sind Token pro Sekunde. Es ist auch das Wort für die Zugangsdaten, die ein Client schickt (`API key`), weshalb die Tabelle des Buchs *Last je API-Token* heißt: dort meint es den Aufrufer, nicht den Text."
+    },
+    "RQ, PTK, CTK, PP, TG": {
+      "term": "RQ, PTK, CTK, PP, TG",
+      "body": "Die Abkürzungen über der Arbeit in **Auslastung je Host**: `RQ` Anfragen — von RIPPLE selbst gezählt, eine je beantwortetem Aufruf — sowie `PTK` Prompt-Token und `CTK` Completion-Token, die der Knoten aus seinen eigenen Nutzungszahlen meldet; die beiden Token-Spalten stehen in Millionen (`Mtok`). `PP` und `TG` sind die Falle: in der Tabelle des Buchs sind sie **Sekunden** — die Zeit, die der Knoten mit Prefill und Generieren verbracht hat, summiert aus oMLXs eigenen `prompt_eval_duration` und `generation_duration` —, während auf der Karte dieselben zwei Buchstaben die **Raten** in tok/s drucken (`prefill 812 tok/s · decode 61 tok/s`). Gleiche Buchstaben, zwei Größen; die Spaltenüberschrift trägt die Einheit, nicht der Buchstabe. PTK ist, was der Knoten gelesen hat, CTK, was er geschrieben hat."
+    },
+    "Error": {
+      "term": "Fehler",
+      "body": "Eine Anfrage, die nicht als Antwort zurückkam. Das `n errors` der Karte (`hosts[].errors_total`) zählt die, die der Knoten nie beantwortet hat — er war aus, unerreichbar oder hat die Verbindung abgelehnt —, während die Spalte `errors` im Buch diese mitzählt und jede Antwort addiert, die der Knoten mit 4xx oder 5xx zurückgegeben hat; die zwei Zahlen unterscheiden sich also um die Absagen, die der Knoten selbst geschickt hat. Eine Anfrage, die den Knoten nie erreicht hat, ist ein Fehler und keine Anfrage; eine, die der Knoten mit einem Fehler beantwortet hat, ist beides."
+    },
+    "Thread": {
+      "term": "Thread",
+      "body": "Ein Gespräch, die Einheit der Platzierung und des Prefix-Cache. Ein Thread hält einen Slot auf genau einem Knoten, bis er umgehängt, gelöscht, seine TTL abgelaufen oder er verdrängt wird. Die Verdrängung ist das vierte Ende und das einzige, das niemand verlangt hat: kommt ein neues Gespräch an und der Knoten hat keinen freien Slot, wirft RIPPLE den am längsten unbenutzten ruhenden Thread hinaus, um Platz zu schaffen, gezählt im KPI-Streifen unter `Threads new` als Zeile `… evicted` — die Alternative wurde gemessen, bevor es die Verdrängung gab: 24 fertige Threads, `inflight 0`, und jedes neue Gespräch mit `503 no_slot` abgewiesen. Der Preis ist höchstens ein erneuter Prefill, falls dieses Gespräch zurückkommt. Identifiziert durch die `X-Session-Id` des Clients (`sid:…`) oder durch einen Fingerabdruck seiner ersten Nachricht (`fp:…`)."
+    },
+    "Thread hit": {
+      "term": "Thread-Treffer",
+      "body": "Eine Anfrage, die mit einer Sitzungs-Id ankam, die RIPPLE schon kennt, und ihren Thread fand — die `Thread hits` des KPI-Streifens, gezählt in dem Moment, in dem der Thread gefunden wird. Es ist kein Cache-Treffer: es wird nicht geprüft, ob der Prefix noch warm ist, und ein Thread, der gerade auf einen anderen Knoten umgezogen ist oder dessen Cache der Knoten verworfen hat, zählt weiterhin als Treffer. Eine hohe Zahl sagt, dass die Gespräche zusammengeblieben sind, nicht dass der Prefill übersprungen wurde."
+    },
+    "Slot": {
+      "term": "Slot",
+      "body": "Der Platz, den ein Gespräch auf einem Knoten behält: solange sein Thread dort einen Slot hält, bleibt der Prefix-Cache gültig, und die nächste Anfrage überspringt den Prefill. Die Zelle `thread slots` zeigt die gerade gebundenen Slots gegen die Slots, die der Knoten halten darf — `3 / 20`, wobei die zweite Zahl `max_threads` ist. Ein Slot ist nicht `inflight`: einen Slot hält auch ein ruhendes Gespräch, bis seine TTL abläuft, der Thread umgehängt oder er gelöscht wird, während `inflight` nur zählt, was in dieser Sekunde läuft. `3 / 20` neben `inflight 0 / 6` ist also ein gewöhnlicher Zustand — drei Gespräche halten hier Caches, keines davon antwortet."
+    },
+    "Slot states (working, idle, silent)": {
+      "term": "Slot-Zustände (arbeitet, Leerlauf, still)",
+      "body": "Die drei Wörter unter der Zelle `thread slots`, die die Slots zählen, die ein Knoten hält: *arbeitet* heißt, dass gerade eine Anfrage dieses Gesprächs läuft, *Leerlauf* heißt, dass der Slot gehalten wird, während nichts läuft, und *still* heißt, dass fünfzehn Minuten lang nichts gelaufen ist (`THREAD_SILENT_SECONDS`, 900 s). Sie sind keine Aufteilung: ein stiller Thread ist auch ruhend, `2 working · 5 idle · of those 3 silent` ist also eine Aufteilung mit einer Warnung darin, und das `of those` des Tooltips hält die dritte Zahl davon ab, als vierter Eimer gelesen zu werden — ein stiller Thread hält seinen Slot und seinen Cache weiterhin, bis seine TTL abläuft oder jemand ihn löscht, und nur dasselbe Gespräch kann ihn wecken."
+    },
+    "Inflight": {
+      "term": "inflight",
+      "body": "Die Anfragen, die in diesem Moment auf diesem Knoten laufen — die linke Zahl der Zelle `inflight`, gegen `max_inflight` rechts. Sie kann 0 sein, während Slots gebunden sind (siehe **Slot**), und 0, während die Kurve noch 1–4 zeigt (siehe **Serie**): ein laufender Zähler sagt nichts darüber, was der Knoten vorher getan hat. `max_inflight` ist die Obergrenze gleichzeitiger Arbeit, `spill_threshold` die niedrigere Zahl, ab der neue Arbeit einen anderen Knoten bevorzugt."
+    },
+    "Ephemeral": {
+      "term": "Einmalige Anfrage",
+      "body": "Eine kurze Einzelanfrage — unter `affinity.min_prompt_tokens` (8192) oder mit einem Einmalschlüssel geschickt —, die keinen Thread, keinen Slot und keinen Cache hält: nichts geht verloren, wenn man sie irgendwo platziert, also entscheidet allein die Last (`x-ripple-reason: ephemeral`). Sie zählt auf ihrem Knoten noch `affinity.ephemeral_window_seconds` (60 s) nach ihrem Ende als Last, damit ein Schwall kurzer Aufrufe von der Platzierung nicht sofort vergessen wird."
+    },
+    "Embedding": {
+      "term": "Einbettung",
+      "body": "Ein Modell, das Text in einen Vektor verwandelt, statt in Worten zu antworten — ein Utility-Modell, ein Aufruf daran hält also keinen Thread und keinen Slot und wird allein nach Last und Residency platziert, gegen das Utility-Budget des Knotens. Seine Arbeit wird in Token gezählt, nicht in Gesprächs-Slots, weil es kein Gespräch gibt, das einen halten könnte."
+    },
+    "Reranker": {
+      "term": "Rerank",
+      "body": "Ein Modell, das eine Liste von Dokumenten gegen eine Anfrage bewertet und sie geordnet zurückgibt — Utility wie eine Einbettung, kein Thread, kein Slot, zugelassen gegen `max_inflight_utility`. Fünfzig Reranks mit einem Dokument sind nicht fünfzig Reranks mit fünfzig Dokumenten, weshalb der Verteilungsblock es in Token misst, wenn der Arbeitsanteil an ist, statt Aufrufe zu zählen."
+    },
+    "Share, target share": {
+      "term": "Anteil, Zielanteil",
+      "body": "Der Anteil am Thread-Budget der Flotte, den ein Knoten tragen *soll*, abgeleitet aus seinem Gewicht — die Gewichte `3` und `2` bedeuten 60 % und 40 % — und in der Slot-Zelle als `target 60 %` gedruckt. Er ist eine Absicht, keine Messung. Er ist eine Eigenschaft des **Knotens**: es gibt kein Ziel je Modell, also steht dasselbe 60/40 in jedem Block der Verteilung, und die Unterzeile der Spalte sagt `node weight`. Was ein Block dagegen misst, ist der eigene Anteil dieses Modells an seinen Slots (`Ist %`, aus `threads.model_share`); die Aufteilung der Flotte selbst — jeder gebundene Slot am Knoten, welches Modell auch immer er hält — steht einmal über den Blöcken. Und er ist nicht die `relative load` in derselben Zelle: das Ziel ist, wo der Knoten sein sollte, die relative Last ist, was der Verkehr ihn gerade kostet."
+    },
+    "Relative load": {
+      "term": "Relative Last",
+      "body": "Der Anteil seiner eigenen Einzelstrom-Geschwindigkeit, den ein Knoten gerade verliert — `1 − current rate / solo rate`, als Prozentwert im Satz der Slot-Zelle gedruckt, `Load 16 %`. `0 %` heißt, er läuft noch mit seiner Einzelstrom-Geschwindigkeit, und ein `—` heißt *nicht gemessen*, was nicht dasselbe ist wie 0. Es ist nicht der Zielanteil: das Ziel ist der Anteil, den der Knoten tragen soll, die relative Last ist die Geschwindigkeit, die er in diesem Moment verliert."
+    },
+    "Spill": {
+      "term": "Spill",
+      "body": "`spill_threshold` — die Zahl laufender Anfragen, ab der ein Knoten als voll gilt und neue Arbeit den anderen bevorzugt; der Tooltip der inflight-Zelle nennt sie (`spills from 4`). Sie liegt absichtlich unter `max_inflight`: die Obergrenze ist, was der Knoten noch aufnehmen kann, die Spill-Schwelle ist, wo RIPPLE aufhört, ihn zu füllen."
+    },
+    "Rebind": {
+      "term": "Rebind",
+      "body": "Ein Thread, der einem Knoten genommen und an einen anderen gebunden wird, gezählt in der Zelle `rebind` des KPI-Streifens (`threads_rebound`). Ein Zähler, zwei Ereignisse, und beide sind Rebind: der bepreiste Umzug des Sweeps, der die Verteilung glättet und `rebind thread=… src=… dst=…` loggt, und eine ankommende Anfrage, die vor ihrer Zustellung neu beheimatet wird, geloggt als `migrate thread=… from=… to=…` und im Verlauf mit Grund `moved` festgehalten. Was sie trennt, ist, wer zahlt: der Sweep bewegt einen ruhenden Thread für die Balance der Flotte, der ankommende Zug bewegt sich selbst, weil sein Prefill sich über die verbleibenden Züge bezahlt. Der Zähler unterscheidet die zwei nicht — der Grund im Verlauf tut es."
+    },
+    "Sweep": {
+      "term": "Sweep",
+      "body": "Der periodische Durchgang hinter `placement.optimizer` (Issue #80): alle `interval_seconds` (30 s) fragt er, welcher Knoten die höchste relative Last trägt und ob der Umzug eines ruhenden Threads den **Gesamt**-Durchsatz der Flotte erhöhen würde, und er bewegt höchstens `max_moves_per_hour` (4) Threads pro Stunde. Er ist nicht die Rebind-Entscheidung je Anfrage — der Sweep durchsucht die Flotte, das Rebind sichert jeden einzelnen Umzug ab —, aber ein Umzug des Sweeps wird in derselben Zelle `rebind` gezählt. Ein Knoten, dessen Nebenläufigkeitskurve nie gemessen wurde, wird übersprungen (`no_curve`), eine frische Installation bewegt also nichts."
+    },
+    "Curve": {
+      "term": "Kurve",
+      "body": "Die Decode-Rate, die ein Knoten auf den Nebenläufigkeitsstufen gemessen hat, für die er einen Punkt hat — die Liste der Zelle `curve`, z. B. `1–6, 8` auf einem Knoten und `1–5, 7, 8` auf einem anderen, mit dem Alter dieser Messung darunter. Eine Stufe zählt, wenn sie mindestens `CURVE_MIN_BUCKETS` (3) saubere 5-Sekunden-Buckets hat oder einen datierten Punkt im Kurvenspeicher, der einen Neustart überlebt; eine Stufe, die die Reihe nur aus einem veralteten EMA kennt, wird verworfen (Issue #211), denn „aus einer Anfrage übernommen, die vor einer Stunde endete“ ist keine Messung. Die Kalibrierung misst eine Handvoll Stufen, und echter Verkehr ergänzt weitere bis `max_inflight`, die Liste unterscheidet sich also je Knoten und je Modell — eine Stufe, die niemand gemessen hat, wird aus ihren Nachbarn geschätzt. Über der **höchsten gemessenen** Stufe bleibt der *Gesamtdurchsatz* konstant, `r(k) = T(k_max)/k` — nicht die Rate —, und unter der niedrigsten wird die Rate geklemmt; nirgends sättigt etwas bei 4. Sie sagt, wie schnell der Knoten *bei dieser Last* liefert, nicht wie belastet er jetzt ist. Die Platzierung liest sie, um zu entscheiden, ob sich der Umzug eines Gesprächs hierher lohnt, und sie wird nach `~/.ripple/curve.json` geschrieben, überlebt also einen Neustart."
+    },
+    "Calibration": {
+      "term": "Kalibrierung",
+      "body": "Ein Messlauf auf einem Knoten, gestartet mit seinem Knopf `Calibrate` oder `ripple calibrate`: die *Lade*-Hälfte lädt die eigenen Modelle des Knotens nacheinander und misst jedes, und die *Decode*-Hälfte schickt einen festen Prompt mit 1, 2, 3 und 4 parallelen Anfragen durch und füllt die Kurve mit Messpunkten. Was die Lade-Hälfte liefert, sind **Sekunden**: jede Probe ist eine Größe in Gigabyte und die Zeit, die sie brauchte, und ein Ladevorgang, den niemand gemessen hat, wird stückweise linear zwischen diesen Punkten abgelesen — das ist die Restzeit auf einer Ladezeile. Nichts wird abgestimmt, nichts ist statistisch. Speicher kalibriert er nicht: kein Teil des Laufs misst oder korrigiert, wie viele Gigabyte ein Modell belegt, und die Größe auf der Karte kommt aus dem eigenen Bericht des Knotens, nicht von hier. Er braucht den Knoten ruhig: der Knopf ist aus, solange dort eine Anfrage läuft, ein Skript braucht `--force` für einen Knoten, der noch einen Thread hält, und ein gesperrtes, residentes Modell verweigert die Lade-Hälfte (der Sweep verdrängt nichts, ihn stört es also nicht)."
+    },
+    "Node total": {
+      "term": "Knoten gesamt",
+      "body": "Der Durchsatz, den die Flottenkarte für einen Knoten zeigt: die Summe der Raten jedes Modells, das der Knoten im gemessenen Bucket laufen ließ, `n · rate` je Modell, aufaddiert. Durchsatz ist über Modelle additiv — zwei Modelle mit 60 und 30 tok/s bedeuten, dass die Maschine 90 Token pro Sekunde produzierte —, und das ist die Aussage, nach der *wie ausgelastet ist dieser Knoten* fragt. Das `n` in `n · rate` sind die Ströme im Bucket, ein Mittel über seine Proben, es kann also gebrochen sein und ist mit `inflight` vergleichbar statt damit identisch. Es ist kein Maß für Last: ein Token aus einem 400-GB-Modell und ein Token aus einem 9B-Modell sind nicht dieselbe Menge Maschinenarbeit, und wenn Verkehr vom kleinen auf das große Modell wandert, fällt die Summe, während die Maschine härter arbeitet. Last ist `inflight` gegen die Zulassungsgrenze. Auf Knotenebene gibt es kein Gegenstück je Anfrage, weil `total / n` über verschiedene Modelle keines von ihnen beschreibt; die Rate je Anfrage lebt im Tab Verteilung, je Modell. Drei Zustände, und `partial` in der Nutzlast ist für die letzten zwei wahr: gemessen; **gehalten**, die zuletzt gemessene Rate übernommen, während eine Generierung läuft, eine Schätzung und keine Untergrenze; und **unvollständig** (`unrated_n > 0`), ein Modell lief, das noch keine Rate hat, die Summe umfasst also nur die bewerteten Modelle. Zwei Alter: das Bucket-Alter, seit der letzten Probe irgendeiner Art, und das Raten-Alter, wann die Rate hinter einem positiven Gesamtwert tatsächlich gemessen wurde — sie kann Minuten alt sein, während der Knoten beschäftigt ist. Ein Knoten ganz ohne Probe sagt `no measurement since the restart`; ein Knoten, der ohne Rate arbeitet, sagt `working, rate unknown`."
+    },
+    "Series (tachograph)": {
+      "term": "Serie (Tachograph)",
+      "body": "Die Linie unter den Kennzahlen einer Karte: der **Knoten gesamt** in 5-Sekunden-Buckets über das an ihrem rechten Rand genannte Fenster (15 Minuten), gespeist von der 10-Sekunden-Probe und im Speicher gehalten. Eine Linie, nicht zwei — die Rate je Anfrage hat das Diagramm verlassen und lebt im Tab Verteilung, wo das Modell, zu dem sie gehört, einen Namen hat. Ein Bucket ohne Rate ist eine Lücke, keine Null: das Diagramm interpoliert nie. Vier Zustände, vier Aussehen: keine Probe (kein Punkt), nichts lief (`0.0`, ein Punkt bei null), lief ohne Rate (kein Punkt), gemessen (ein Punkt, mit `~` markiert, wenn die Rate gehalten wurde). `hosts[].series` bleibt je Modell — die Nebenläufigkeitskurve bepreist Umzüge daraus —, während die Karte `hosts[].series_node` liest; der Schlüssel `per_thread` in einem Serieneintrag ist historische Benennung, und was er hält, ist eine Rate je Anfrage, die Seite darf sie also nicht je Thread nennen. Es ist nicht `inflight`, die Zelle daneben: die ist der Zähler des Knotens **jetzt** und schließt Anfragen ein, die nie eine Rate erzeugen, während jeder Punkt hier zu einem vergangenen Bucket gehört. Es ist auch nicht die `curve`: die Serie ist live und startet leer mit dem Prozess, während die Kurve eine Messung ist, die einen Neustart überlebt — weshalb eine Karte gleichzeitig `1–4 parallel` in `curve`, `no measurement since the restart` unter der Serie und `inflight 0` ohne gebundenen Slot zeigen kann."
+    },
+    "Ceiling": {
+      "term": "Decke",
+      "body": "Der Speicher, den ein Knoten überhaupt benutzen darf: die rechte Zahl der Zeile `41.9 GB of 64.0 GB` über dem Speicherbalken, so wie der Knoten sie in seinem eigenen `/health` meldet. Darüber wird nichts geladen. Sie ist nicht der `hard threshold`: die Decke ist die absolute Wand in GB, die harte Schwelle ist der Anteil daran, ab dem der Guard verweigert."
+    },
+    "Guard": {
+      "term": "Guard",
+      "body": "Ob der Knoten ein kaltes Laden verweigert, das den Speicher über die harte Schwelle treiben würde — `Guard on` oder `Guard off` im Fuß der Karte. Ist er an, wird ein solches Laden mit `507` beantwortet statt mit einer Verdrängung; ist er aus, wird es ungeprüft zugelassen, und oMLXs eigener LRU entscheidet, was Platz macht."
+    },
+    "Hard threshold": {
+      "term": "Harte Schwelle",
+      "body": "Der Anteil der Decke, ab dem der Guard ein Laden verweigert — `0.95`, also 95 %, die gestrichelte Marke im Speicherbalken, gedruckt als `limit 95 % (estimated)`. Der Guard vergleicht sie mit der *Schätzung* (`used_bytes`), nicht mit der Messung, die Marke gilt also für den schraffierten Schätzbereich des Balkens und nicht für die volle Füllung."
+    },
+    "Prefix cache": {
+      "term": "Prefix-Cache",
+      "body": "Der KV-Zustand des Prompts eines Gesprächs, den ein Knoten nach dem Antworten behält, damit die nächste Anfrage des Threads ihn wiederverwendet, statt den Prefill erneut zu zahlen — der Grund, warum ein Thread es wert ist, an seinem Platz zu bleiben. Die Zeile `cache` zeigt die Token der letzten Antwort, die daraus kamen, gegen den Prompt dieser Anfrage (`689 / 694`); `0` heißt, der Prefix war kalt, `—`, dass der Knoten nichts gemeldet hat."
+    },
+    "Prefill": {
+      "term": "Prefill",
+      "body": "Die Phase, in der der Knoten den Prompt liest und den KV-Cache aufbaut, bevor das erste Token erscheint. Sie ist der teure Teil eines Kaltstarts und der Grund, warum ein Thread es wert ist, an seinem Platz zu bleiben: ein gecachter Prefix überspringt sie."
+    },
+    "Decode": {
+      "term": "Decode",
+      "body": "Die Phase, in der der Knoten Token einzeln erzeugt — die Zahl `tok/s` auf den Karten. Prefill und Decode sind die zwei Phasen, für die der Punkt neben einem geladenen Modell blinkt."
+    },
+    "Ledger": {
+      "term": "Register",
+      "body": "Die Aufzeichnung je Knoten, was jede Maschine seit dem letzten Reset *getan* hat: Leerlauf, Laden, Prefill, Gemischt und Decode als exklusive Sekunden, dazu Anfragen und Token. Die fünf Zustände summieren sich zu `sampled_seconds` — der Zeit, in der der Knoten in diesem Fenster tatsächlich beobachtet wurde, wobei jeder Zehn-Sekunden-Takt dem Zustand zugeschlagen wird, der an seinem Anfang gesehen wurde —, und das ist der Nenner jedes Prozentwerts in den Lastzeilen: der Anteil eines Zustands sind seine Sekunden geteilt durch `sampled_seconds`, nicht durch die Wanduhr des Fensters (siehe **Fenster, seit**). Sie lebt in `/stats → host_stats` und `/healthz → load`, wird in `~/.ripple/host_stats.json` gespeichert und ist die Tabelle *Auslastung je Host* — die erste der drei im Abschnitt **Auslastungen (Hosts, API, Modelle)**. Sie zählt die Arbeit des Knotens, nicht RIPPLEs Entscheidungen."
+    },
+    "Uptime": {
+      "term": "Uptime",
+      "body": "Die Laufzeit des RIPPLE-Prozesses seit seinem letzten Start (`uptime_seconds`), gedruckt im KPI-Streifen und nur durch einen Neustart zurückgesetzt — nicht durch einen Ledger-Reset: **Fenster, seit** ist die Spanne, die das Buch abdeckt, und `POST /admin/stats/reset` verschiebt dieses Fenster, während die Laufzeit weiterzählt."
+    },
+    "Window, since": {
+      "term": "Fenster, seit",
+      "body": "Die Zeitspanne, die die Zahlen des Buchs abdecken: `since` ist, wann sie begann — der letzte Reset oder der Start des Prozesses, wenn das Buch nie zurückgesetzt wurde —, und die nach dem Punkt gedruckte Länge ist die Wanduhr bis jetzt (`window_seconds`). Darin ist `sampled_seconds` die Zeit, in der die Zustände tatsächlich beobachtet wurden: ein Takt, den der Knoten nicht beantwortet hat, zählt zum Fenster und zu keinem Zustand, die fünf Zustände summieren sich also zu `sampled_seconds` und nicht zu `window_seconds`."
+    },
+    "Requests in the window": {
+      "term": "Anfragen im Fenster",
+      "body": "Die Spalte `requests` je Modell im Verteilungsblock — nicht die Zelle `Requests since start` daneben, die ein anderer Zähler ist: jene summiert `by_host[].requests` seit dem Start des Prozesses, und nur ein Neustart setzt sie zurück. Diese Spalte: die Zustellungen, die RIPPLE je Knoten und Modell innerhalb des **900-Sekunden**-Fensters geschickt hat, das auch die Serie bedient (`hosts[].requests_by_model`, `requests_window_seconds`), nicht seit dem Start — ein Modell, das vor einer Stunde eine Anfrage bedient hat, zeigt 0. Sie zählt, was RIPPLE geschickt hat, ein Retry ist also eine zweite Zustellung und zählt erneut, auch an denselben Knoten; eine Anfrage, die am anderen Knoten wiederholt wurde, erscheint unter beiden. Ihr Ende ist immer jetzt, die Zahl fällt also, während Verkehr altert, und sie ist nicht das `RQ` des Buchs, das Antworten seit dem letzten Reset zählt."
+    },
+    "Segment": {
+      "term": "Segment",
+      "body": "Ein Abschnitt des Lastbalkens eines Knotens: die Breite eines einzelnen Zustands in dieser Zeile, gezeichnet als sein Anteil am abgetasteten Fenster der Zeile, mit seiner Dauer und seinem Prozentwert im Tooltip. Ein Zustand mit null Sekunden bekommt gar kein Segment — ein Haarstrich aus Nichts sähe aus wie eine Messung —, ein leerer Balken heißt also, dass in diesem Fenster nichts abgetastet wurde — bei ausgeblendetem Leerlauf, dass das ganze Fenster Leerlauf war —, und nicht eine Reihe von Nullen."
+    },
+    "Cross-check": {
+      "term": "Gegenprobe",
+      "body": "Das zweite Buch unter dem Lastblock: `RQ`, `PTK` und `CTK` aus der eigenen SQLite jedes Knotens gelesen (`GET /admin/api/usage?range=today`), neben RIPPLEs Buch gedruckt und nie zu ihm addiert. Es ist zum Vergleichen da, nicht zum Zusammenführen — die Lücke ist der Verkehr, der an RIPPLE vorbeiging —, und es ist bewusst unabhängig: `POST /admin/stats/reset` nullt RIPPLEs Buch und lässt die Tabelle des Knotens weiterzählen, direkt nach einem Reset sind sich die zwei also uneinig und beide richtig."
+    },
+    "Overlay": {
+      "term": "Overlay",
+      "body": "Der Betreiber-Zustand, den RIPPLE *über* oMLX hält, ohne hineinzuschreiben: Wartungsfenster, Modell-Policy und Sperren sowie die Flotte selbst — `~/.ripple/maintenance.yaml`, `models.yaml`, `runtime.yaml`. Es ist ein Overlay im wörtlichen Sinn — RIPPLE liest es, bevor es routet, oMLX sieht es nie —, weshalb das Abschalten eines Modells, das Setzen eines Knotens in Wartung oder das Hinzufügen einer Maschine immer umkehrbar ist und die oMLX-Installation nie verändert. `config.yaml` ist die Basis darunter, in die nie zurückgeschrieben wird; ein Knoten in `runtime.yaml` ist einer, der nur dort existiert, weshalb er wieder entfernt werden kann und weshalb die Flottenkarte ihn `added at the page` markiert (§5.1). Die Basis ist das Einzige, was von der Seite aus nicht rückgängig gemacht werden kann: ein Knoten, den `config.yaml` deklariert, beantwortet `DELETE /admin/nodes/{name}` mit `409 config_host` und den Worten *stattdessen aussetzen*, weil ein Klick keine Maschine aus der Datei löschen können darf — ausgesetzt bleibt er in der Datei, verlässt den Pool, und die Entscheidung überlebt einen Neustart."
+    },
+    "API key": {
+      "term": "API-Schlüssel",
+      "body": "Das Bearer-Token, das ein Aufrufer vorzeigt: ein *Client-Schlüssel*, auf `/keys` erzeugt, der `/v1/*` öffnet, den Aufrufer in der Tabelle *Last je API-Token* des Buchs benennt und auf eine Modellliste beschränkt werden kann — oder der *Admin-Schlüssel* aus `config.yaml`, der `/admin/*` und jedes Schreibsteuerelement des Dashboards öffnet. Die Seite fragt den Admin-Schlüssel einmal und behält ihn im Tab; ohne ihn sind die Steuerelemente ausgegraut und sagen, warum."
+    },
+    "Lock": {
+      "term": "Sperre",
+      "body": "Ein Versprechen von Residency, gesetzt mit dem Vorhängeschloss im Tab Modelle: ein gesperrtes Modell wird nicht verdrängt, um einem anderen Platz zu machen, und RIPPLE lädt es vor, sobald ein Knoten, der es führt, gesund ist. Es gehört zum Modell, nicht zu einer Maschine, und es ist nicht das Policy-Feld — `disabled` und `hidden` entscheiden, ob ein Modell geroutet wird, die Sperre entscheidet, ob seine Gewichte entladen werden dürfen. Nicht zu verwechseln mit einem gepinnten *Thread*, der seine Umzüge verbraucht hat und nichts mit Speicher zu tun hat."
+    },
+    "Maintenance": {
+      "term": "Wartung",
+      "body": "Ein Fenster, das der Betreiber für einen Knoten erklärt: er nimmt keine neue Arbeit an, die bereits laufenden Anfragen enden, und RIPPLE ändert nichts an oMLX — das Fenster lebt in `~/.ripple/maintenance.yaml` und überlebt einen Neustart von RIPPLE. Ein Fenster mit Ende gibt den Knoten von selbst zurück, eines ohne Ende läuft, bis es beendet wird. Nicht dasselbe wie **Drain**: ein Fenster behält den Knoten in der Flotte, ein Drain ist das begrenzte Warten, bevor ein Knoten entfernt oder ausgesetzt wird."
+    },
+    "Drain": {
+      "term": "Drain",
+      "body": "Einen Knoten aus dem Pool nehmen *und warten*: ab dem ersten Moment wird keine neue Arbeit an ihn zugestellt, die bereits angenommenen Anfragen enden, und erst dann wird der Knoten entfernt (`DELETE /admin/nodes/{name}`) oder behalten und ausgesetzt (`POST /admin/nodes/{name}/disable`). Das Warten ist durch `fleet.drain_seconds` begrenzt (standardmäßig 120 s); läuft es ab, wird nichts entfernt und der Knoten bleibt ausgesetzt. Drain ist der Unterschied zwischen einem Entfernen und einem Schnitt — eine Anfrage, die einem Knoten unter den Füßen weggezogen wird, antwortet mit einem abgeschnittenen Strom statt mit einem Fehler."
+    }
+  }
+}

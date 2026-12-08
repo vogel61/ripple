@@ -1,0 +1,182 @@
+{
+  "lang": "sl",
+  "source": "docs/glossary.json",
+  "entries": {
+    "Fleet": {
+      "term": "Gruča",
+      "body": "Vsa vozlišča, ki jih pozna ena instanca RIPPLE, z njihovimi utežmi, lokacijami in stanjem. Enota, ki jo prikazuje nadzorna plošča in o kateri razmišlja umeščanje."
+    },
+    "Node": {
+      "term": "Vozlišče",
+      "body": "Ena namestitev oMLX za RIPPLE, prepoznana po stabilnem imenu in `node_id`, dosegljiva prek enega ali več naslovov. Vozlišče je kraj, kjer se model dejansko naloži in kjer žetoni dejansko nastanejo."
+    },
+    "Site": {
+      "term": "Lokacija",
+      "body": "Kraj, kjer vozlišče stoji, imenovan v `config.yaml` (`sites[].networks`): kartica ga natisne ob vlogi, RIPPLE pa ga preveri proti omrežjem naslova, po katerem dejansko doseže stroj — nasprotje se pokaže kot `declared x, reached in y` in kot ena vrstica v `ripple doctor`. Lokacija, ne pravilo usmerjanja: umeščanje je nikoli ne bere, zato je vozlišče na napačni lokaciji napačna oznaka, ne napačna odločitev."
+    },
+    "Cluster": {
+      "term": "gruča",
+      "body": "Ena namestitev oMLX, ki en model izvaja na več kot enem stroju: pogon je razdeljen na range, Maci ga strežejo skupaj in en koordinator odgovarja, medtem ko ga drugi napajajo. V RIPPLE je gruča **eno vozlišče** — ena kartica, ena vrstica modela, ena kapaciteta —, deklarirana z `cluster: true` in enim naslovom na stroj. Konfiguracija pove, koliko strojev in katerih; vozlišče potrdi, kaj zmore: `distributed: true` na modelu in njegov `world_size` (§6.7). Ni ista beseda kot v §9.4, kjer „gruča“ pomeni več neodvisnih Macov za enim RIPPLE: to so ločena vozlišča z ločenimi modeli, gručna namestitev pa je tisto, kar jih nadomesti, dokler teče."
+    },
+    "Snapshot": {
+      "term": "Posnetek",
+      "body": "Trenutek, ki mu pripadajo številke na strani — beseda in ura v glavi, napolnjeni iz zadnjega zajema `/healthz` in `/stats`. Beseda zveni zamrznjeno, vrednosti pa niso: stran se nikoli ne naloži znova, vsako vrednost zamenja vsaki dve sekundi, tako da je posnetek najnovejši in ne kopija, ki bi jo lahko zadržali."
+    },
+    "RTT": {
+      "term": "Odziv",
+      "body": "Čas povratka: koliko milisekund je potrebovala sonda, da je odgovorila, `hosts[].rtt_ms` — klic `/health`, ki ga RIPPLE opravi, da se odloči, ali vozlišče sploh je. Je lastnost povezave in tega trenutka, ne hitrosti stroja; vozlišče, doseženo prek WAN, jo pokaže tu prvo, davno preden je o njegovih žetonih kaj znanega."
+    },
+    "Request": {
+      "term": "Zahteve",
+      "body": "En klic API — en poziv, en odgovor, ena vrstica v tabeli zgodovine. Besedo nosijo tri števci in štejejo različne stvari. `requests total` v pasu KPI se poveča na začetku obravnave, preden je izbrano katero koli vozlišče: šteje **prihajajoče** zahteve, vsako enkrat — zahteva, ki spodleti na enem vozlišču in se ponovi na drugem, se šteje enkrat, zahteva, ki ni nikoli dosegla vozlišča (503 brez razpoložljivega hosta), pa se šteje vseeno. `6 requests` v nogi kartice se poveča znotraj poskusa na vozlišče, torej je števec **poskusov**: ponovljena zahteva se šteje dvakrat, enkrat za vsako vozlišče, kamor je bila poslana. `RQ` v knjigi šteje klice, na katere je vozlišče **odgovorilo**, dodane takrat, ko je odgovor zabeležen. To ni thread: thread je pogovor, zahteva je en njegov krog, en thread nosi stotine zahtev, enkratna zahteva pa ne nosi nobenega threada. `RQ` in `inflight` še vedno odgovarjata na različni vprašanji: kaj je vozlišče odgovorilo od začetka svojega števca in kaj teče prav zdaj."
+    },
+    "Token": {
+      "term": "Žeton",
+      "body": "Enota besedila, kot jo šteje model — beseda, del besede ali ločilo; pozivi, odgovori in dolžine konteksta se štejejo v žetonih, nikoli v znakih, in `tok/s` so žetoni na sekundo. To je tudi beseda za poverilnice, ki jih pošlje odjemalec (`API key`), zato se tabela knjige imenuje *Obremenitev po žetonu API*: tam pomeni klicatelja, ne besedila."
+    },
+    "RQ, PTK, CTK, PP, TG": {
+      "term": "RQ, PTK, CTK, PP, TG",
+      "body": "Okrajšave nad delom v **Obremenitvi po hostu**: `RQ` zahteve — šteje jih RIPPLE sam, eno na odgovorjen klic — ter `PTK` žetoni poziva in `CTK` žetoni dokončanja, ki jih vozlišče sporoči iz svojih lastnih številk porabe; oba stolpca žetonov sta v milijonih (`Mtok`). `PP` in `TG` sta past: v tabeli knjige sta **sekundi** — čas, ki ga je vozlišče preživelo s prefillom in generiranjem, seštet iz oMLX-ovih lastnih `prompt_eval_duration` in `generation_duration` —, medtem ko na kartici isti dve črki tiskata **hitrosti** v tok/s (`prefill 812 tok/s · decode 61 tok/s`). Isti črki, dve količini; enoto nosi glava stolpca, ne črka. PTK je tisto, kar je vozlišče prebralo, CTK tisto, kar je napisalo."
+    },
+    "Error": {
+      "term": "Napake",
+      "body": "Zahteva, ki se ni vrnila kot odgovor. `n errors` kartice (`hosts[].errors_total`) šteje tiste, na katere vozlišče ni nikoli odgovorilo — bilo je izklopljeno, nedosegljivo ali je zavrnilo povezavo —, medtem ko stolpec `errors` v knjigi šteje tudi te in doda vsak odgovor, ki ga je vozlišče vrnilo s 4xx ali 5xx, zato se številki razlikujeta za zavrnitve, ki jih je poslalo samo vozlišče. Zahteva, ki ni dosegla vozlišča, je napaka in ne zahteva; tista, na katero je vozlišče odgovorilo z napako, je oboje."
+    },
+    "Thread": {
+      "term": "Threadi",
+      "body": "En pogovor, enota umeščanja in predpomnilnika predpone. Thread drži sloto natanko na enem vozlišču, dokler se ne preveže, izbriše, dokler mu ne poteče TTL ali dokler ni izrinjen. Izrinjanje je četrti konec in edini, ki ga nihče ni zahteval: ko pride nov pogovor in vozlišče nima proste slote, RIPPLE vrže ven nedejaven thread, ki je bil najdlje neuporabljen, da naredi prostor — šteje se v pasu KPI pod `Threads new` kot vrstica `… evicted`. Alternativa je bila izmerjena, preden je izrinjanje obstajalo: 24 dokončanih threadov, `inflight 0`, in vsak nov pogovor zavrnjen s `503 no_slot`. Cena je največ en nov prefill, če se ta pogovor vrne. Prepozna se po `X-Session-Id` odjemalca (`sid:…`) ali po odtisu njegovega prvega sporočila (`fp:…`)."
+    },
+    "Thread hit": {
+      "term": "Zadetki threadov",
+      "body": "Zahteva, ki je prišla z id seje, ki ga RIPPLE že pozna, in našla svoj thread — `Thread hits` pasu KPI, šteje se v trenutku, ko je thread najden. To ni zadetek v predpomnilniku: nič se ne preverja, ali je predpona še topla, in thread, ki se je pravkar preselil na drugo vozlišče ali katerega predpomnilnik je vozlišče zavrglo, se še vedno šteje kot zadetek. Visoka številka pove, da so pogovori ostali skupaj, ne da je bil prefill preskočen."
+    },
+    "Slot": {
+      "term": "Slot",
+      "body": "Kraj, ki ga pogovor drži na vozlišču: dokler njegov thread tam drži sloto, predpomnilnik predpone ostane veljaven in naslednja zahteva preskoči prefill. Celica `thread slots` so slote, vezane prav zdaj, proti slotam, ki jih vozlišče sme držati — `3 / 20`, kjer je druga številka `max_threads`. Slota ni `inflight`: sloto drži tudi nedejaven pogovor, dokler mu ne poteče TTL, thread se ne preveže ali se ne izbriše, medtem ko `inflight` šteje le tisto, kar teče v tej sekundi. Zato je `3 / 20` ob `inflight 0 / 6` običajno stanje — trije pogovori tu držijo predpomnilnike, noben od njih ne odgovarja."
+    },
+    "Slot states (working, idle, silent)": {
+      "term": "Stanja slota (working, idle, silent)",
+      "body": "Tri besede pod celico `thread slots`, ki štejejo slote, ki jih vozlišče drži: *working* pomeni, da prav zdaj teče zahteva tega pogovora, *idle* pomeni, da je slota držana, medtem ko nič ne teče, *silent* pa pomeni, da petnajst minut ni nič teklo (`THREAD_SILENT_SECONDS`, 900 s). To ni razdelitev: tih thread je tudi nedejaven, zato je `2 working · 5 idle · of those 3 silent` ena razdelitev z opozorilom v sebi, in prav `of those` v namigu preprečuje, da bi tretjo številko brali kot četrto vedro — tih thread še vedno drži svojo sloto in svoj predpomnilnik, dokler mu ne poteče TTL ali dokler ga nekdo ne izbriše, in zbuditi ga lahko zbudi le isti pogovor."
+    },
+    "Inflight": {
+      "term": "inflight",
+      "body": "Zahteve, ki v tem trenutku tečejo na tem vozlišču — leva številka celice `inflight`, proti `max_inflight` na desni. Lahko je 0, medtem ko so slote vezane (glej **Slot**), in 0, medtem ko krivulja še kaže 1–4 (glej **Series**): tekoči števec ne pove nič o tem, kaj je vozlišče počelo prej. `max_inflight` je zgornja meja hkratnega dela, `spill_threshold` nižja številka, od katere novo delo raje izbere drugo vozlišče."
+    },
+    "Ephemeral": {
+      "term": "Ephemeralno",
+      "body": "Kratka enkratna zahteva — pod `affinity.min_prompt_tokens` (8192) ali poslana z enkratnim ključem —, ki ne drži threada, slote ne predpomnilnika: nič se ne izgubi, če jo umestimo kamor koli, zato odloča sama obremenitev (`x-ripple-reason: ephemeral`). Na svojem vozlišču se še `affinity.ephemeral_window_seconds` (60 s) po koncu šteje kot obremenitev, da umeščanje na val kratkih klicev ne pozabi takoj."
+    },
+    "Embedding": {
+      "term": "embedding",
+      "body": "Model, ki besedilo spremeni v vektor, namesto da bi odgovarjal z besedami — utility model, zato klic nanj ne drži threada ne slote in se umešča le po obremenitvi in rezidentnosti, proti utility proračunu vozlišča. Njegovo delo se šteje v žetonih, ne v slotah pogovorov, ker ni pogovora, ki bi katero lahko držal."
+    },
+    "Reranker": {
+      "term": "reranker",
+      "body": "Model, ki oceni seznam dokumentov proti poizvedbi in jih vrne urejene — utility kot embedding, brez threada, brez slote, sprejet proti `max_inflight_utility`. Petdeset rerankov z enim dokumentom ni petdeset rerankov s petdesetimi dokumenti, zato to blok Porazdelitev meri v žetonih, ko je delež dela vklopljen, namesto da bi štel klice."
+    },
+    "Share, target share": {
+      "term": "Delež, ciljni delež",
+      "body": "Delež proračuna threadov gruče, ki naj bi ga vozlišče nosilo, izpeljan iz njegove teže — teži `3` in `2` pomenita 60 % in 40 % — in natisnjen v celici slot kot `target 60 %`. To je namera, ne meritev. Je lastnost **vozlišča**: cilja na model ni, zato ista 60/40 stoji v vsakem bloku Porazdelitve in podnapis stolpca pravi `node weight`. Kar blok meri proti njej, je lastni delež tega modela v njegovih slotah (`Ist %`, iz `threads.model_share`); razdelitev same gruče — vsaka vezana slota na vozlišču, ne glede na to, kateri model drži — stoji enkrat nad bloki. In to ni `relative load` v isti celici: cilj je, kje naj bi vozlišče bilo, relativna obremenitev je, kaj ga promet prav zdaj stane."
+    },
+    "Relative load": {
+      "term": "Relativna obremenitev",
+      "body": "Delež lastne hitrosti enega toka, ki ga vozlišče prav zdaj izgublja — `1 − current rate / solo rate`, natisnjen kot odstotek v stavku celice slot, `Load 16 %`. `0 %` pomeni, da še teče s svojo hitrostjo enega toka, `—` pa pomeni *ni izmerjeno*, kar ni isto kot 0. To ni ciljni delež: cilj je delež, ki naj bi ga vozlišče nosilo, relativna obremenitev je hitrost, ki jo v tem trenutku izgublja."
+    },
+    "Spill": {
+      "term": "Preliv",
+      "body": "`spill_threshold` — število tekočih zahtev, od katerega vozlišče velja za polno in novo delo raje izbere drugo; namig celice inflight ga imenuje (`spills from 4`). Nalašč leži pod `max_inflight`: zgornja meja je tisto, kar vozlišče še zmore sprejeti, prag preliva je tisto, kjer ga RIPPLE neha polniti."
+    },
+    "Rebind": {
+      "term": "Preveži",
+      "body": "Thread, vzet enemu vozlišču in vezan na drugega, šteje se v celici `rebind` pasu KPI (`threads_rebound`). En števec, dva dogodka in oba sta prevezava: ocenjena selitev sweepa, ki izravnava porazdelitev in v dnevnik zapiše `rebind thread=… src=… dst=…`, in prihajajoča zahteva, ki dobi nov dom pred odpošiljanjem, zabeležena kot `migrate thread=… from=… to=…` in v zgodovini sestavljena z razlogom `moved`. Loči ju, kdo plača: sweep premakne nedejaven thread za ravnovesje gruče, prihajajoči krog se premakne sam, ker se njegov prefill poplača iz preostalih krogov. Števec ju ne loči — razlog v zgodovini ju loči."
+    },
+    "Sweep": {
+      "term": "Sweep",
+      "body": "Periodični prehod za `placement.optimizer` (issue #80): vsakih `interval_seconds` (30 s) vpraša, katero vozlišče nosi najvišjo relativno obremenitev in ali bi selitev enega nedejavnega threada dvignila **skupno** prepustnost gruče, in premakne največ `max_moves_per_hour` (4) threadov na uro. To ni odločitev o prevezavi na posamezno zahtevo — sweep preišče gručo, prevezava zavaruje vsako posamezno selitev —, a selitev sweepa se šteje v isti celici `rebind`. Vozlišče, katerega krivulja sočasnosti ni bila nikoli izmerjena, se preskoči (`no_curve`), zato sveža namestitev nič ne premakne."
+    },
+    "Curve": {
+      "term": "krivulja",
+      "body": "Hitrost dekodiranja, ki jo je vozlišče izmerilo na stopnjah sočasnosti, za katere ima točko — seznam celice `curve`, npr. `1–6, 8` na enem vozlišču in `1–5, 7, 8` na drugem, s starostjo te meritve pod njim. Stopnja šteje, ko ima vsaj `CURVE_MIN_BUCKETS` (3) čiste 5-sekundne intervale ali datirano točko v shrambi krivulje, ki preživi ponovni zagon; stopnja, ki jo vrsta pozna le iz zastarelega EMA, se zavrže (issue #211), ker „prevzeto iz zahteve, ki se je končala pred eno uro“ ni meritev. Kalibracija izmeri peščico stopenj, živi promet pa doda še več do `max_inflight`, zato se seznam razlikuje po vozlišču in po modelu — stopnja, ki je nihče ni izmeril, se oceni iz sosedov. Nad **najvišjo izmerjeno** stopnjo *skupna* vrednost ostane nespremenjena, `r(k) = T(k_max)/k` — ne hitrost —, pod najnižjo pa se hitrost omeji; nikjer nič ne nasiči pri 4. Pove, kako hitro vozlišče oddaja *pri tej obremenitvi*, ne kako obremenjeno je zdaj. Umeščanje jo bere, da odloči, ali se selitev pogovora sem izplača, in zapisana je v `~/.ripple/curve.json`, torej preživi ponovni zagon."
+    },
+    "Calibration": {
+      "term": "Kalibracija",
+      "body": "Merilni tek na vozlišču, sprožen z njegovim gumbom `Calibrate` ali `ripple calibrate`: polovica *nalaganja* naloži lastne modele vozlišča enega za drugim in vsakega izmeri, polovica *dekodiranja* pa pošlje fiksni poziv pri 1, 2, 3 in 4 vzporednih zahtevah in napolni krivuljo z izmerjenimi točkami. Polovica nalaganja da **sekunde**: vsak vzorec je velikost v gigabajtih in čas, ki ga je potreboval, nalaganje, ki ga nihče ni izmeril, pa se odčita s teh točk po delih linearno med njimi — to je preostali čas na vrstici nalaganja. Nič se ne uglaša in nič ni statistično. Pomnilnika ne kalibrira: noben del teka ne meri ali popravlja, koliko gigabajtov model zaseda, in velikost na kartici pride iz lastnega poročila vozlišča, ne od tod. Potrebuje mirno vozlišče: gumb je izklopljen, dokler tam teče zahteva, skript potrebuje `--force` za vozlišče, ki še drži thread, zaklenjen in rezidenten model pa polovico nalaganja zavrne (sweep nič ne izrine, zato ga to ne moti)."
+    },
+    "Node total": {
+      "term": "Skupaj za vozlišče",
+      "body": "Prepustnost, ki jo kartica gruče pokaže za vozlišče: vsota hitrosti vsakega modela, ki ga je vozlišče izvajalo v izmerjenem intervalu, `n · rate` na model, sešteta. Prepustnost je čez modele aditivna — dva modela s 60 in 30 tok/s pomenita, da je stroj proizvedel 90 žetonov na sekundo —, in to je trditev, po kateri sprašuje *kako obremenjeno je to vozlišče*. `n` v `n · rate` so tokovi v intervalu, srednja vrednost čez njegove vzorce, zato je lahko ulomljeno in je primerljivo z `inflight`, ne pa identično z njim. To ni mera obremenitve: žeton iz modela s 400 GB in žeton iz modela 9B nista ista količina strojnega dela, in ko promet preide z majhnega modela na velikega, vsota pade, medtem ko stroj dela težje. Obremenitev je `inflight` proti meji sprejema. Na ravni vozlišča ni ustreznice na zahtevo, ker `total / n` čez različne modele ne opisuje nobenega od njih; hitrost na zahtevo živi na zavihku Porazdelitev, po modelih. Tri stanja in `partial` v vsebini je resničen za zadnji dve: izmerjeno; **zadržano**, prevzeta zadnja izmerjena hitrost, medtem ko teče generiranje, ocena in ne spodnja meja; in **nepopolno** (`unrated_n > 0`), tekel je model, ki še nima hitrosti, zato vsota zajema le ocenjene modele. Dve starosti: starost intervala, od zadnjega vzorca katere koli vrste, in starost hitrosti, kdaj je bila hitrost za pozitivno vsoto dejansko izmerjena — lahko je stara minute, medtem ko je vozlišče zaposleno. Vozlišče povsem brez vzorca pravi `no measurement since the restart`; vozlišče, ki dela brez hitrosti, pravi `working, rate unknown`."
+    },
+    "Series (tachograph)": {
+      "term": "Serija (tahograf)",
+      "body": "Črta pod kazalniki kartice: **Skupaj za vozlišče** v 5-sekundnih intervalih za okno, imenovano ob njenem desnem robu (15 minut), napajana z 10-sekundno sondo in držana v pomnilniku. Ena črta, ne dve — hitrost na zahtevo je zapustila graf in živi na zavihku Porazdelitev, kjer ima model, h kateremu sodi, ime. Interval brez hitrosti je vrzel, ne ničla: graf nikoli ne interpolira. Štiri stanja, štiri podobe: brez vzorca (brez točke), nič ni teklo (`0.0`, točka pri ničli), teklo brez hitrosti (brez točke), izmerjeno (točka, označena z `~`, če je bila hitrost zadržana). `hosts[].series` ostane po modelih — krivulja sočasnosti iz nje ocenjuje selitve —, medtem ko kartica bere `hosts[].series_node`; ključ `per_thread` znotraj vnosa vrste je zgodovinsko poimenovanje in drži hitrost na zahtevo, zato je stran ne sme imenovati na thread. To ni `inflight`, celica ob njej: tista je števec vozlišča **zdaj** in vključuje zahteve, ki nikoli ne dajo hitrosti, medtem ko vsaka točka tu pripada preteklem intervalu. Ni niti `curve`: vrsta je živa in se začne prazna s procesom, krivulja pa je meritev, ki preživi ponovni zagon — zato lahko kartica hkrati kaže `1–4 parallel` v `curve`, `no measurement since the restart` pod vrsto in `inflight 0` brez vezane slote."
+    },
+    "Ceiling": {
+      "term": "Zgornja meja",
+      "body": "Pomnilnik, ki ga vozlišče sploh sme uporabiti: desna številka vrstice `41.9 GB of 64.0 GB` nad vrstico pomnilnika, kot jo vozlišče sporoči v svojem `/health`. Prek nje se nič ne naloži. To ni `hard threshold`: zgornja meja je absolutna stena v GB, trda meja je delež od nje, od katerega zaščita zavrne."
+    },
+    "Guard": {
+      "term": "Zaščita",
+      "body": "Ali vozlišče zavrne hladno nalaganje, ki bi pomnilnik potisnilo prek trde meje — `Guard on` ali `Guard off` v nogi kartice. Vklopljena: tako nalaganje dobi odgovor `507` namesto izriva; izklopljena: dovoljeno je brez preverjanja in o tem, kaj naredi prostor, odloči oMLX-ov lastni LRU."
+    },
+    "Hard threshold": {
+      "term": "Trda meja",
+      "body": "Delež zgornje meje, od katerega zaščita zavrne nalaganje — `0.95`, torej 95 %, črtkana oznaka v vrstici pomnilnika, natisnjena kot `limit 95 % (estimated)`. Zaščita jo primerja z *oceno* (`used_bytes`), ne z meritvijo, zato oznaka velja za šrafirani ocenjeni del vrstice in ne za polno polnilo."
+    },
+    "Prefix cache": {
+      "term": "Predpomnilnik predpone",
+      "body": "Stanje KV poziva pogovora, ki ga vozlišče obdrži po odgovoru, da ga naslednja zahteva threada uporabi znova, namesto da bi prefill plačala še enkrat — razlog, da se thread splača držati na mestu. Vrstica `cache` pokaže žetone zadnjega odgovora, ki so prišli iz njega, proti pozivu te zahteve (`689 / 694`); `0` pomeni, da je bila predpona hladna, `—`, da vozlišče ni sporočilo nič."
+    },
+    "Prefill": {
+      "term": "prefill",
+      "body": "Faza, v kateri vozlišče prebere poziv in zgradi predpomnilnik KV, preden se pojavi prvi žeton. To je dragi del hladnega zagona in razlog, da se thread splača držati na mestu: predpomnjena predpona jo preskoči."
+    },
+    "Decode": {
+      "term": "decode",
+      "body": "Faza, v kateri vozlišče ustvarja žetone enega za drugim — številka `tok/s` na karticah. Prefill in decode sta fazi, za kateri utripa pika ob naloženem modelu."
+    },
+    "Ledger": {
+      "term": "Knjiga",
+      "body": "Zapis po vozliščih o tem, kaj je vsak stroj *naredil* od zadnje ponastavitve: prosto, nalaganje, prefill, mešano in decode kot izključne sekunde, plus zahteve in žetoni. Pet stanj se sešteje v `sampled_seconds` — čas, v katerem je bilo vozlišče v tem oknu dejansko opazovano, pri čemer se vsak desetsekundni takt pripiše stanju, videnem na njegovem začetku —, in to je imenovalec vsakega odstotka v vrsticah obremenitve: delež stanja so njegove sekunde, deljene s `sampled_seconds`, ne s stensko uro okna (glej **Window, since**). Živi v `/stats → host_stats` in `/healthz → load`, shranjuje se v `~/.ripple/host_stats.json` in je tabela *Obremenitev po hostu* — prva od treh v razdelku **Obremenitve (hosti, API, modeli)**. Šteje delo vozlišča, ne odločitve RIPPLE."
+    },
+    "Uptime": {
+      "term": "Čas delovanja",
+      "body": "Čas delovanja procesa RIPPLE od zadnjega zagona (`uptime_seconds`), natisnjen v pasu KPI in ponastavljen le s ponovnim zagonom — ne s ponastavitvijo knjige: **Window, since** je odsek, ki ga knjiga pokriva, in `POST /admin/stats/reset` premakne to okno, medtem ko se čas delovanja šteje naprej."
+    },
+    "Window, since": {
+      "term": "Okno, od",
+      "body": "Odsek časa, ki ga številke knjige pokrivajo: `since` je, kdaj se je začel — zadnja ponastavitev ali zagon procesa, če knjiga ni bila nikoli ponastavljena —, dolžina, natisnjena za piko, pa je stenska ura do zdaj (`window_seconds`). V njem je `sampled_seconds` čas, v katerem so bila stanja dejansko opazovana: takt, na katerega vozlišče ni odgovorilo, se prišteje oknu in nobenemu stanju, zato se pet stanj sešteje v `sampled_seconds` in ne v `window_seconds`."
+    },
+    "Requests in the window": {
+      "term": "Zahteve v oknu",
+      "body": "Stolpec `requests` po modelih v bloku Porazdelitev — ne celica `Requests since start` ob njem, ki je drug števec: tista sešteva `by_host[].requests` od začetka procesa in jo izniči le ponovni zagon. Ta stolpec: pošiljanja, ki jih je RIPPLE poslal po vozliščih in modelih znotraj **900-sekundnega** okna, ki ga streže tudi vrsta (`hosts[].requests_by_model`, `requests_window_seconds`), ne od začetka — model, ki je pred eno uro postregel eno zahtevo, kaže 0. Šteje, kar je poslal RIPPLE, zato je ponovni poskus drugo pošiljanje in se šteje znova, tudi na isto vozlišče; zahteva, ponovljena na drugem vozlišču, se pojavi pod obema. Njegov konec je vedno zdaj, zato številka pada, ko promet stara, in to ni `RQ` knjige, ki šteje odgovore od zadnje ponastavitve."
+    },
+    "Segment": {
+      "term": "Segment",
+      "body": "En odsek vrstice obremenitve vozlišča: širina posameznega stanja v tisti vrstici, narisana kot njegov delež v vzorčenem oknu vrstice, z njegovim trajanjem in odstotkom v namigu. Stanje z nič sekundami ne dobi segmenta sploh — las iz ničesar bi bil videti kot meritev —, zato prazna vrstica pomeni, da v tem oknu ni bilo vzorčeno nič — pri skritem prostem času, da je bilo celotno okno prosto —, in ne vrste ničel."
+    },
+    "Cross-check": {
+      "term": "Navzkrižno preverjanje",
+      "body": "Druga knjiga pod blokom obremenitve: `RQ`, `PTK` in `CTK`, prebrani iz lastne SQLite vsakega vozlišča (`GET /admin/api/usage?range=today`), natisnjeni ob knjigi RIPPLE in nikoli prišteti k njej. Tu je za primerjavo, ne za združevanje — vrzel je promet, ki je šel mimo RIPPLE —, in je namenoma neodvisna: `POST /admin/stats/reset` izniči knjigo RIPPLE in pusti tabelo vozlišča, da šteje naprej, zato se takoj po ponastavitvi dve ne strinjata in imata obe prav."
+    },
+    "Overlay": {
+      "term": "Overlay",
+      "body": "Stanje operaterja, ki ga RIPPLE drži *nad* oMLX, ne da bi vanj pisal: okna vzdrževanja, politika modelov in zaklepi ter sama gruča — `~/.ripple/maintenance.yaml`, `models.yaml`, `runtime.yaml`. To je overlay v dobesednem smislu — RIPPLE ga prebere, preden usmeri, oMLX ga nikoli ne vidi —, zato je izklop modela, postavitev vozlišča v vzdrževanje ali dodajanje stroja vedno povratno in nikoli ne spremeni namestitve oMLX. `config.yaml` je osnova pod njim, v katero se nikoli ne piše nazaj; vozlišče v `runtime.yaml` je tisto, ki obstaja samo tam, zato ga je mogoče znova odstraniti in zato ga kartica gruče označi `added at the page` (§5.1). Osnova je edina stvar, ki je s strani ni mogoče razveljaviti: vozlišče, ki ga deklarira `config.yaml`, na `DELETE /admin/nodes/{name}` odgovori s `409 config_host` in besedami *namesto tega ga onemogočite*, ker klik ne sme imeti možnosti izbrisati stroja iz datoteke — onemogočeno ostane v datoteki, zapusti nabor in odločitev preživi ponovni zagon."
+    },
+    "API key": {
+      "term": "Ključ API",
+      "body": "Žeton bearer, ki ga klicatelj predloži: *odjemalski ključ*, ustvarjen na `/keys`, ki odpre `/v1/*`, imenuje klicatelja v tabeli *Obremenitev po žetonu API* knjige in ga je mogoče omejiti na seznam modelov — ali *administratorski ključ* iz `config.yaml`, ki odpre `/admin/*` in vsak nadzor pisanja na plošči. Stran administratorski ključ vpraša enkrat in ga obdrži v zavihku; brez njega so kontrolniki osiveli in povedo, zakaj."
+    },
+    "Lock": {
+      "term": "Zaklep",
+      "body": "Obljuba rezidentnosti, nastavljena s ključavnico na zavihku Modeli: zaklenjen model se ne izrine, da bi naredil prostor drugemu, in RIPPLE ga prednaloži, takoj ko je vozlišče, ki ga navaja, zdravo. Pripada modelu, ne stroju, in ni polje politike — `disabled` in `hidden` odločata, ali se model usmerja, zaklep odloča, ali se njegove uteži smejo raztovoriti. Ne zamenjujte s pripetim *threadom*, ki je porabil svoje selitve in nima nič s pomnilnikom."
+    },
+    "Maintenance": {
+      "term": "Vzdrževanje",
+      "body": "Okno, ki ga operater razglasi na vozlišču: ne sprejema novega dela, že tekoče zahteve se dokončajo in RIPPLE na oMLX ne spremeni nič — okno živi v `~/.ripple/maintenance.yaml` in preživi ponovni zagon RIPPLE. Okno s koncem vozlišče vrne samo, okno brez konca teče, dokler se ne konča. Ni isto kot **Odtok**: okno obdrži vozlišče v gruči, odtok je omejeno čakanje pred odstranitvijo ali izklopom vozlišča."
+    },
+    "Drain": {
+      "term": "Odtok",
+      "body": "Vzeti vozlišče iz nabora *in počakati*: od prvega trenutka se nanj ne pošilja novo delo, že sprejete zahteve se dokončajo in šele nato se vozlišče odstrani (`DELETE /admin/nodes/{name}`) ali obdrži in onemogoči (`POST /admin/nodes/{name}/disable`). Čakanje je omejeno s `fleet.drain_seconds` (privzeto 120 s); ko poteče, se nič ne odstrani in vozlišče ostane onemogočeno. Odtok je razlika med odstranitvijo in rezom — zahteva, iztrgana vozlišču izpod nog, odgovori s skrajšanim tokom namesto z napako."
+    }
+  }
+}

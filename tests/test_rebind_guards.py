@@ -21,7 +21,8 @@ from __future__ import annotations
 
 import logging
 
-from ripple.config import OptimizerConfig, PlacementConfig, RebindConfig
+from ripple.config import (MigrateConfig, OptimizerConfig, PlacementConfig,
+                           RebindConfig)
 
 from tests.support import chat_body, host_config, make_config, stub_model_loaded
 from tests.test_placement import M3_CURVE, M5_CURVE, seed_curve
@@ -111,7 +112,15 @@ async def test_the_same_thread_does_not_move_twice_inside_the_cooldown(
     assert moved.host == "B", "the moved thread stays where it was moved to"
     assert all(p.thread_key != first.thread_key for p in later), \
         "no scan moves it back inside the cooldown"
-    assert (await harness.stats())["threads_rebound"] == 1
+
+    # A *different* thread may move in the same window — that is the optimizer
+    # doing its job, not the cooldown failing. What must not happen is a second
+    # move of the same thread, and the fleet must come to rest once the split
+    # matches the weights: five conversations at 3:2 settle at three and two
+    # (issue #218: the levels are no longer the limit, so this now converges).
+    assert first.thread_key not in [p.thread_key for p in later if p.moves]
+    assert not (await harness.ripple.optimize_once()).moves, "the fleet came to rest"
+    assert await harness.slots() == {"A": 3, "B": 2}
 
 
 async def test_the_optimizer_budget_is_its_own(stub_factory, ripple_factory) -> None:
@@ -152,10 +161,17 @@ async def test_the_request_path_does_not_rebind(stub_factory, ripple_factory) ->
     This is the removal that #80 asks for: the request path may refuse (503), may
     fall back when the host is gone (FA-11) — but it never moves a thread, because
     the thread it would move is the one whose request is being admitted.
+
+    `migrate` is off on purpose. The arriving-turn decision (issue #95) is a
+    *different* mechanism that does move a thread on the request path, and it is
+    pinned by its own tests. Since #218 the levels are no longer a limit, so #95
+    prices this fleet (six conversations on A, B idle) and moves the thread —
+    which is correct and has nothing to do with the sweep. Turning it off is what
+    makes this test measure the claim in its name.
     """
     a = stub_factory(models=[stub_model_loaded("m1")])
     b = stub_factory(models=[stub_model_loaded("m1")])
-    harness = await ripple_factory(_two_hosts(a, b))
+    harness = await ripple_factory(_two_hosts(a, b, migrate=MigrateConfig(enabled=False)))
     _seed(harness)
     _threads(harness, "A", 5)
     # The conversation the request will use lives on A, the loaded host.

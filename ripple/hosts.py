@@ -40,7 +40,8 @@ from .config import Config, HostConfig, PlacementConfig
 from .curve import CurveStore
 from .model_policy import ModelPolicy
 from .stats import (BUCKET_SECONDS, SERIES_BUCKETS, SERIES_WINDOW_SECONDS, Bucket,
-                    Stats, bucket_index, series_entry, series_points)
+                    Stats, bucket_index, node_series, series_entry, series_points)
+from .utility import is_utility_type
 
 log = logging.getLogger("ripple.hosts")
 
@@ -215,13 +216,23 @@ class SeriesRing:
     bucket_s: int = BUCKET_SECONDS
     buckets: int = SERIES_BUCKETS
     _by_model: dict[str, deque[Bucket]] = field(default_factory=dict, repr=False)
+    # The wall-clock time of the newest sample that was *kept* (issue #237). One
+    # float for the whole ring, because "how old is the newest measurement" is a
+    # question about the node, not about a model — the aggregate's `age_s` reads
+    # it. `max()` on write, so a wall clock that steps back cannot shorten an age.
+    last_at: float | None = None
 
     def add(self, model: str, n: float, rate: float | None, *,
-            now: float | None = None) -> None:
+            held: bool = False, now: float | None = None) -> None:
         """Fold one sample into the bucket `now` falls in.
 
         `rate=None` is a sample that measured no rate (nothing ran); `Bucket.add`
         keeps it out of the rate mean instead of reading it as 0 tok/s.
+
+        `held=True` is a rate the sampler carried over from an earlier
+        measurement while a stream is still running (issue #219). It is a real
+        number and belongs in the bucket, but the bucket remembers that it was
+        not measured here — see `Bucket.held`.
         """
         moment = time.time() if now is None else float(now)
         index = bucket_index(moment, self.bucket_s)
@@ -230,9 +241,6 @@ class SeriesRing:
             ring = deque(maxlen=self.buckets)
             self._by_model[model] = ring
         last = ring[-1] if ring else None
-        if last is not None and last.index == index:
-            last.add(n, rate)
-            return
         if last is not None and index < last.index:
             # The wall clock stepped back (an NTP correction). Folding the sample
             # into a bucket that is already closed would put a later measurement
@@ -240,7 +248,25 @@ class SeriesRing:
             log.debug("series_clock_back host_model=%s index=%d last=%d",
                       model, index, last.index)
             return
-        ring.append(Bucket(index=index).add(n, rate))
+        # The sample is kept — folded into the open bucket or opening a new one.
+        # Recorded before the write so a same-bucket fold moves it too; a dropped
+        # sample above must not, and `max()` keeps a stepped-back clock honest.
+        self.last_at = moment if self.last_at is None else max(self.last_at, moment)
+        if last is not None and last.index == index:
+            last.add(n, rate, held=held)
+            return
+        ring.append(Bucket(index=index).add(n, rate, held=held))
+
+    def window_of(self, window_s: float | None = None) -> int:
+        """The window the digest covers, in seconds — the same clamp `digest` applies.
+
+        Exposed because a caller that builds an aggregate over the digest has to
+        state the window the arrays actually cover: `?window=100000` over a ring
+        that holds 3 600 s must not claim 100 000. The empty ring has a window
+        too, which is why this is a method and not a read of the last entry.
+        """
+        window = SERIES_WINDOW_SECONDS if window_s is None else window_s
+        return min(series_points(window, self.bucket_s), self.buckets) * self.bucket_s
 
     def digest(self, window_s: float = SERIES_WINDOW_SECONDS, *,
                now: float | None = None) -> list[dict]:
@@ -254,7 +280,8 @@ class SeriesRing:
         running for ever.
         """
         moment = time.time() if now is None else float(now)
-        points = min(series_points(window_s, self.bucket_s), self.buckets)
+        window = self.window_of(window_s)
+        points = window // self.bucket_s
         end = bucket_index(moment, self.bucket_s)
         start = end - points + 1
         ring_start = end - self.buckets + 1
@@ -271,12 +298,15 @@ class SeriesRing:
             filled = {bucket.index: bucket for bucket in ring if bucket.index >= start}
             counts: list = []
             rates: list = []
+            helds: list = []
             for index in range(start, end + 1):
                 bucket = filled.get(index)
                 counts.append(None if bucket is None else bucket.n)
                 rates.append(None if bucket is None else bucket.rate)
-            entries.append(series_entry(model, counts, rates, bucket_s=self.bucket_s,
-                                        window_s=points * self.bucket_s))
+                helds.append(False if bucket is None else bucket.held)
+            entries.append(series_entry(model, counts, rates, held=helds,
+                                        bucket_s=self.bucket_s,
+                                        window_s=window))
         return entries
 
     def models(self) -> list[str]:
@@ -293,6 +323,12 @@ class SeriesRing:
         rate is not in here — `n` alone says nothing about `rate_h(n)`, and a
         made-up zero would be a point in its own right.
 
+        A **held** bucket is not in here either (issue #219): its rate was
+        carried over from an earlier measurement because the only request on the
+        model is still decoding, so it is not a measurement of this level. The
+        chart draws it (that is what holding is for), the curve does not — the
+        curve is the price of a move and must stay what was measured (#211).
+
         Read-only on purpose: the pruning that `digest()` does belongs to the
         payload path, and a measurement query must not shrink the ring.
         """
@@ -306,7 +342,7 @@ class SeriesRing:
                 if bucket.index < start or bucket.index > end:
                     continue
                 rate = bucket.rate
-                if rate is None:
+                if rate is None or bucket.held:
                     continue
                 rows.append((model, bucket.n, rate))
         return rows
@@ -467,6 +503,18 @@ class HostRuntime:
     # An entry disappears when both counts are 0, so this never grows with every
     # model the node has ever served.
     phases: dict[str, dict[str, int]] = field(default_factory=dict)
+    # Every model this host has run (issue #237). Filled in `begin_phase`, never
+    # pruned: a model the host ran once is a model *of this host*, and the
+    # sampler needs it after `phases` and `metrics` have both forgotten it — a
+    # first request that failed before reporting a rate would otherwise leave its
+    # last bucket `n > 0, total = None` for the whole window, and the card would
+    # read "working" on an idle node. Sampling it at `n = 0` costs one addition.
+    _seen: set[str] = field(default_factory=set, repr=False)
+    # Models this host took a *utility* request for (`/v1/embeddings`,
+    # `/v1/rerank`), noted at the dispatch site by the proxy (issue #237). The
+    # second source beside the model type: the dispatcher classifies by path or
+    # type, and an empty type is not utility — so the type alone cannot say.
+    _utility_models: set[str] = field(default_factory=set, repr=False)
     # When each still-prefilling request stops being a prefill (issue #211): one
     # monotonic deadline per `pp` request that was dispatched with an estimate
     # (`begin_phase(model, prefill_seconds)`). Counts alone cannot say this — a
@@ -1170,6 +1218,18 @@ class HostRuntime:
             for gone in [m for m in self.displaced
                          if (residency.get(m) is not None and residency[m].loaded)]:
                 self.displaced.pop(gone, None)
+            # The same for the sentence the Fleet tab shows (issue #217): the
+            # preload record outlives the displacement it describes, so a model
+            # that is back has to leave the record too — otherwise a page about
+            # 13:02 is still on screen at 14:20 while the node carries the model.
+            for record in self.preloads.values():
+                listed = record.get("displaced") or []
+                if not listed:
+                    continue
+                still = [m for m in listed
+                         if not (residency.get(m) is not None and residency[m].loaded)]
+                if len(still) != len(listed):
+                    record["displaced"] = still
             self._note_model_list(None)
             return residency
         try:
@@ -1715,6 +1775,7 @@ class HostRuntime:
         `pp` that never shows is worse than the old behaviour.
         """
         before = self.model_phase(model)
+        self._seen.add(model)
         slot = self.phases.setdefault(model, {"pp": 0, "tg": 0})
         slot["pp"] += 1
         if prefill_seconds is not None and float(prefill_seconds) > 0:
@@ -1847,19 +1908,37 @@ class HostRuntime:
         return int(slot.get(PHASE_PP, 0)) + int(slot.get(PHASE_TG, 0))
 
     def _sample_series(self, now: float | None = None) -> None:
-        """Take one sample per model with a measured rate (issue #83).
+        """Take one sample per model this host has seen (issue #83, #237).
 
         `n` is the stream count above, `rate` the decode rate the model last
         measured (`tg_tps`, already smoothed by `record_rate`). Both come from
         this process, so a sample is free.
 
-        Two rules, and both are about not drawing what we do not know:
+        Three rules, and all of them are about not drawing what we do not know:
 
-        * A model without a measured rate has **no point at all** — there is no
-          rate to report, and a made-up one would be worse than a gap.
+        * A model that has streams but **no rate yet** is sampled with `n` and
+          `rate=None` — it ran, and `total = None` says "working, rate unknown"
+          instead of inventing a number (issue #237; `series_entry` has carried
+          that branch all along). `self.metrics` only gets a key in
+          `record_rate`, so a model on its **first** request has streams in
+          `phases` and nothing in `metrics`; the candidates are
+          `metrics ∪ phases ∪ _seen`.
         * A host whose last probe said `down` samples nothing: the node is gone,
           and a 0 would draw it as idle instead of as absent. The line ends
           there, which is what the `null` is for.
+        * A utility model — an embedding, a rerank — is not a chat thread and
+          never enters the series. `begin_phase` runs for it too (the phase
+          bookkeeping is not skipped), so it would otherwise sit there as a
+          busy-unmeasured stream for as long as ingestion runs.
+
+        `_seen` is what makes the unmeasured state **end**. A model that ran once
+        without ever producing a rate — a cancelled or failed first request —
+        leaves `phases` at `end_phase` and was never in `metrics`, so without it
+        no further sample would be taken and its last bucket would stay `n > 0,
+        total = None` for the whole window: the card would read "working" on an
+        idle node for up to fifteen minutes. `_seen` is never pruned, and a
+        model that is idle is sampled at `n = 0` — a real measurement of
+        "nothing ran", one addition per tick.
 
         `n = 0` *is* sampled: a tick with nothing running is a real measurement
         (`total = 0` by the formula), and skipping it would leave the chart
@@ -1877,18 +1956,42 @@ class HostRuntime:
         yet. `n` alone is then the honest sample — the same rule as `n = 0`,
         applied to the case the old one missed.
 
+        **A stale rate with a running stream is held, not dropped** (issue
+        #219). While one turn decodes, nothing completes, so `tg_tps` keeps the
+        last *measured* rate for the whole generation; past the window every
+        tick would be rate-less, and a turn longer than a minute — most agent
+        turns — was drawn as a hole exactly where one saturated stream is the
+        news. `n` is measured, so `n · rate` with the last measured rate is a
+        lower bound worth drawing: the sample goes in as `held`, `total` keeps
+        the line solid, `per_thread` stays a gap, and the payload says the
+        point was not measured here. The curve is untouched: `points()` leaves
+        held buckets out, so a held rate never becomes a `rate_h(n)`.
+
         `now` is a test seam; the default is the wall clock.
         """
         if self.status == "down":
             return
         moment = time.time() if now is None else float(now)
-        for model in list(self.metrics):
-            rate = (self.metrics.get(model) or {}).get("tg_tps")
-            if not rate or rate <= 0:
+        candidates = set(self.metrics) | set(self.phases) | self._seen
+        for model in sorted(candidates):
+            if self.is_utility_model(model):
                 continue
             streams = self._model_streams(model)
-            fresh = rate if self._rate_is_fresh(model, moment) else None
-            self.series_ring.add(model, streams, fresh if streams > 0 else None,
+            rate = (self.metrics.get(model) or {}).get("tg_tps")
+            if not rate or rate <= 0:
+                if streams > 0:
+                    self.series_ring.add(model, streams, None, now=moment)
+                    # The store files what a bucket **measured**; a sample
+                    # without a rate measured nothing, so `points()` (which
+                    # skips rate-less buckets anyway) has nothing new to say.
+                    self._flush_curve(model)
+                else:
+                    self.series_ring.add(model, 0, None, now=moment)
+                continue
+            fresh = self._rate_is_fresh(model, moment)
+            self.series_ring.add(model, streams,
+                                 rate if streams > 0 else None,
+                                 held=streams > 0 and not fresh,
                                  now=moment)
             # The ring is memory and dies with the process; the store is what
             # the next process prices a move with (issue #210).
@@ -1932,14 +2035,34 @@ class HostRuntime:
         if not store.save(now=clock) and store.dirty:
             self._curve_flushed.pop(model, None)
 
-    def series(self, window_s: float | None = None) -> list[dict]:
-        """The tachograph digest for `/healthz` — oldest first, per model.
+    def series_bundle(self, window_s: float | None = None) -> tuple[list[dict], dict]:
+        """The served series and the node aggregate over it — one call, one clock.
 
-        The derivation (`total = n · per_thread`) lives in `stats.series_entry`,
-        not here: this method only asks the ring for the window.
+        `SeriesRing.digest()` reads the wall clock itself, so two calls in one
+        request can land in different buckets: `series` and `series_node` in one
+        payload would then be one index apart and the card would read a rate out
+        of the wrong bucket of the arrays it draws. Both therefore come from
+        **one** `digest()` with one `now`, and the aggregate states the window
+        the arrays actually cover — the clamped one (`window_of`), never the raw
+        `?window=` argument, which `digest` reduces to `points · bucket_s`.
+
+        `rate_ages` arrives as data because `measured_at` lives in `metrics` and
+        not in the ring: `stats.node_series` stays pure, and this host is the
+        only place that holds both halves. The ages are measured against the same
+        `now` the buckets were cut with.
+
+        The derivation (`total = n · per_thread`, the four-state partition) lives
+        in `stats.series_entry` / `stats.node_series`, not here.
         """
-        return self.series_ring.digest(
-            SERIES_WINDOW_SECONDS if window_s is None else window_s)
+        now = time.time()
+        entries = self.series_ring.digest(
+            SERIES_WINDOW_SECONDS if window_s is None else window_s, now=now)
+        node = node_series(entries, window_s=self.series_ring.window_of(window_s),
+                           bucket_s=self.series_ring.bucket_s, now=now,
+                           last_at=self.series_ring.last_at,
+                           rate_ages={m: self._rate_age(m, now)
+                                      for m in self.series_ring.models()})
+        return entries, node
 
     # -- concurrency curve and relative load (issue #80) ---------------------
     def curve(self, window_s: float | None = None,
@@ -2067,6 +2190,34 @@ class HostRuntime:
         than a number carried over from a request that ended an hour ago.
         """
         return [int(level) for level in self.curve(model=model)]
+
+    def curve_measured_at(self, model: str | None = None) -> str | None:
+        """The newest `measured_at` behind the levels in force (issue #223).
+
+        The card said `1–4 parallel` next to a rate cell that read "no
+        measurement", and both were true: the levels come from the curve store,
+        which survives a restart, while the series ring starts empty in every
+        process. One scalar is all the page needs to say which is which — the
+        newest stamp among the levels `curve()` has, never the per-level rates
+        (`/healthz` is polled every 2 s and does not need the store).
+
+        `None` when there is no curve at all, and also for a level the ring has
+        measured but the store has not stamped yet (the flush writes it on the
+        next tick): "not dated" is the honest answer there, not a made-up
+        "now". The store writes one fixed shape (`2026-12-05T10:00:00Z`), so
+        the string maximum is the time maximum.
+        """
+        levels = self.curve(model=model)
+        store = self.curve_store
+        if not levels or store is None:
+            return None
+        node = self.curve_key()
+        names = [model] if model is not None else store.models(node)
+        stamps = [point.measured_at
+                  for name in names
+                  for level, point in store.points(node, name).items()
+                  if level in levels]
+        return max(stamps) if stamps else None
 
     def capability_rate(self, model: str | None = None) -> float | None:
         """The single-stream rate `rate_h(1)` — the denominator of the load.
@@ -2225,6 +2376,28 @@ class HostRuntime:
         if info is not None and info.model_type:
             return info.model_type
         return self.listed_types.get(model, "")
+
+    # -- what is not a chat thread (issue #237) ------------------------------
+    def note_utility(self, model: str) -> None:
+        """Remember that this host took a utility request for `model`.
+
+        Written at the dispatch site, right before `begin_phase`, because only
+        then is there a host: placement has run and a retry hop has landed. The
+        host that served the call is the host whose series must not see it.
+        """
+        self._utility_models.add(model)
+
+    def is_utility_model(self, model: str) -> bool:
+        """Whether `model` on this host is utility work, not a chat thread.
+
+        Two sources, because the dispatcher classifies a request by **path or by
+        any host's model type** and neither alone is enough here: an embeddings
+        call to a model the node calls `llm` is utility by path only (that is
+        `note_utility`), and a model the node types `embedding` is utility even
+        if no request has been noted yet. An empty type is "the node did not
+        say", never utility — `is_utility_type` says so.
+        """
+        return model in self._utility_models or is_utility_type(self.model_type(model))
 
     # -- preload forecast (issue #119) --------------------------------------
     def preload_forecast(self, model: str) -> tuple[list[str], str | None]:
@@ -2882,12 +3055,29 @@ class Fleet:
             host.placement.loading.max_seconds)))
         await host._read_models()
         info = host.models.get(model)
-        displaced = sorted(before - {mid for mid, entry in host.models.items()
-                                     if entry.loaded})
+        gone = sorted(before - {mid for mid, entry in host.models.items()
+                                if entry.loaded})
+        # A disappearance is only ours when the forecast said this load had to
+        # make room for it (issue #217). A load that fits evicts nothing, so a
+        # model that leaves the node inside its window was taken by somebody
+        # else — another client, a manual load, a maintenance switch. Calling
+        # that "displaced" sends the operator after a cause that does not exist,
+        # and the dashboard keeps the sentence long after the model is back.
+        forecast = set(evicts)
+        displaced = [mid for mid in gone if mid in forecast]
+        unattributed = [mid for mid in gone if mid not in forecast]
+        if unattributed:
+            # Not a warning: nothing was lost to *this* preload, and the log
+            # line is the only place the observation survives. The forecast is
+            # in the line so a later reader can tell "no room was needed" from
+            # "the forecast was not made at all".
+            log.info("preload_gone_unattributed host=%s model=%s gone=%s forecast_evicts=%s",
+                     host.cfg.name, model, ", ".join(unattributed),
+                     ", ".join(evicts) or "-")
         record["displaced"] = displaced
-        for gone in displaced:
-            host.displaced[gone] = {"by": model, "at": time.time(),
-                                    "reason": "preload"}
+        for gone_id in displaced:
+            host.displaced[gone_id] = {"by": model, "at": time.time(),
+                                       "reason": "preload"}
         if displaced:
             # The lock wins the eviction — that is the operator's decision — but
             # a model that vanishes without a line in the log is a mystery, so

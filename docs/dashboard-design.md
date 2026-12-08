@@ -42,8 +42,8 @@ Spalte, die sie nicht braucht, und die Breite bleibt ungenutzt.
 Überschrift trägt ihre Nummer, keine Lücke — und die Nummern sind die
 **Lesereihenfolge innerhalb der Tabs**, nicht die Reihenfolge der FA-22-Liste.
 `1 Flotte` (mit den Kennzahlen), `2 Verteilung` (ein Block je Modell,
-nebeneinander), `2.1 Auslastung je Host` (über die volle Breite, direkt unter
-`2`), dann `3 Modellmatrix`, `4 Threads`, `5 Letzte Interaktionsrunde`, `6
+nebeneinander), `2.1 Last (Knoten, API, Modelle)` (über die volle Breite, direkt
+unter `2`), dann `3 Modellmatrix`, `4 Threads`, `5 Letzte Interaktionsrunde`, `6
 Betrieb` mit `6.1 Wartung`, `6.2 Modelle`, `6.3 Kalibrierung`, `6.4 Replikation`,
 `6.5 Parameter`, `6.6 Neustart`. Damit läuft jeder Tab aufsteigend, und die
 Tab-Reihenfolge ist die Zahlenreihenfolge (`1, 2, 2.1 | 3 | 4 | 5 | 6.x`). Die
@@ -63,7 +63,7 @@ Anforderung nicht mehr selbst. Die steht hier:
 | `2` Verteilung | 3 Verteilung |
 | `4` Threads | 3 Verteilung (die Registry zeigt den Ist-Anteil, auf den sich die Verteilung bezieht) |
 | `5` Letzte Interaktionsrunde | 4 Entscheidungen |
-| `2.1` Auslastung je Host | — (über FA-22 hinaus, issue #33) |
+| `2.1` Last (Knoten, API, Modelle) | — (über FA-22 hinaus, #33, #208, #240) |
 | `6` Betrieb mit `6.1`…`6.6` | — (über FA-22 hinaus, #10, #11, #13, #16, #25) |
 
 ## 2. Drei Regeln
@@ -356,6 +356,70 @@ mit einem Kopfband über dem Block. Vorher stand die Abweichung als Chip
 zwischen den Wörtern „Ziel" und „Ist" und las sich dadurch wie der Zielwert.
 Zwei Zahlen mit einer Beschriftung sind keine Aussage, sondern eine Falle.
 
+**Unter 820 px ersetzen zwei Zahlen eine Zeile, kein Tooltip (#237, #238).** Acht
+Spuren passen in 400 px nicht — die Modellspalte fiele auf null. Die zwei
+Rate-Spalten sind dort `display:none`, und jede Modellzeile trägt die beiden Zahlen
+in einer eigenen Zeile unter dem Knotennamen (`gesamt 92,5 tok/s · je Anfrage 30,8`),
+mit den Beschriftungen der Spalten, die sie ersetzen. Der Tooltip der Zeile trägt sie
+weiterhin, aber er ist auf einem Telefon keine Auskunft: gemessen am 8.12.2026 waren
+alle 24 Raten-Zellen unsichtbar, und der Zeilen-Tip nur über eine Stelle erreichbar,
+die keinen eigenen Tip hat — die versteckten Zellen lassen sich gar nicht treffen.
+Eine Zahl hinter einer unauffindbaren Geste ist eine verborgene Zahl.
+
+**Der Ist-Anteil gehört dem Modell, das Ziel dem Knoten (#238).** Die drei
+Spalten stehen in einem Block, der mit einem Modellnamen überschrieben ist,
+also messen sie dieses Modell: `Ist %` ist der Anteil **seiner** Slots an seinen
+eigenen, aus `threads.model_share` — roh gezählt, wie die Zeile `N von M Slots`
+zwei Zeilen darüber. Der abklingende Zähler (`weighted_slots`) bleibt beim
+Balancer: er entscheidet, wohin *neue* Arbeit geht, und ein Gespräch, das fünf
+Minuten still war, ist deshalb noch lange nicht von seinem Knoten verschwunden.
+Die erste Fassung dieses Schlüssels rechnete mit dem Decay und zeigte in einer
+Zeile `1 von 40 Slots` neben `Ist 0,0 %` (gemessen 8.12.2026). `Ziel %` dagegen ist `host.weight / total_weight`: es
+gibt **kein** Modell-Ziel, weder in `config.yaml` noch in `models.yaml`, und die
+Spaltenunterschrift sagt das (`node weight`). Gemessen am 8.12.2026 stand hier
+vorher `threads.actual_share`, der Anteil **aller** gebundenen Slots am Knoten:
+DeepSeek hatte 46 Anfragen auf M5 und keine auf M3, hielt je einen Slot — und
+der Block las `50,0 / 50,0`, weil die Flotte zufällig 20:20 stand.
+
+**Die Flotte steht einmal darüber — als Block, nicht als Satz.** Was
+`threads.actual_share` sagt — wie die Slots über die Maschinen verteilt sind,
+über alle Modelle — ist eine Aussage über die Knoten. Sie steht als eigener
+Block über den Modellblöcken und wird nicht achtmal wiederholt; in einem Block
+mit einem Modellnamen las sie sich wie die Verteilung dieses Modells.
+
+Die erste Fassung war eine Zeile (`Flotte: 3 von 40 Slots · Ist 66,7 % / 33,3 %
+· Ziel 60,0 % / 40,0 %`), und der Betreiber hat sie am 8.12.2026 zurückgewiesen:
+*„welcher Wert gehört zu welcher node? Stell dir vor, es gibt 5 nodes, wer soll
+sich da noch auskennen? Das Verteilungsziel kann doch unmöglich auf Slots
+basieren, so sieht es aber aus."* Beides war richtig — zwei Prozentpaare in
+fester Reihenfolge ohne einen Knotennamen, und die Slot-Zahl davor ließ den
+Gewichtsquotienten wie eine Slot-Rechnung aussehen. Der Block trägt jetzt
+dasselbe Raster wie ein Modellblock: eine Zeile je Knoten, jede Zahl unter ihrer
+Beschriftung, in derselben Schriftgröße. Das Ziel steht als eigene Spalte da
+(`Knoten-Gewicht`), die Slots als Zähler im Kopf des Blocks, wo sie hingehören —
+als Zustand, nicht als Rechnung. Die zwei Rate-Spalten bleiben leer (`—`): die
+Flotte hat keine Rate, den Durchsatz je Knoten trägt die Flottenkarte.
+
+**Der Block hebt sich durch Fläche und Schrift ab, nicht durch eine Farbe
+(08.12.2026).** Er ist eine Ebene über den Modellen — eine Stufe heller
+(`--surface-2` statt `--surface`) und der Name als Überschrift (14 px, 600)
+statt als Zeilenbeschriftung (13 px, 400), dazu eine hellere Haarlinie
+(`--line-2`) unter dem Block. Zwei Träger für dieselbe Aussage, und keiner
+davon ist eine Bedeutung, die schon vergeben ist. Der Betreiber hatte einen
+Rahmen in der Maintenance-Farbe vorgeschlagen; das ist abgelehnt: violett
+(`--maint`) heißt in diesem Dashboard „Knoten ist aus dem Pool genommen"
+(Banner, Knotenzustand) und ist zugleich das `Gemischt`-Segment der Lastbalken.
+Ein violetter Rahmen um die Flotte würde „die Flotte ist in Wartung" behaupten
+— das Gegenteil dessen, was der Block zeigt. Eine hellere Fläche sagt nur „eine
+Ebene über den Modellen", und das ist wahr.
+
+Was der Block *ist*: die Bilanz der Flotte gegen die Gewichte. Was er nicht ist:
+der einzige ehrliche Block. Die Modellblöcke darunter sind genauso gemessen —
+und die Zahl, an der die Platzierung tatsächlich rechnet, ist `model_share` je
+Modell und Knoten, nicht `actual_share`. Der Flottenblock beantwortet „ist die
+Flotte im Gleichgewicht?", die Modellblöcke beantworten „stimmt es für dieses
+Modell?". Beides gehört auf die Seite; nur die Frage ist eine andere.
+
 **Ohne belegten Slot gibt es keinen Ist-Anteil.** Ein Block mit `0 von 40 Slots`
 zeigt keine 100 % und keine 0 %, sondern den Satz „keine Slots belegt — kein
 Ist-Anteil". 0 geteilt durch 0 ist keine Messung; die Prozentwerte wären eine
@@ -426,8 +490,8 @@ Guard „nein“ sagt.** Deshalb ist er von links nach rechts gebaut:
 2. **Füllung = belegt, und zwar gemessen.** 14 px hoch, mit Innenkante, nicht
    6 px als Haarstrich. Ein Vorrat, den man als Linie zeichnet, sieht aus wie
    ein Trennstrich. Die Füllung ist die Summe der `actual_size` der residenten
-   Modelle — der Wert nach dem Laden, nicht die Schätzung aus der
-   Modellkonfiguration.
+   Modelle — der Wert nach dem Laden, nicht die laufende Schätzung des Knotens
+   (`engine_pool.current_model_memory`), die daneben schraffiert steht.
 3. **Der Schätzungsüberschuss ist schraffiert.** Zwischen der Messung und
    `used_bytes` liegt die Strecke, die nur die Schätzung behauptet (M5 21,4 GB,
    M3 18,1 GB). Sie steht als zweites, heller schraffiertes Stück in derselben
@@ -651,16 +715,16 @@ Flotten-Tab auseinandergezogen.
 
 | Tab | Blöcke | Höhe bei 1440 × 1000 |
 |---|---|---|
-| `Flotte` | Legende, Banner, 1 Flotte + Kennzahlen, 2 Verteilung (ein Block je Modell), 2.1 Auslastung | 1 331 px (vorher, mit der Registry in der zweiten Spalte: 1 598 px) |
+| `Flotte` | Legende, Banner, 1 Flotte + Kennzahlen, 2 Verteilung (ein Block je Modell), 2.1 Last (Knoten, API, Modelle) | 1 331 px (vorher, mit der Registry in der zweiten Spalte: 1 598 px) |
 | `Modelle` | 3 Modellmatrix, über die volle Breite (die Tabelle braucht ihre 840 px) | 1 000 px (Prüfstand, 3 Modelle) |
 | `Threads` | 4 Thread-Registry, **ohne eigenes Scrollfenster** | wächst mit der Registry: 12 Zeilen = 1 364 px, eine Zeile = 102 px |
 | `Verlauf` | 5 Entscheidungsstrom, **ohne eigenes Scrollfenster** | 2 111 px bei vollem Ringpuffer (50 Zeilen) |
 | `Betrieb` | 6 Betrieb mit 6.1 … 6.6 | 2 329 px aufgeklappt (der Tab klappt ihn auf), 61 px solange er zu ist |
 
-**Warum `Threads` einen eigenen Tab hat und `Auslastung` (2.1) nicht:** die
+**Warum `Threads` einen eigenen Tab hat und `Last` (2.1) nicht:** die
 Registry wächst mit jedem Gespräch — sie ist die einzige Liste auf der Seite,
 deren Länge der Betreiber nicht in der Hand hat, und als Nachbar von `2` hat sie
-den Flotten-Tab auf 1 598 px gezogen. `Auslastung` dagegen beantwortet dieselbe
+den Flotten-Tab auf 1 598 px gezogen. `Last` dagegen beantwortet dieselbe
 Frage wie `2` — was die Knoten gerade tun —, hat eine feste Höhe (ein Balken je
 Knoten) und gehört deshalb neben die Verteilung, nicht in einen eigenen Tab.
 
@@ -817,8 +881,8 @@ RIPPLE.
 | Kennzahl | Definition | Quelle |
 |---|---|---|
 | **Zustand** | Ergebnis der letzten Erreichbarkeitsprüfung: antwortet der Knoten, stimmt seine Identität, flappt er? | `/healthz → hosts[].state` |
-| **Adresse** | Adresse, über die RIPPLE den Knoten gerade anspricht; die Alternativen dienen dem Site-Wechsel (FA-21). | `/healthz → hosts[].address, addresses[]` |
-| **Adresswechsel** | Wie oft RIPPLE seit dem Start auf eine andere Adresse desselben Knotens ausgewichen ist. | `/healthz → hosts[].addr_switches` |
+| **Adresse** | Adresse, über die RIPPLE den Knoten gerade anspricht, eine der für ihn erklärten Adressen. Die Alternativen sind ein Rückfall, kein Site-Wechsel: RIPPLE prüft sie alle gleichzeitig und nimmt die erste brauchbare in der Prüfreihenfolge (zuerst die im selben Netz) — nicht die schnellste —, und bei einem Cluster folgt es dem Member, der bedient. Ein Site ist ein Etikett, keine Routing-Regel — die Platzierung liest sie nie. | `/healthz → hosts[].address, addresses[]` |
+| **Adresswechsel** | Wie oft sich seit dem Start die Adresse geändert hat, mit der RIPPLE den Knoten anspricht: ein Rückfall auf eine andere Adresse desselben Knotens und bei einem Cluster der Wechsel des bedienenden Members auf eine andere Maschine. | `/healthz → hosts[].addr_switches` |
 | **oMLX-Version** | Version, die der Knoten über seine eigene Statusantwort meldet. Steht im Fuß in `--fg` — dem einzigen Wert dort im vollen Vordergrundton, weil sie als einzige etwas über den Stand des Knotens sagt (#145). | `/healthz → hosts[].version (oMLX /api/cluster/node_id)` |
 | **Memory-Guard** | Ob der Knoten ein Laden ablehnt, wenn der Speicher über die harte Grenze laufen würde — HTTP 507 statt Eviction. | `/healthz → hosts[].guard_enabled` |
 | **belegter Speicher** | Gemessener Modellspeicher der residenten Gewichte auf diesem Knoten — Summe der tatsächlichen Größen nach dem Laden, nicht der gesamte RAM des Rechners. | `/healthz → hosts[].used_bytes_measured (Summe models[].hosts[].actual_size, oMLX /v1/models/status)` |
@@ -830,33 +894,50 @@ RIPPLE.
 | **inflight** | Anfragen, die in diesem Moment auf diesem Knoten laufen. | `/healthz → hosts[].inflight` |
 | **max. inflight** | Obergrenze gleichzeitiger Anfragen; darüber spillt RIPPLE auf den anderen Knoten (FA-5). | `/healthz → hosts[].max_inflight` |
 | **Spill-Schwelle** | Ab dieser Zahl laufender Anfragen gilt der Knoten als voll und neue Arbeit geht bevorzugt woandershin. | `/healthz → hosts[].spill_threshold` |
-| **Thread-Slots** | Belegte Slots: Gespräche, die diesem Knoten zugeordnet sind und ihren Prefix-Cache dort halten. Die Zelle zeigt **eine** Angabe (belegt / maximal); wie sie sich auf arbeitende, ruhende und stille Threads verteilt, steht im Tooltip (`1 arbeitend · 2 ruhend · 1 still`, #93). | `/healthz → hosts[].thread_slots`, `threads.registry[]` |
+| **Thread-Slots** | Belegte Slots: Gespräche, die diesem Knoten zugeordnet sind und ihren Prefix-Cache dort halten. Die Zelle zeigt **eine** Angabe (belegt / maximal); wie sie sich auf arbeitende, ruhende und stille Threads verteilt, steht im Tooltip (`1 arbeitend · 2 ruhend · davon 1 still`, #93). | `/healthz → hosts[].thread_slots`, `threads.registry[]` |
 | **Kurve** | Die Nebenläufigkeitsstufen, für die dieser Knoten eine gemessene Dekodierrate hat — als Spanne (`1–4`), als Liste bei einer Lücke (`1, 3`) oder `—` für keine. Sie sagt Vollständigkeit, nicht Geschwindigkeit: was fehlt, kann der Optimierer nicht bepreisen (#210). | `/healthz → hosts[].curve_levels` |
 | **max. Threads** | Wie viele Thread-Slots der Knoten führen darf. | `/healthz → hosts[].max_threads` |
 | **Zielanteil** | Anteil der Thread-Slots, den dieser Knoten nach seiner Gewichtung bekommen soll (M5 3 : M3 2). | `/healthz → hosts[].target_share` |
 | **relative Last** | Anteil der Einzelstrom-Rate, der gerade verloren geht: `1 − aktuelle Rate / Einzelstrom-Rate`. 0 % heißt, die Maschine liefert noch ihre Einzelstrom-Geschwindigkeit; `—` heißt noch nicht gemessen. | `/healthz → hosts[].relative_load` |
 | **RTT** | Gemessene Antwortzeit eines Probe-Requests zu diesem Knoten; ein WAN-Knoten wäre hier sofort sichtbar. | `/healthz → hosts[].rtt_ms` |
-| **tok/s je Thread** | Live: die Dekodierrate je Anfrage — `per_thread` der Reihe, aus **demselben Bucket** wie die Zelle daneben und die Kurve darunter. Steht als einziger Wert der Karte in der Wartungsfarbe `--maint` (Betreiberwunsch 21.11., #145). | `/healthz → hosts[].series[].per_thread` |
-| **tok/s gesamt** | Die Summe über alle Ströme des Knotens (`total = n · per_thread`), im Vordergrundton, damit die zwei Zellen nicht um dieselbe Aufmerksamkeit konkurrieren. Die kalibrierte Kapazität der Maschine ist keine Rate eines Modells; sie steht im Tooltip der tok/s-Zelle der Modelltabelle (§5), nicht in der Karte. | `/healthz → hosts[].series[].total`, `/healthz → hosts[].metrics[<modell>].tg_tps` |
+| **tok/s gesamt** | Die Rate des **Knotens**: die Summe über die Modelle, die er im Bucket gefahren hat, im Vordergrundton. Die Unterzeile nennt das Alter dieser Zahl und, wenn sie nicht glatt ist, ihr Zustandswort — `gehalten`, `unvollständig` oder `arbeitet, Rate unbekannt` (#237). Eine Rate **je Anfrage** steht hier nicht mehr: `total / n` über mehrere Modelle mittelt ein 400-GB-Modell mit einem 9B und beschreibt keins von beiden; sie steht je Modell in der Verteilung, wo das Modell einen Namen hat. Die kalibrierte Kapazität der Maschine ist keine Rate eines Modells; sie steht im Tooltip der tok/s-Zelle der Modelltabelle (§5), nicht in der Karte. | `/healthz → hosts[].series_node (total, age_s, rate_age_s, partial, unrated_n)` |
 | **Messproben** | Wie viele abgeschlossene Anfragen in die Rate eingehen; unter zehn ist die Zahl eine Momentaufnahme. | `/healthz → hosts[].metrics[<modell>].tg_samples` |
 | **Messalter** | Wie lange die letzte Messung zurückliegt. Eine Rate von vor einer Stunde ist keine Aussage über jetzt. | `/healthz → hosts[].metrics[<modell>].measured_at` |
 | **Anfragen** | Anfragen, die RIPPLE seit dem Start an diesen Knoten geschickt hat. | `/healthz → hosts[].requests_total` |
 | **Fehler** | Fehlgeschlagene Anfragen an diesen Knoten seit dem Start. | `/healthz → hosts[].errors_total` |
 | **Modelle verfügbar** | Modelle, die der Knoten anbietet — nicht: gerade geladen. | `/healthz → hosts[].models_available` |
 
-**Sechs gleich breite Zellen, zwei Raten (issue #145, die sechste seit #210).** Die
-Karte trug vier Kennzahlen und **eine** tok/s-Zahl — die geglättete Rate je Anfrage —,
-die Cache-Zelle darunter über die volle Breite. Seit #145 stehen Zellen gleicher
-Breite nebeneinander, seit #210 sind es sechs (`inflight`, `thread slots`, `Kurve`,
-`RTT`, `tok/s je Thread`, `tok/s gesamt`); die Cache-Zelle bleibt die volle Zeile
-darunter. Beide Raten kommen aus **demselben Bucket**, dem letzten mit einer
-`total`-Probe: `lastNum()` je Reihe zeigte im Leerlauf „0,0" neben „23,9" aus einem
-20 s alten Bucket, und die Karte widersprach sich selbst. `per_thread` steht in
-`--maint`, `total` im Vordergrundton, damit die zwei Zellen nicht um dieselbe
-Aufmerksamkeit konkurrieren. Die längste Unterzeile („Ziel 60 % · Last 0,36") braucht
-gemessen 130 px und darf deshalb umbrechen — sie ist die kleinste Zeile der Karte, und
+**Fünf gleich breite Zellen, eine Rate (issue #145, die fünfte seit #210, eine
+weniger seit #237).** Die Karte trug vier Kennzahlen und **eine** tok/s-Zahl —
+die geglättete Rate je Anfrage —, die Cache-Zelle darunter über die volle
+Breite. Seit #145 stehen Zellen gleicher Breite nebeneinander, seit #210 waren
+es sechs (`inflight`, `thread slots`, `Kurve`, `RTT`, `tok/s je Thread`,
+`tok/s gesamt`); seit #237 sind es fünf: die Zelle `tok/s je Thread` ist weg,
+und mit ihr die zweite Rate. Die Karte trägt **eine** Rate, die des Knotens,
+und sie kommt aus `hosts[].series_node`, aus dem neuesten Bucket, in dem
+irgendein Modell eine Probe hat. Die Cache-Zelle bleibt die volle Zeile
+darunter. Die längste Unterzeile („Ziel 60 % · Last 0,36") braucht gemessen
+130 px und darf deshalb umbrechen — sie ist die kleinste Zeile der Karte, und
 zwei Zeilen kosten Höhe nur dort, wo der Text sie braucht. Die Karten bleiben
 pixelgleich, weil beide Knoten dieselbe Beschriftung tragen.
+
+Die alte Regel — beide Raten aus **demselben** Bucket, dem letzten mit einer
+`total`-Probe, weil `lastNum()` je Reihe im Leerlauf „0,0" neben „23,9" aus
+einem 20 s alten Bucket zeigte — ist mit der zweiten Zelle nicht verschwunden,
+sondern umgezogen: sie gilt jetzt je Modell in der Verteilung, wo `tok/s` und
+`tok/s je Anfrage` eines Modells aus demselben Bucket kommen. Auf der Karte
+gibt es nichts mehr, womit sich eine Rate widersprechen könnte; was dort
+bleibt, ist der eine Bucket, den `series_node` nennt, und das Alter, das daran
+hängt.
+
+Die Wartungsfarbe `--maint` ging mit der Zelle. Der Zustand der Rate steht
+jetzt als **Wort** in der Unterzeile (`gehalten`, `unvollständig`,
+`arbeitet, Rate unbekannt`), und das ist keine Ausnahme von der Farbregel,
+sondern ihre Wiederherstellung: §3 lässt Farbe auf einem Datenelement nur als
+Zustand zu, und `--maint` war die eine, an eine Zelle gebundene Ausnahme
+(Betreiberwunsch 21.11., #145). Ohne die Zelle gibt es keinen Grund mehr, einen
+Datenwert zu färben — und einen Zustand, der aus einem Wort besteht, mit einer
+Farbe zu versehen, wäre genau die Dekoration, die die Regel verbietet.
 
 **Relative Last neben dem Gewicht (issue #80).** Das Gewicht ist die **Absicht**:
 `target_share` sagt, welchen Anteil der Thread-Slots der Optimierer diesem Knoten
@@ -903,8 +984,9 @@ jeder andere (`data-tip`), und er sagt weiterhin, wie viele abgeschlossene
 Anfragen in die Rate eingegangen sind (`fleet.samples`). Alle 16 Kataloge tragen
 die vier Einheiten-Ids; `fleet.ago` gibt es nicht mehr, damit die Sekunden nicht
 zurückkommen. Das Grid stand bis #145 bei `repeat(4,minmax(0,1fr))` — der Text war
-die Ursache, nicht die Spalte; seit den zwei Rate-Zellen und der Kurve (#210) sind es
-`repeat(6,minmax(0,1fr))` (siehe „Sechs gleich breite Zellen" oben).
+die Ursache, nicht die Spalte; seit den Rate-Zellen und der Kurve (#210) stand es bei
+`repeat(6,minmax(0,1fr))`, und seit #237, mit der einen Rate-Zelle, bei
+`repeat(5,minmax(0,1fr))` (siehe „Fünf gleich breite Zellen" oben).
 
 ### Die Kurve und die Meldung, wenn sie fehlt (issue #210)
 
@@ -923,7 +1005,8 @@ also das, was zu kalibrieren ist. Zwei Zustände bekommen bewusst keinen Banner:
 nichts zu erklären — und `ready: ready` ist der Arbeitszustand. Ein Banner, das immer
 steht, wird nach zwei Tagen nicht mehr gelesen.
 
-**Die Zelle.** Die Karte trägt eine sechste Kennzahl, `Kurve`: die Stufen, für die
+**Die Zelle.** Die Karte trägt eine eigene Kennzahl, `Kurve` — seit #210 die
+sechste Zelle, seit #237 die dritte von fünf: die Stufen, für die
 dieser Knoten eine gemessene Dekodierrate hat — `1–4` als Spanne, `1, 3` bei einer
 Lücke, `—` für keine. Eine Zahl in der Zelle, der Satz im Tooltip, dieselbe Regel wie
 bei der relativen Last: eine Zelle dieser Breite trägt in keiner der 16 Sprachen einen
@@ -936,53 +1019,72 @@ hosts[].curve_levels`), und `—` heißt keine Messung, nicht Stufe null.
 ### Der Fahrtenschreiber je Knoten (issue #83)
 
 Die Karte sagte bisher nur den Moment: 18,3 tok/s, 5 in flight. Ob das gut ist,
-besser wird oder das Ende eines Einbruchs, stand nirgends. Zwei Linien über das
-Fenster beantworten es — eine Aufzeichnung, kein Momentbild.
+besser wird oder das Ende eines Einbruchs, stand nirgends. Eine Linie über das
+Fenster beantwortet es — eine Aufzeichnung, kein Momentbild.
 
-**Zwei Linien, zwei Aussagen**
+**Eine Linie, eine Aussage**
 
-| Linie | Strich | Bedeutung | Rechnung |
-|---|---|---|---|
-| **total** | durchgezogen | tok/s über alle Ströme des Knotens | `n · rate(n)` |
-| **per thread** | gestrichelt | tok/s je Strom | `rate(n)` |
+Die Kurve zeichnet **eine** Linie: `series_node.total`, die Rate des Knotens,
+also die Summe über die Modelle, die er in diesem Bucket gefahren hat. Sie kommt
+fertig aus `/healthz` (`hosts[].series_node`); die Summe wird in
+`ripple/stats.py:node_series` **einmal** gerechnet und auf der Seite nicht
+nachgeholt. `total = n · rate` je Modell bleibt, wo es war — in der Reihe des
+Modells, aus der `rate_h(n)` seine Preise liest.
 
-Beide kommen fertig aus `/healthz` (`hosts[].series`); `total = n · rate` wird in
-`ripple/stats.py` **einmal** gerechnet und auf der Seite nicht nachgeholt. `n`
-selbst bekommt keine Linie: es ist der Quotient der beiden, und der steht in der
-Karte daneben (`inflight` / `thread slots`).
+Die zweite Linie ist weg, und mit ihr die Tabelle der zwei Stricharten. Was an
+ihre Stelle getreten ist, ist **keine** Ersatzlinie, sondern eine Lücke und ein
+Wort:
+
+- **Eine Lücke, wo ein Bucket keine Rate hat.** Hat der Knoten in einem Bucket
+  gearbeitet, aber für keines der Modelle eine Rate (`total` ist `null`,
+  `n` nicht), dann ist dort kein Punkt — dieselbe Regel wie bei einer fehlenden
+  Probe. Gezeichnet wird der Stift abgesetzt, nicht eine Null.
+- **Das Wort in der Zelle darüber.** `unvollständig` (ein Modell lief ohne
+  Rate), `arbeitet, Rate unbekannt` (keine Rate, aber Arbeit) oder `gehalten`
+  (die letzte Rate wurde über eine laufende Generation hinweg getragen) sagen,
+  was die Linie an dieser Stelle verschweigt. Die Fläche trägt keinen Tooltip;
+  ein Zustand auf ihr wäre unerklärt, und der Zustand gehört zur Zahl.
 
 **Was die Form heißt**
 
 | Bild | Lesart |
 |---|---|
-| die Linien spreizen sich | Nebenläufigkeit ist gestiegen: die Summe wächst, die Rate je Strom fällt — Batching, kein Fehler |
-| beide springen zusammen | Last ist angekommen |
-| beide springen, `n` unverändert | ein Rebalance hat stattgefunden — das ist der Fahrtenschreiber |
-| beide fallen, `n` unverändert | der Knoten ist langsamer geworden aus einem Grund außerhalb von RIPPLE: Speicherdruck, Wärme, ein fremder Prozess |
-| Summe flach, Rate je Strom fallend | Ströme stapeln sich ohne Gewinn — genau der Fall, für den #80 (der Optimierer) existiert |
+| die Linie springt | Last ist angekommen oder gegangen |
+| die Linie springt, `n` unverändert | ein Rebalance hat stattgefunden — das ist der Fahrtenschreiber |
+| die Linie fällt, `n` unverändert | der Knoten ist langsamer geworden aus einem Grund außerhalb von RIPPLE: Speicherdruck, Wärme, ein fremder Prozess |
+| die Linie flach, `inflight` steigt | Ströme stapeln sich ohne Gewinn — genau der Fall, für den #80 (der Optimierer) existiert |
+| die Linie springt nach oben, ohne dass mehr Arbeit da ist | ein Modellwechsel: ein leichtes Modell liefert mehr tok/s bei gleicher Last (siehe „Warum die Summe") |
 
 **Die Lücke bleibt eine Lücke.** Ein Bucket ohne Probe ist im Vertrag `null`, und
 `null` setzt beim Zeichnen den Stift ab: der nächste echte Punkt beginnt einen
 neuen Teilpfad (`M`), es gibt keine gerade Verbindung über die Lücke und keine
 Interpolation. Ein Neustart leert den Ringpuffer; die Kurve beginnt dann neu,
 statt einen Absturz zu behaupten, den es nicht gab. Dieselbe Regel gilt für eine
-fehlende oder leere `series`: die Karte zeichnet **nichts** — kein leerer Rahmen,
-keine Nulllinie.
+fehlende oder leere `series_node`: die Karte zeichnet **nichts** — kein leerer
+Rahmen, keine Nulllinie.
+
+Zwei Zustände, die von außen gleich aussehen, brauchen zwei Sätze, und deshalb
+zwei ids: ein wirklich leeres Fenster sagt `fleet.series_empty` („keine Messung
+seit dem Neustart"), ein Fenster mit Proben und ohne eine einzige Rate sagt
+`fleet.series_no_rate` („keine Rate im Fenster"). Der zweite Fall ist der
+Knoten, der arbeitet — ihn als leer zu beschriften wäre die Unwahrheit, die
+diese Änderung beseitigt.
 
 Welche Rate überhaupt als Probe zählt, steht unter *Was ein blinkender Punkt
 verspricht*: nur eine, die in den letzten 60 s gemessen wurde.
 
-**Achse, Maßstab, Höhe.** Beide Linien teilen eine lineare Skala von 0 bis zum
+**Achse, Maßstab, Höhe.** Die Linie hat eine lineare Skala von 0 bis zum
 höchsten Wert des Fensters; es gibt kein Gitternetz und keine Skalenstriche.
 Beschriftet ist nur, was eine Zahl trägt: die Einheit `tok/s` links oben und das
 Fenster rechts (`15 min`, bei krummen Fenstern `90 s`). Der Spitzenwert wird
-nicht gedruckt — die Zahl für „jetzt" steht in den zwei tok/s-Zellen der Karte
+nicht gedruckt — die Zahl für „jetzt" steht in der tok/s-Zelle der Karte
 direkt darüber, und die Grafik ist die Form, nicht die Tabelle. Der Block ist
 **60 px** hoch (14 px Kopfzeile mit Einheit, Legende und Fenster + 46 px Fläche);
 mit 2 px Abstand darüber belegt er 62 px — 6 px mehr als die 56 px aus #83. Die
 46 px sind #145: 34 px war die Höhe, die der Tab „ohne zu wachsen" hatte, aber bei
-einem Verhältnis von 1,5 zwischen den zwei Reihen lagen sie 8 px auseinander, und
-die Trennung war nicht ablesbar.
+zwei Reihen im Verhältnis 1,5 lagen sie 8 px auseinander, und die Trennung war
+nicht ablesbar. Mit einer Reihe trägt die Höhe die Form allein; sie bleibt, weil
+46 px die Höhe ist, in der eine Flanke überhaupt als Flanke zu lesen ist.
 
 **Die Null ist die Trennlinie der Karte (issue #145).** Die Fläche hat kein
 unteres Padding mehr; ihre Unterkante ist die `border-top` des Fußes. Vorher lagen
@@ -994,39 +1096,87 @@ Verkehr" das richtige Bild ist. Dieselbe Linie ist einen Ton heller als die
 übrigen (`--line-2` statt `--line`), damit sie als Achse liest und nicht als
 Dekoration.
 
-**Graustufen.** Die Strichart trägt die Aussage, nicht die Farbe: `total` ist
-durchgezogen, `per_thread` gestrichelt (`stroke-dasharray: 4 3`), und die Marke
-in der Legende hat dasselbe Muster wie die Linie, die sie nennt. In Graustufen
-und für Rot-Grün-Schwäche bleiben die beiden unterscheidbar; die Farbe
-(`--load` gegen `--fg-3`) ist die zweite, leisere Auskunft.
+**Eine Linie, eine Farbe.** Mit der zweiten Linie ist die Strichart als Träger
+einer Aussage weggefallen: es gibt nichts mehr zu unterscheiden, also ist die
+Linie durchgezogen (`--load`, 1,5 px, `non-scaling-stroke`), und das Muster in
+der Legendenmarke ist dasselbe wie die Linie, weil es nur eine gibt. Die
+Graustufen-Frage, die #83 gestellt hat, stellt sich damit nicht mehr — sie war
+die Folge zweier Linien, nicht eine Eigenschaft der Kurve. Die Wartungsfarbe,
+die vorher an der zweiten Linie und an der Zelle `tok/s je Thread` hing, steht
+auf keinem Datenelement der Karte mehr; was sie sagte, sagt das Zustandswort
+neben der Zahl.
 
-**Gezeichnet wird das Modell der Karte.** `hosts[].series` ist je Modell ein
-Eintrag, weil sich `rate(n)` je Modell unterscheidet. Die Karte zeichnet den
-Eintrag des Modells, dessen Rate in ihren zwei tok/s-Zellen steht; hat sie keine
-Messung, den ersten Eintrag — dann ist die Kurve die einzige Auskunft über den
-Knoten.
+**Gezeichnet wird der Knoten.** `hosts[].series` bleibt je Modell ein Eintrag,
+weil sich `rate(n)` je Modell unterscheidet und `rate_h(n)` seine Preise aus
+dieser Reihe liest. Die Karte zeichnet aber nicht mehr einen dieser Einträge,
+sondern `hosts[].series_node` — die Summe über die Modelle, die der Knoten im
+Bucket gefahren hat. Damit gibt es keine Wahl mehr, die man falsch treffen kann:
+kein „das Modell der Karte", kein Rückfall auf den ersten Eintrag, wenn die
+Karte keine Messung hat.
+
+**Warum die Summe, und warum keine Farbe je Modell.** Durchsatz ist über Modelle
+**additiv**: wenn A mit 60 tok/s dekodiert und B mit 30, dann hat der Knoten in
+dieser Sekunde 90 Token produziert. Genau das fragt „wie beschäftigt ist dieser
+Knoten", und es ist die einzige Zahl auf der Karte, die von der Maschine handelt
+und nicht von einem Modell, das nirgends genannt ist.
+
+Was die Summe **nicht** ist, gehört daneben geschrieben, weil die Zahl sonst
+mehr verspricht, als sie hält: sie ist kein Maß für **Last**. Ein Token eines
+400-GB-Modells und ein Token eines 9B-Modells sind nicht dieselbe Arbeit, und
+ein Modellwechsel bewegt die Summe in die falsche Richtung — DeepSeek fällt von
+40 auf 30 tok/s, während eine Qwen-Anfrage 100 tok/s beisteuert, und die Summe
+**steigt**, obwohl die schwere Arbeit 25 % langsamer geworden ist. Die Summe
+misst erzeugten Text, nicht ausgelastete Maschine.
+
+Eine Farbe je Modell auf der gemeinsamen Fläche wurde erwogen und verworfen.
+Farbe trägt auf dieser Seite Zustand, nie Identität (§3), und eine Farbe je
+Modell würde genau das tun: sie wäre der einzige Träger einer Aussage, die keine
+Zustandsaussage ist. Dazu der praktische Teil: im Leerlauf stapelten sich eine
+flache Linie je geladenem Modell auf der Nulllinie — mehrere Linien, die alle
+dasselbe sagen, und keine, die man auseinanderhalten kann, weil sie
+übereinanderliegen. Die Zuordnung Modell → Rate steht dort, wo das Modell einen
+Namen hat: in der Verteilung.
+
+**Warum der Fahrtenschreiber vorerst bleibt und was ihn ablösen würde.** Die
+ehrliche Kurve der **Last** ist Nebenläufigkeit gegen `max_inflight`: eine Zahl
+von Strömen, keine Rate. Sie ist die einzige Größe auf dieser Karte, die weder
+`gehalten` noch eine Schätzung braucht — `n` ist gezählt, nicht hochgerechnet —,
+sie geht bei einer ersten Anfrage nicht leer aus, und sie fällt bei einem
+Modellwechsel nicht um 80 %, weil sie nicht von tok/s abhängt. Sie ist trotzdem
+**nicht** Teil dieser Änderung, und zwar nicht aus Zeitmangel: sie ändert, *was*
+die Kurve ist — die Einheit, die Skala (0 bis `max_inflight`), die Lesart und
+den Vergleich mit der Zelle darüber. Das ist eine Produktentscheidung mit eigener
+Issue (Follow-up A), kein Defekt dieser hier. Wer sie später vorschlägt, soll
+den Grund hier finden und nicht den Eindruck, die Summe sei aus Versehen
+geblieben.
 
 **Warum `<svg>` und nicht `<canvas>`.** Die Karte ist eine Zeichenkette, und ein
 SVG ist Teil dieser Zeichenkette: kein zweiter Zeichenschritt nach dem Patch,
 keine Breitenmessung, kein `devicePixelRatio`, kein `ResizeObserver`.
 `width:100%` und `preserveAspectRatio="none"` folgen der Karte von selbst, und
-`vector-effect="non-scaling-stroke"` hält Strichbreite (1,5 px) und Strichmuster
-(4 px an, 3 px aus) in Pixeln — die gestrichelte Linie bleibt auch in einer
-breiten Karte gestrichelt statt gestreckt.
+`vector-effect="non-scaling-stroke"` hält die Strichbreite (1,5 px) in Pixeln —
+die Linie bleibt auch in einer breiten Karte eine Linie und wird nicht mit ihr
+in die Breite gezogen.
 
-**Die Kataloge.** Zwei ids, in allen 16 Katalogen: `fleet.series_total` und
-`fleet.series_per_thread`. Die Einheit `tok/s` und das Fenster (`min`, `s`) sind
-Einheiten der Achse und bleiben unübersetzt.
+**Die Kataloge.** Eine id für die Linie, in allen 16 Katalogen:
+`fleet.series_total`. `fleet.series_per_thread` bleibt im Katalog, aber die
+Karte liest es nicht mehr — die Verteilung braucht es je Modell. Dazu die ids
+der Zustandswörter, die die Zelle tragen kann (`fleet.rate_held`,
+`fleet.rate_unrated`, `fleet.rate_busy_unknown`) und die zwei Sätze für ein
+Fenster ohne Rate (`fleet.series_no_rate` gegen `fleet.series_empty`). Die
+Einheit `tok/s` und das Fenster (`min`, `s`) sind Einheiten der Achse und bleiben
+unübersetzt.
 
 **Der Zeiger auf der Fläche (issue #102).** Die Fläche ist 46 px hoch (34 px bis
 #145); eine y-Achse wäre dort kleiner als ihre Beschriftung. Der Zeiger ersetzt
-sie: er nennt **beide** Zahlen des Buckets, auf den er zeigt — `total` und
-`per_thread` —, und zwar in der Kopfzeile, in den zwei Legendenmarken, die
-ohnehin dort stehen. Kein Kasten über der Fläche (er verdeckte genau die Form,
-nach der man fragt), kein neues Wort: die zwei ids der Legende sind die zwei ids
-des Readouts, und beim Verlassen steht die Legende wieder da. Die Marke behält
-ihr Muster (durchgezogen/gestrichelt), die Zahl steht daneben in tabellarischen
-Ziffern; der Kopf ist 14 px hoch und bleibt es, also springt nichts.
+sie: er nennt **eine** Zahl — `total` des Buckets, auf den er zeigt —, und zwar
+in der Kopfzeile, an der einen Legendenmarke, die ohnehin dort steht. Kein
+Kasten über der Fläche (er verdeckte genau die Form, nach der man fragt), kein
+neues Wort: die id der Legende ist die id des Readouts, und beim Verlassen steht
+die Legende wieder da. Die Zahl steht in tabellarischen Ziffern; der Kopf ist
+14 px hoch und bleibt es, also springt nichts. Das Zustandswort steht **nicht**
+hier, sondern in der Zelle darüber: es ist ein Satz über die Zahl, und die
+Fläche hat für einen Satz keinen Platz.
 
 Ein 1-px-Fadenkreuz im gedämpften Vordergrundton (`--fg-3`, `non-scaling-stroke`)
 zeigt die x-Position, nicht den Wert. Die Rechnung ist eine Abbildung, keine
@@ -1048,8 +1198,8 @@ Regel wie `showDim` und `loadHideIdle`). Ein Fadenkreuz, das nur einmal ins SVG
 geschrieben wird, wäre zweimal pro Sekunde weg. Der Zeiger wird auf
 Dokument-Ebene gelesen, weil ein Listener am `<svg>` nach dem ersten Patch nicht
 mehr existiert; `pointerType === 'touch'` bleibt draußen — auf einem Finger gibt
-es kein Hovern, und das `aria-label` nennt unverändert die letzten Werte beider
-Reihen.
+es kein Hovern, und das `aria-label` nennt unverändert den letzten Wert der
+Reihe.
 
 ### Modelltabelle
 
@@ -1138,8 +1288,9 @@ Kombinationen stehen in `docs/model-policy.md`, *The combinations*.
 | Kennzahl | Definition | Quelle |
 |---|---|---|
 | **Zielanteil** | Soll-Anteil an den Thread-Slots nach Gewichtung (3 : 2). | `/healthz → threads.target_share` |
-| **Ist-Anteil** | Tatsächlicher Anteil an den belegten Thread-Slots, gerade jetzt. Die Spaltenüberschrift heißt `Thread-Anteil` (#91), weil der Wert Threads zählt und nicht Requests. | `/healthz → threads.actual_share` |
-| **Abweichung** | Ist minus Ziel in Prozentpunkten. | `berechnet aus threads.actual_share − target_share` |
+| **Ist-Anteil** | Tatsächlicher Anteil **dieses Modells** an seinen eigenen gebundenen Thread-Slots, gerade jetzt — roh gezählt, wie die Zeile `N von M Slots` daneben. Die Spaltenüberschrift heißt `Thread-Anteil` (#91), weil der Wert Threads zählt und nicht Requests; seit #238 ist der Bezug das Modell, nicht die Flotte. | `/healthz → threads.model_share[<model>][<host>]` |
+| **Abweichung** | Ist minus Ziel in Prozentpunkten. | `berechnet aus threads.model_share − target_share` |
+| **Flottenzeile** | Einmal über den Blöcken: alle gebundenen Slots der Flotte, ihr Ist- und ihr Ziel-Anteil je Knoten — die Zahl, die vorher in jedem Block stand. | `/healthz → threads.actual_share, threads.active, hosts[].max_threads` |
 | **Requests im Fenster** | Anfragen, die RIPPLE in diesem Fenster für dieses Modell an diesen Knoten geschickt hat — die zweite, ehrliche Zahl neben dem Slot-Anteil. Sie bleibt sichtbar, wenn kein Thread gebunden ist. | `/healthz → hosts[].requests_by_model`, `requests_window_seconds` |
 | **Arbeitsanteil** | Anteil an den Token, die die Knoten für dieses Embedding- oder Rerank-Modell im Fenster gemeldet haben (`usage.total_tokens` je Knoten und Modell aufsummiert); nur wenn `dashboard.utility_share: work` gesetzt ist, sonst Anfrageanteil. Die Spaltenüberschrift heißt `Work share`, die Note darunter nennt die Einheit (`12 480 tokens`). | `/healthz → hosts[].work_by_model`, `work_by_model`, `requests_window_seconds` |
 | **keine Arbeitsdaten im Fenster** | Steht bei `utility_share: work`, wenn die Knoten im Fenster keine Token für dieses Modell gemeldet haben: der Block fällt auf den Anfrageanteil zurück und sagt es. | `berechnet aus hosts[].work_by_model, hosts[].requests_by_model` |
@@ -1217,7 +1368,7 @@ TTL-Verhalten: `/healthz → threads.registry[]` trägt `idle_seconds`, `turns` 
 
 **Die Aufteilung steht im Tooltip, nicht in der Zelle.** Die Karte eines Knotens
 zeigt in der Zelle weiter **eine** Angabe — belegte Slots / maximale Slots. Wie
-sich die Slots aufteilen (`1 arbeitend · 2 ruhend · 1 still`), steht im Tooltip:
+sich die Slots aufteilen (`1 arbeitend · 2 ruhend · davon 1 still`), steht im Tooltip:
 eine zweite Zahl in einer 150-px-Zelle bricht das Layout in der Hälfte der
 Sprachen. Dieselbe Regel wie überall auf der Seite — eine Angabe in der Zelle,
 die Aufschlüsselung im Tip.
@@ -1238,7 +1389,15 @@ laufenden Anfrage wegzuziehen ist genau das, was die Reservierung verhindert.
 Der Preis steht im Tooltip — der Prefix-Cache ist nicht wiederherstellbar, die
 nächste Anfrage zahlt den Prefill.
 
-### Auslastung je Host (2.1, issue #33)
+### Last (Knoten, API, Modelle) (2.1, #33, #208, #240)
+
+Die Sektion heißt seit #240 nach allen drei Tabellen, die sie rendert: der Balken
+und die Arbeitstabelle je **Knoten**, die Tabelle je **API-Schlüssel** (#208) und
+die Tabelle je **Modell** (#240). Vorher hieß sie `Load per host` — das war der
+Name der ersten Tabelle, und die zweite stand damit unter einer Überschrift, die
+sie nicht nannte. Jede der drei Tabellen trägt jetzt ihre eigene Unterzeile
+(`load.by_host`, `load.by_token`, `load.by_model`); keine ist mehr der Titel der
+Sektion.
 
 Ein Balken je Knoten (die fünf Zustände als Segmente), darunter die Legende,
 dann die Arbeitstabelle, darunter die Gegenprobe. Die Zeit ist **exklusiv**:
@@ -1376,6 +1535,56 @@ verloren beim Neustart, vom Reset nicht erfasst und voller `/v1/models`-Abfragen
 `sum(keys[].requests) == total.requests` —, solange die Flotte im Fenster nicht
 gewechselt hat: jede beantwortete Anfrage wird genau einmal gezählt. Ein Test
 hält das fest.
+
+### Last je Modell (2.1, issue #240)
+
+Die dritte Tabelle derselben Sektion, in derselben Bauform: Unterzeile, Kopf,
+Zeilen, Summenzeile mit `group-start`, dasselbe Fenster (`load.since`,
+`load.window_seconds`), dieselbe Leerzeile — ohne Daten keine Tabelle und keine
+Unterzeile. Sie beantwortet die Frage, die weder die Knoten- noch die
+Schlüsseltabelle beantwortet: **welches Modell trägt die Last.**
+
+**Spalten: `Modell · RQ · Token · tok/s`.** Nicht `RQ · PTK · CTK`. Der Grund
+ist gemessen, nicht gewählt: `_work_by_model` (`ripple/proxy.py`) summiert die
+`total_tokens`, die ein Knoten je Antwort meldet — wie viel davon Prompt und wie
+viel Completion war, weiß niemand **je Modell**. Die Aufteilung gibt es nur je
+Knoten (`load.hosts[].prompt_tokens, completion_tokens`). Eine Modellspalte
+`PTK` müsste also den Knoten-Anteil auf die Modelle verteilen: eine erfundene
+Zahl in einer Tabelle, die sonst nur Gezähltes trägt. Die Spalte heißt deshalb
+`Tokens` (in `Mtok`, wie die zwei Tokenspalten darüber) und die Auslassung steht
+im Kommentar über der Tabelle.
+
+**Kein Balken.** Leerlauf, Lädt, Prefill und Decode sind Zustände eines
+**Knotens** über die Zeit; eine Aufteilung von Knoten-Zeit auf ein Modell gäbe
+es nur als Schätzung. Die einzige Zeitaussage, die je Modell gemessen wird, ist
+die Rate — sie steht als Zahl in der letzten Spalte, und die Unterzeile nennt
+das **Alter des Buckets**, aus dem sie stammt (`neuester Bucket, 5 s alt`).
+
+**Summe über die Knoten, nicht eine Zeile je (Modell, Knoten).** Ein Modell
+läuft auf beiden Knoten; zwei Zeilen je Modell wären zwei halbe Antworten auf
+eine Frage, die eine ganze verdient. Die Buckets sind absolut zeitgeschnitten
+(`stats.bucket_index`, `epoch // bucket_s`), also liegt Index *i* auf jedem
+Knoten im selben 5-s-Fenster: die Rate ist die Summe **eines** Buckets über die
+Knoten, keine Summe über verschiedene Zeitpunkte. Ein Modell ohne Anfragen im
+Fenster bekommt keine Zeile — abwesend, nicht `0`, dieselbe Regel wie in der
+Verteilung.
+
+| Kennzahl | Definition | Quelle |
+|---|---|---|
+| **RQ** | Anfragen dieses Modells im Fenster, über die Knoten summiert. | `/healthz → hosts[].requests_by_model` |
+| **Token** | Vom Knoten gemeldete `total_tokens` **jeder** beantworteten Anfrage, über Fenster und Knoten summiert, in `Mtok`. | `/healthz → hosts[].tokens_by_model` |
+| **tok/s** | Durchsatz dieses Modells über die Knoten summiert, aus **einem** 5-s-Bucket (dem neuesten mit einer Rate). `~` = aus dem letzten Abschluss übernommen, `≥` = Summe, der ein Modell ohne Rate fehlt, `—` = keine Rate im Fenster. | `/healthz → hosts[].series[].total` |
+
+**Zwei Token-Reihen, weil es zwei Fragen sind (08.12.2026).** `work_by_model`
+zählt nur Embedding- und Rerank-Antworten — das ist der Arbeitsanteil aus #202,
+der Nutzarbeit gegen Chat wiegt. Die Lasttabelle je Modell listet dagegen die
+Chat-Modelle und stand deshalb bei jedem von ihnen auf `—`, während die Anfragen
+daneben gezählt wurden: die Flotte des Betreibers ist Chat, und fast alles davon
+gestreamt. `tokens_by_model` ist die zweite Reihe — jede beantwortete Anfrage mit
+`usage.total_tokens`, aus dem gepufferten **und** dem gestreamten Pfad. Die
+Reihe zu erweitern statt eine zweite anzulegen hätte den Arbeitsanteil still in
+„alle Token" umdefiniert; zwei Fragen, zwei Reihen, zwei Quellenangaben in den
+Tooltips.
 
 ### Zwei Fristen, die herunterzählen (issue #34)
 

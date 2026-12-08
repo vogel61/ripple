@@ -118,6 +118,15 @@ def _build_wheel(python: str, workdir: pathlib.Path) -> tuple:
         shutil.copy2(ROOT / name, src / name)
     shutil.copytree(ROOT / "ripple", src / "ripple",
                     ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    # `docs/glossary.json` is a data file of the wheel (issue #226): the page at
+    # `/glossary` renders it, `docs/` is not part of the import package, and
+    # `[tool.setuptools.data-files]` names it — so the build reads it and the
+    # copy has to carry it, exactly as the real `pip wheel .` reads it from the
+    # checkout. Since #241 the translations are data files too, and the glob in
+    # `pyproject.toml` only sees what is in this copy.
+    (src / "docs").mkdir()
+    for glossary in sorted((ROOT / "docs").glob("glossary*.json")):
+        shutil.copy2(glossary, src / "docs" / glossary.name)
 
     env = dict(os.environ,
                PIP_NO_INDEX="1",
@@ -184,6 +193,19 @@ def test_wheel_ships_every_dashboard_asset(wheel_names: set) -> None:
         assert required in wheel_names, required
 
 
+def test_wheel_ships_the_glossary_data_file(wheel_names: set) -> None:
+    """`/glossary` renders `docs/glossary.json` (#226); the wheel must carry it.
+
+    `docs/` is not part of the import package, so the file travels as a data
+    file (`[tool.setuptools.data-files]`) and lands under `share/ripple/` at
+    install time — the path `ripple/glossary_page.py` looks at when the
+    checkout's copy is gone. A wheel without it serves a 500 behind the header's
+    Glossar button, which is the one failure this page cannot show.
+    """
+    assert [name for name in wheel_names
+            if name.endswith("share/ripple/glossary.json")], sorted(wheel_names)
+
+
 def test_wheel_metadata_declares_python_floor_and_dependencies(metadata: str) -> None:
     lines = metadata.splitlines()
     assert "Name: ripple-proxy" in lines
@@ -215,6 +237,20 @@ def test_wheel_declares_the_ripple_console_script(wheel: pathlib.Path,
     assert f"Version: {ripple.__version__}" in metadata.splitlines()
 
 
+def test_wheel_ships_every_glossary_translation(wheel_names: set) -> None:
+    """#241: a translated page is a data file like the English one.
+
+    `ripple/glossary_page.py` looks for `share/ripple/glossary.<lang>.json`
+    beside the English file; a wheel that carries only `glossary.json` serves
+    English under every language's heading, marked as untranslated — honest,
+    but not what the translation is for.
+    """
+    translations = sorted(path.name for path in (ROOT / "docs").glob("glossary.*.json"))
+    assert translations, "no translation on disk"
+    for name in translations:
+        assert [n for n in wheel_names if n.endswith("share/ripple/" + name)], name
+
+
 def test_pyproject_declares_entry_point_and_python_floor() -> None:
     """The source of truth itself — the wheel checks above are the effect."""
     try:
@@ -223,9 +259,12 @@ def test_pyproject_declares_entry_point_and_python_floor() -> None:
         pytest.skip("tomllib is 3.11+; the wheel metadata tests cover this on 3.9")
 
     with open(ROOT / "pyproject.toml", "rb") as handle:
-        project = tomllib.load(handle)["project"]
+        pyproject = tomllib.load(handle)
+    project = pyproject["project"]
     assert project["requires-python"] == ">=3.9"
     assert project["scripts"] == {"ripple": "ripple.__main__:main"}
     assert project["name"] == "ripple-proxy"
     assert project["dynamic"] == ["version"]
     assert "version" not in project
+    # #241: the translations travel with the English glossary
+    assert "docs/glossary.*.json" in pyproject["tool"]["setuptools"]["data-files"]["share/ripple"]

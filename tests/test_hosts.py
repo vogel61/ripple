@@ -21,10 +21,13 @@ from __future__ import annotations
 
 import logging
 
+import pytest
+
 from ripple.config import HostConfig, PlacementConfig
 from ripple.curve import CurveStore
 from ripple.hosts import (CURVE_FLUSH_SECONDS, CURVE_MIN_BUCKETS, PHASE_PP, PHASE_TG,
                           RATE_MAX_AGE_SECONDS, HostRuntime)
+from ripple.stats import series_entry, series_path
 
 from tests.support import (closed_port, host_config, host_row, make_config,
                            stub_model_loaded)
@@ -354,6 +357,43 @@ def test_capability_rate_survives_a_restart(tmp_path):
     assert h.series_ring.points() == []
     assert h.capability_rate("qwen") == 77.4
     assert h.relative_load("qwen") == 0.1641
+
+
+def test_the_curve_names_the_newest_stamp_of_the_levels_in_force(tmp_path):
+    """#223: one scalar — the newest `measured_at` behind the levels, or `None`.
+
+    The card prints `1–4 parallel` and, after a restart, "no measurement since
+    the restart": without an age the operator cannot tell a five-minute curve
+    from a two-day one. The answer is the newest stamp of the levels `curve()`
+    has, never the per-level rates — `/healthz` is polled every 2 s and does
+    not need the store.
+    """
+    path = tmp_path / "curve.json"
+    before = CurveStore(path)
+    before.record("N", "qwen", 1, 77.4, 6, measured_at="2026-12-05T09:00:00Z")
+    before.record("N", "qwen", 2, 60.0, 6, measured_at="2026-12-05T10:00:00Z")
+    assert before.save() is True
+
+    h = _bare_host()                    # a fresh process: empty ring, same file
+    h.curve_store = CurveStore.load(path)
+
+    assert h.curve_levels() == [1, 2]
+    assert h.curve_measured_at() == "2026-12-05T10:00:00Z"
+    # per model: the same question about that model's levels alone
+    assert h.curve_measured_at("qwen") == "2026-12-05T10:00:00Z"
+    assert h.curve_measured_at("deepseek") is None
+
+
+def test_without_a_curve_the_stamp_is_none_and_not_a_made_up_now():
+    """No curve, no date: `None`, not the moment the question was asked.
+
+    The page draws no sub-label for `None`, and an invented "now" would claim a
+    measurement that does not exist — the same rule as `capability_rate`.
+    """
+    h = _bare_host()
+
+    assert h.curve_levels() == []
+    assert h.curve_measured_at() is None
 
 
 def test_a_tick_files_the_rings_curve_into_the_store(tmp_path):
@@ -1077,6 +1117,31 @@ async def test_healthz_says_false_null_and_empty_for_a_plain_host(
     assert row["identity_ok"] is True
 
 
+async def test_healthz_carries_the_age_of_the_curve(
+        stub_factory, ripple_factory):
+    """#223: the host row names when its levels were measured — `null` without one.
+
+    Two states, because the page draws nothing in the second: a node whose store
+    holds levels answers the newest `measured_at` (ISO 8601, one scalar), a node
+    without a curve answers `null` rather than a stamp it did not measure. The
+    row carries no per-level rates — `/healthz` is polled every 2 s.
+    """
+    a = stub_factory(models=[stub_model_loaded("m1")])
+    harness = await ripple_factory(_one_host(a))
+    host = harness.host("A")
+
+    row = host_row(await harness.healthz(), "A")
+    assert row["curve_levels"] == []
+    assert row["curve_measured_at"] is None
+
+    harness.ripple.fleet.curves.record(
+        host.curve_key(), "m1", 1, 41.0, 4, measured_at="2026-12-05T10:00:00Z")
+
+    row = host_row(await harness.healthz(), "A")
+    assert row["curve_levels"] == [1]
+    assert row["curve_measured_at"] == "2026-12-05T10:00:00Z"
+
+
 # ---------------------------------------------------------------------------
 # 8. A non-streaming request leaves `pp` when its prefill is over (issue #211)
 #
@@ -1188,17 +1253,29 @@ def test_the_phase_counters_do_not_leak_over_many_cycles() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 9. The ring files only fresh rates (issue #211)
+# 9. The ring files only fresh rates — held, never claimed as measured (#211)
 #
 # `tg_tps` is an EMA fed at completion. A model running one long non-streaming
 # generation has a rate from the last *finished* request, and `_sample_series`
 # filed it every tick as if it were a measurement of this bucket — three clean
 # buckets made it a level, and since #210 `_flush_curve()` persisted it with
-# `source=live`. The rate is now only sampled while it is younger than
-# `RATE_MAX_AGE_SECONDS`; `n` alone is still a sample, like `n = 0`.
+# `source=live`. Since #211 the rate counts as a measurement only while it is
+# younger than `RATE_MAX_AGE_SECONDS`; since #219 a stale one is not dropped
+# while a stream runs but filed as *held*, so the chart draws it and the curve
+# still does not.
 # ---------------------------------------------------------------------------
-def test_a_stale_ema_files_n_but_no_rate() -> None:
-    """The 68-minute generation: `n = 1`, no rate, and no level in the store."""
+def test_a_stale_ema_is_held_and_never_a_measurement() -> None:
+    """A stale EMA beside a running stream: `n` **and** a held rate (issue #219).
+
+    Until #219 this test asserted the opposite — "`n = 1`, no rate, and no level
+    in the store" — because a rate older than `RATE_MAX_AGE_SECONDS` is not a
+    measurement, and dropping it was the honest answer while the chart had no
+    way to say "carried over". It does now (`held`), and the hole it drew was
+    the defect of #219: a 90 s turn — most agent turns — vanished from the
+    solid line for as long as it ran. #211's claim is kept by the *mark*, not
+    by the gap: `total` is drawn as a lower bound, `per_thread` stays `None`,
+    and no level reaches the curve or the store.
+    """
     import time
 
     h = _bare_host()
@@ -1211,15 +1288,19 @@ def test_a_stale_ema_files_n_but_no_rate() -> None:
 
     entry = h.series_ring.digest(10, now=base)[0]
     assert entry["n"][-1] == 1, "the stream is real and must be drawn"
-    assert entry["per_thread"][-1] is None, "but no rate was measured for it"
-    assert entry["total"][-1] is None, "a gap, not a zero"
+    assert entry["total"][-1] == 25.0, "n · the last measured rate — a lower bound"
+    assert entry["held"][-1] is True, "and the payload says it was not measured here"
+    assert entry["per_thread"][-1] is None, "a per-stream rate needs a completion"
     assert h.curve_levels("qwen") == []
+    assert h.series_ring.points(10, now=base) == []
 
-    # Just inside the bound the same EMA is still a measurement.
-    h.metrics["qwen"]["measured_at"] = base - RATE_MAX_AGE_SECONDS + 1
-    h._sample_series(now=base)
-    entry = h.series_ring.digest(10, now=base)[0]
+    # Just inside the bound the same EMA is still a measurement — in its own
+    # bucket, so the mark is the freshness and not a mean of the two samples.
+    h.metrics["qwen"]["measured_at"] = base + 6 - (RATE_MAX_AGE_SECONDS - 1)
+    h._sample_series(now=base + 6)
+    entry = h.series_ring.digest(10, now=base + 6)[0]
     assert entry["per_thread"][-1] == 25.0
+    assert entry["held"][-1] is False
 
 
 def test_a_stale_rate_cannot_become_a_curve_level(tmp_path) -> None:
@@ -1268,3 +1349,131 @@ def test_a_fresh_rate_is_still_sampled_and_still_priced() -> None:
     entry = h.series_ring.digest(10, now=base)[0]
     assert entry["per_thread"][-1] == 77.4
     assert h.curve_levels("qwen") == [1]
+
+
+# ---------------------------------------------------------------------------
+# 10. A stream longer than the rate window holds its last rate (issue #219)
+#
+# `tg_tps` is fed at completion, so one turn decodes for minutes without
+# measuring a rate. Past `RATE_MAX_AGE_SECONDS` every tick was rate-less and
+# `series_entry` turned that into `total = null`: the solid line tore for 215 s
+# on alpha and 285 s on beta on 2026-12-07, each hole ending exactly when
+# the stream did. `n` is measured the whole time, so `n · the last measured
+# rate` is a lower bound the operator can act on — `total` is drawn and marked
+# held, `per_thread` stays a gap (a per-stream rate without a completion is a
+# claim nobody can make), and the curve ignores the held buckets.
+# ---------------------------------------------------------------------------
+TICKS = range(0, 91, 10)          # the shipped probe: every 10 s into 5 s buckets
+
+
+def test_a_ninety_second_stream_leaves_no_hole_in_total() -> None:
+    """The reported picture: one 90 s turn, and the solid line holds.
+
+    Sampled the way the shipped tick samples it, with the last measurement
+    taken just before the stream started: the first six probes are fresh
+    measurements, the last four are held. `total` carries every bucket the
+    probe filled, so `series_path` draws one unbroken line; `per_thread` is a
+    gap after the rate goes stale, and that gap is longer than the renderer's
+    hold, so the dashed line still ends where the claim would have to be made.
+    """
+    import time
+
+    h = _bare_host()
+    base = time.time()
+    h.metrics["qwen"] = {"tg_tps": 41.0, "tg_samples": 9, "measured_at": base - 1}
+    h.phases["qwen"] = {"tg": 1}
+    for tick in TICKS:
+        h._sample_series(now=base + tick)
+
+    entry = h.series_ring.digest(95, now=base + 90)[0]
+    counts = entry["n"]
+    filled = [i for i, count in enumerate(counts) if count is not None]
+    assert filled == [0, 2, 4, 6, 8, 10, 12, 14, 16, 18], "one probe per 10 s"
+
+    # No hole in `total` — and the last four points are the same number held,
+    # which is what the payload says about them.
+    assert [entry["total"][i] for i in filled] == [41.0] * len(filled)
+    assert entry["held"] == [i % 2 == 0 and i >= 12 for i in range(19)]
+
+    # The dashed line keeps tearing: measured up to bucket 10, then a gap.
+    assert entry["per_thread"][:11:2] == [41.0] * 6
+    assert all(value is None for value in entry["per_thread"][11:])
+
+    x, y = (lambda i: float(i)), (lambda v: float(v))
+    solid = series_path(entry["total"], x, y)
+    dashed = series_path(entry["per_thread"], x, y)
+    assert solid.count("M") == 1 and solid.count("L") == len(filled) - 1
+    assert dashed.count("M") == 1 and dashed.count("L") == 5
+
+
+def test_a_held_rate_is_drawn_but_never_priced(tmp_path) -> None:
+    """The curve is the price of a move: it stays what was measured (#211).
+
+    Three held buckets at `n = 1` would have been a level — and since #210 a
+    level that is flushed into `curve.json` as `source=live`. `points()` leaves
+    held buckets out, so the chart shows the running stream while the optimizer
+    still knows nothing it did not measure.
+    """
+    import time
+
+    path = tmp_path / "curve.json"
+    h = _bare_host()
+    h.curve_store = CurveStore(path)
+    clock = [1_000.0]
+    h.monotonic = lambda: clock[0]
+    base = time.time()
+    h.metrics["qwen"] = {"tg_tps": 25.0, "tg_samples": 9,
+                         "measured_at": base - 3600}
+    h.phases["qwen"] = {"tg": 1}
+    for tick in TICKS:
+        h._sample_series(now=base + tick)
+
+    assert h.series_ring.digest(95, now=base + 90)[0]["held"][-1] is True
+    assert h.series_ring.points(95, now=base + 90) == []
+    assert h.curve(model="qwen") == {}
+    assert h.curve_levels("qwen") == []
+    assert h.curve_store.points("N", "qwen") == {}
+
+
+def test_an_idle_bucket_is_still_a_zero_and_never_held() -> None:
+    """#83 and #211 must survive: `n = 0` is 0.0 tok/s, not a held rate.
+
+    The stale EMA belongs to a request that has *ended*; holding it beside
+    `n = 0` would say "nothing ran here at 25 tok/s", the lie #83 removed.
+    """
+    import time
+
+    h = _bare_host()
+    base = time.time()
+    h.metrics["qwen"] = {"tg_tps": 25.0, "tg_samples": 9,
+                         "measured_at": base - 3600}
+    h._sample_series(now=base)
+
+    entry = h.series_ring.digest(5, now=base)[0]
+    assert entry["n"] == [0]
+    assert entry["total"] == [0.0]
+    assert entry["per_thread"] == [None]
+    assert entry["held"] == [False]
+
+
+def test_series_entry_marks_a_held_point_and_leaves_per_thread_a_gap() -> None:
+    """The payload half of #219: `held` is a mark on `total`, not a third line.
+
+    A held bucket keeps `total = n · rate` (a lower bound) and drops
+    `per_thread`; `n = 0` wins over a held flag, so an idle bucket stays the
+    zero of #83. All four arrays are built in one pass and cannot drift apart.
+    """
+    entry = series_entry("m", [1, 2, 0], [30.0, 31.0, 30.0],
+                         held=[True, False, True])
+
+    assert entry["total"] == [30.0, 62.0, 0.0]
+    assert entry["per_thread"] == [None, 31.0, None]
+    assert entry["held"] == [True, False, False]
+    assert (len(entry["held"]) == len(entry["n"]) == len(entry["total"])
+            == len(entry["per_thread"]) == 3)
+
+
+def test_series_entry_refuses_a_held_array_of_another_length() -> None:
+    """A ragged mark would be attributed to the wrong bucket — refuse it."""
+    with pytest.raises(ValueError):
+        series_entry("m", [1, 2], [30.0, 31.0], held=[True])

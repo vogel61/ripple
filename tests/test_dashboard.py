@@ -26,7 +26,7 @@ import re
 import shutil
 import subprocess
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 
 import pytest
 
@@ -34,7 +34,7 @@ from ripple.config import DiscoveryConfig, FIELD_HELP, PlacementConfig
 from ripple.dashboard import render_dashboard
 from ripple.proxy import (INHERITED_LABEL_REASON, QUERY_FAILED_REASON,
                           UNOWNED_LABEL_REASON, UNSUPERVISED_REASON)
-from ripple.stats import BUCKET_SECONDS, Stats, series_path
+from ripple.stats import BUCKET_SECONDS, Stats, node_series, series_path
 
 from tests.support import (StubModel, bearer, chat_body, host_config, host_row,
                            keyed_config, make_config, wait_until)
@@ -133,7 +133,11 @@ def _host(name: str, *, role: str, site: str, address: str, ceiling: int,
         "requests_by_model": {},
         # Tokens per (host, model) in the same window (issue #202): what the
         # node itself counted, the currency of `dashboard.utility_share: work`.
+        # Utility work only — that is what the work share weighs.
         "work_by_model": {},
+        # The same, for every answered request (#240): the `Tokens` column of
+        # the load table per model. Two keys because they answer two questions.
+        "tokens_by_model": {},
     }
     row.update(extra)
     return row
@@ -284,6 +288,11 @@ def _healthz() -> dict:
                   # The window (issue #91): one model with a warm thread and
                   # traffic, one that only has traffic.
                   requests_by_model={DEEPSEEK: 127},
+                  # The tokens behind those requests (#240) — the third column
+                  # of the per-model table. The two nodes add up to the fleet's
+                  # tokens for the same model.
+                  tokens_by_model={DEEPSEEK: 1_512_340},
+                  work_by_model={DEEPSEEK: 1_512_340},
                   # The measured curve (#210): all four levels, so the card
                   # reads them as one range. beta has none and shows the
                   # dash — the two states the cell has to render.
@@ -298,6 +307,11 @@ def _healthz() -> dict:
                   # The 9B model of issue #91: loaded, answering 56 requests in
                   # the window, and holding no thread — it must still have a row.
                   requests_by_model={DEEPSEEK: 24, "Qwen3.5-9B-oQ4e-mtp": 56},
+                  # Its tokens too (#240): the per-model table sorts by them,
+                  # and the two models must be distinguishable by more than
+                  # their request count.
+                  tokens_by_model={DEEPSEEK: 640_120, "Qwen3.5-9B-oQ4e-mtp": 197_519},
+                  work_by_model={DEEPSEEK: 640_120, "Qwen3.5-9B-oQ4e-mtp": 197_519},
                   metrics={DEEPSEEK: {"tg_tps": 17.5, "tg_samples": 100,
                                       "measured_at": 1_763_000_000.0}}),
         ],
@@ -1338,7 +1352,10 @@ def test_the_distribution_is_one_block_per_model(two_models, js):
     own block and the model name is that block's heading — not a row label
     inside one long block."""
     dist = two_models["parts"]["dist"]
-    blocks = re.findall(r'<div class="dist-block[^"]*" data-key="([^"]+)"', dist)
+    keys = re.findall(r'<div class="dist-block[^"]*" data-key="([^"]+)"', dist)
+    # the fleet is a block too, and it stands above the models (#238)
+    assert keys[0] == "__fleet"
+    blocks = [k for k in keys if k != "__fleet"]
     assert blocks == [DEEPSEEK, "Qwen3.5-9B-oQ4e-mtp"]
     for key in blocks:
         assert '<span class="dist-name" title="%s">%s</span>' % (key, key) in dist
@@ -1377,22 +1394,24 @@ def test_the_distribution_blocks_stand_side_by_side(css):
     assert "#dist{width:auto}" not in narrow
 
 
-def test_the_distribution_head_and_rows_share_one_six_column_raster(css):
+def test_the_distribution_head_and_rows_share_one_eight_column_raster(css):
     """Issue #91: the head gained a column (requests), so the raster has six
     tracks — and head and body must carry the *same* template, or no number
-    stands under its label.
+    stands under its label. #237 added the two rates of the model (tok/s and
+    tok/s per request), which makes eight.
 
     The widths are the measured maximum of the longest header word in the 16
     catalogs (`Csomópont` 80, `Solicitudes` 81, `Docelowy` 70, `Rzeczywisty` 88,
     `Scostamento` 94 at 12 px without tracking), which is why the sheet carries
     no `.06em` on these labels: it costs 0,72 px per character and the bar pays
-    for it.
+    for it. The two new tracks are 58 px: `152,5` in 12 px is 34 px, and `~` plus
+    one decimal is the widest the column ever gets.
     """
     row = re.search(r"grid-template-columns:\s*([^;}]+)", _rule(css, ".dist-row"))
     cols = re.search(r"grid-template-columns:\s*([^;}]+)", _rule(css, ".dist-cols"))
     assert row and cols
     assert row.group(1) == cols.group(1)
-    assert len(row.group(1).split()) == 6
+    assert len(row.group(1).split()) == 8
     assert "letter-spacing:0" in _rule(css, ".dist-cols .dc b")
 
 
@@ -2430,6 +2449,92 @@ def _dist_blocks(markup: str) -> dict[str, str]:
     return out
 
 
+def _fleet_block(markup: str) -> str:
+    """The fleet's own block — it is a block, but not a model's."""
+    assert markup.count('<div class="dist-block dist-fleet"') == 1, markup[:200]
+    return markup.split('<div class="dist-block dist-fleet"')[1].split('<div class="dist-block"')[0]
+
+
+@pytest.fixture(scope="module")
+def dist_model_share(tmp_path_factory) -> dict:
+    """A payload where the fleet and the model disagree (#238).
+
+    The fleet's slots are 50:50, and DeepSeek holds its one slot on M5 only. The
+    block used to print the fleet's 50:50 for the model; it has to print the
+    model's 100:0.
+    """
+    fx = _stub_fixture()
+    th = fx["healthz"]["threads"]
+    th["actual_share"] = {"alpha": 0.5, "beta": 0.5}
+    th["model_share"] = {DEEPSEEK: {"alpha": 1.0, "beta": 0.0}}
+    return _run_stub(tmp_path_factory.mktemp("dashboard-model-share"), fx)
+
+
+@pytest.fixture(scope="module")
+def dist_no_model_share(tmp_path_factory) -> dict:
+    """The payload of a server from before #238: no `model_share` at all."""
+    fx = _stub_fixture()
+    fx["healthz"]["threads"]["actual_share"] = {"alpha": 0.5, "beta": 0.5}
+    return _run_stub(tmp_path_factory.mktemp("dashboard-no-model-share"), fx)
+
+
+def test_the_block_reads_the_models_own_share_not_the_fleets(dist_model_share):
+    """The measured defect: DeepSeek served 46 requests on M5 and none on M3,
+    held one slot on each node, and the block read 50:50 because the fleet's 40
+    slots happened to be 20:20."""
+    block = _dist_blocks(dist_model_share["parts"]["dist"])[DEEPSEEK]
+    assert "100.0" in block            # the model's share on M5
+    assert "0.0" in block              # …and on M3
+    assert "+40.0" in block and "-40.0" in block     # 100−60, 0−40
+    # the fleet's own number must not appear inside the model's block
+    assert "50.0" not in block
+
+
+def test_the_fleet_is_one_block_of_its_own_above_the_models(dist_model_share):
+    """It is a statement about the machines, so it stands once — not in every
+    block, which is what made the old number read like the model's.
+
+    And it is a block, not a sentence: `Ist 66,7 % / 33,3 %` names no node, which
+    the operator rejected with "stell dir vor, es gibt 5 nodes" — every number
+    sits in a labelled column under its own node, like in a model block.
+    """
+    dist = dist_model_share["parts"]["dist"]
+    assert dist.count('class="dist-block dist-fleet"') == 1
+    assert dist.index('class="dist-block dist-fleet"') < dist.index('class="dist-block" data-key')
+    fleet = _fleet_block(dist)
+    rows = re.findall(r'<div class="dist-row[^"]*"[^>]*>(.*?)</div>', fleet, re.S)
+    assert len(rows) == 2
+    by_host = {re.search(r'class="dist-host"[^>]*>([^<]+)<', r).group(1): r for r in rows}
+    assert set(by_host) == {"alpha", "beta"}            # the node is named
+    # the fleet's own numbers, each in its column: Ist 50/50, Ziel 60/40
+    m5, m3 = by_host["alpha"], by_host["beta"]
+    assert "50.0" in m5 and "60.0" in m5 and "-10.0" in m5
+    assert "50.0" in m3 and "40.0" in m3 and "+10.0" in m3
+    # the block carries the same labelled columns as a model block
+    for label in ("dist.th_target", "dist.th_actual", "dist.th_delta", "dist.th_node"):
+        assert _en()[label] in fleet
+
+
+def test_the_target_column_says_it_is_the_nodes_weight(dist_model_share):
+    """There is no per-model target anywhere: `target_share` is
+    `host.weight / total_weight`. The header has to say so."""
+    block = _dist_blocks(dist_model_share["parts"]["dist"])[DEEPSEEK]
+    assert "node weight" in block
+
+
+def test_the_source_line_names_the_per_model_share(dist_model_share):
+    assert "threads.model_share" in dist_model_share["parts"]["dist"]
+
+
+def test_a_payload_without_model_share_falls_back_to_the_fleet(dist_no_model_share):
+    """An older server, or the mockup: the block must still render, with the
+    number it always had, and no `undefined` or `NaN`."""
+    dist = dist_no_model_share["parts"]["dist"]
+    block = _dist_blocks(dist)[DEEPSEEK]
+    assert "50.0" in block
+    assert "undefined" not in dist and "NaN" not in dist
+
+
 def test_the_slot_column_is_called_thread_share(rendered):
     """Issue #91: the column counts *threads*, so it says so.
 
@@ -2438,13 +2543,16 @@ def test_the_slot_column_is_called_thread_share(rendered):
     and the column beside it carries the other one.
     """
     dist = rendered["parts"]["dist"]
-    head = re.search(r'<div class="dist-cols"[^>]*>(.*?)</div>\s*<div class="dist-row"',
+    head = re.search(r'<div class="dist-cols"[^>]*>(.*?)</div>\s*<div class="dist-row',
                      dist, re.S)
     assert head, "the column head must be there even without a bound slot"
     assert _en()["dist.th_share"] == "Thread share"
     assert "Thread share" in head.group(1)
     assert _en()["dist.th_req"] in head.group(1)
     assert "900 s" in head.group(1)          # the window the column counts over
+    # #237: the two rates of the model stand beside it, each under its own word
+    assert _en()["dist.th_rate"] in head.group(1)
+    assert _en()["fleet.series_per_thread"] in head.group(1)
     assert "Share of the slots" not in dist
 
 
@@ -2563,7 +2671,7 @@ def _row_host(row: str) -> str:
 
 def _row_requests(row: str) -> str:
     """The window count of that row — the column that needs no slot."""
-    found = re.search(r'class="dval num tip"[^>]*>(\d+)<', row)
+    found = re.search(r'class="dval num tip dreq"[^>]*>(\d+)<', row)
     assert found, "no request count in %r" % row
     return found.group(1)
 
@@ -2581,7 +2689,7 @@ def test_a_resident_model_without_traffic_keeps_its_row(resident_idle):
     block = blocks[RESIDENT]
     assert "0 of 40 slots" in block
     assert "no slots bound" in block
-    rows = re.findall(r'<div class="dist-row">(.*?)</div>', block, re.S)
+    rows = re.findall(r'<div class="dist-row[^"]*"[^>]*>(.*?)</div>', block, re.S)
     assert [_row_host(r) for r in rows] == ["alpha", "beta"]
     for row in rows:
         # the sentence from `dist.no_warm_thread`, once per row — the same
@@ -2589,12 +2697,12 @@ def test_a_resident_model_without_traffic_keeps_its_row(resident_idle):
         assert row.count('class="dist-why"') == 1
         assert _en()["dist.no_warm_thread"] in row
         assert 'class="dtrack"' not in row            # no bar to fill
-        assert '<span class="dval num tip"' in row    # requests: 0
+        assert '<span class="dval num tip dreq"' in row    # requests: 0
         assert ">0</span>" in row
         assert '<span class="dval">—</span>' in row   # actual, and delta
         assert row.count('<span class="dval">—</span>') == 2
-        # the six columns of the raster are all there — the row is a normal row
-        assert row.count('<span class="dval') == 4
+        # the eight columns of the raster are all there — the row is a normal row
+        assert row.count('<span class="dval') == 6
     assert "no actual share" in dist
 
 
@@ -2639,7 +2747,7 @@ def test_a_model_with_traffic_in_the_window_keeps_its_number(resident_traffic):
     window shows its number, per node, in the same block — and the row set of the
     rule does not swallow it."""
     block = _dist_blocks(resident_traffic["parts"]["dist"])[RESIDENT]
-    rows = re.findall(r'<div class="dist-row">(.*?)</div>', block, re.S)
+    rows = re.findall(r'<div class="dist-row[^"]*"[^>]*>(.*?)</div>', block, re.S)
     per_host = {_row_host(r): _row_requests(r) for r in rows}
     assert per_host == {"alpha": "0", "beta": "56"}
 
@@ -2649,12 +2757,191 @@ def test_the_requests_column_counts_per_node_inside_the_window(rendered):
     model — so the two nodes of a block can be compared on traffic as well as on
     slots."""
     block = _dist_blocks(rendered["parts"]["dist"])[DEEPSEEK]
-    rows = re.findall(r'<div class="dist-row">(.*?)</div>', block, re.S)
+    rows = re.findall(r'<div class="dist-row[^"]*"[^>]*>(.*?)</div>', block, re.S)
     assert len(rows) == 2
     m5 = [r for r in rows if "alpha" in r][0]
     m3 = [r for r in rows if "beta" in r][0]
     assert ">127<" in m5 and ">24<" in m3
     assert "/healthz → hosts[].requests_by_model" in m5
+
+
+# -- the two rates of a model on a node (issue #237) ------------------------
+# The card no longer carries a per-request rate; the distribution does, per
+# (model, node), because there the model has a name. Both numbers come from
+# **one** bucket — the newest in which that model's entry has a `total` — and a
+# pair with no entry, or with only unrated buckets, shows `—` in both columns.
+def _dist_series_healthz() -> dict:
+    """Two models at work, with the series each row's rates are read from.
+
+    `M5` carries a measured DeepSeek entry (92,5 tok/s over 30,8 per request in
+    the newest bucket) and no Qwen entry at all; `M3` carries a **held** DeepSeek
+    entry (a total, no `per_thread`) and a Qwen entry that ran without a rate.
+    That is the whole vocabulary of the two columns on one page.
+    """
+    h = _healthz_two_models_at_work()
+    for m in h["models"]:
+        if m["id"] == "Qwen3.5-9B-oQ4e-mtp":
+            # a row on M5 too, so "no entry" and "no rate" sit side by side
+            m["hosts"].insert(0, dict(m["hosts"][0], host="alpha", threads=1,
+                                      dispatch=True))
+    h["hosts"][0]["series"] = [
+        {"model": DEEPSEEK, "bucket_s": 5, "window_s": 900,
+         "n": [2, 2, 2], "total": [61.0, 61.0, 92.5],
+         "per_thread": [30.5, 30.5, 30.8]},
+    ]
+    h["hosts"][1]["series"] = [
+        {"model": DEEPSEEK, "bucket_s": 5, "window_s": 900,
+         "n": [2, 2], "total": [61.0, 92.5],
+         "per_thread": [30.5, None], "held": [False, True]},
+        {"model": "Qwen3.5-9B-oQ4e-mtp", "bucket_s": 5, "window_s": 900,
+         "n": [1, 1], "total": [None, None], "per_thread": [None, None]},
+    ]
+    return h
+
+
+@pytest.fixture(scope="module")
+def dist_series(tmp_path_factory) -> dict:
+    return _run_stub(tmp_path_factory.mktemp("dist-series"),
+                     _stub_fixture(healthz=_dist_series_healthz()))
+
+
+def _rate_cells_of(row: str) -> tuple[str, str]:
+    """The two rate cells of a distribution row, in raster order."""
+    found = re.findall(r'class="dval num tip drate"[^>]*>(.*?)</span>', row, re.S)
+    assert len(found) == 2, row
+    return found[0].strip(), found[1].strip()
+
+
+def test_the_distribution_names_both_rates_of_a_model_from_the_same_bucket(dist_series):
+    """One bucket, two columns: `tok/s` and `tok/s per request` of the same
+    measurement — and the held row does not borrow the number of the bucket
+    before it.
+
+    `M5`'s newest bucket is `92,5 / 30,8`; `M3`'s is a held `92,5` whose
+    `per_thread` is `null`. A renderer that read each column from its own last
+    numeric bucket would print `30,5` beside `92,5` on M3 — the `0.0` beside
+    `23.9` defect this rule exists for, in its other direction.
+    """
+    block = _dist_blocks(dist_series["parts"]["dist"])[DEEPSEEK]
+    rows = re.findall(r'<div class="dist-row[^"]*"[^>]*>(.*?)</div>', block, re.S)
+    m5 = [r for r in rows if "alpha" in r][0]
+    m3 = [r for r in rows if "beta" in r][0]
+    assert _rate_cells_of(m5) == ("92.5", "30.8")
+    # held: the mark travels with the number, and the missing half is a dash
+    assert _rate_cells_of(m3) == ("~92.5", "—")
+    # the tooltip names the source field of each column
+    assert "hosts[].series[].total" in m5 and "hosts[].series[].per_thread" in m5
+
+
+def test_a_model_without_a_rate_reads_a_dash_in_both_columns(dist_series):
+    """`—` is not `0`, and the two causes say which they are.
+
+    On `M5` the Qwen block has a row and **no entry** at all — no measurement.
+    On `M3` the entry exists and every bucket is unrated — the model ran and no
+    rate was measured. Both columns read `—` in both cases; the tooltip is the
+    one thing that differs.
+    """
+    block = _dist_blocks(dist_series["parts"]["dist"])["Qwen3.5-9B-oQ4e-mtp"]
+    rows = re.findall(r'<div class="dist-row[^"]*"[^>]*>(.*?)</div>', block, re.S)
+    m5 = [r for r in rows if "alpha" in r][0]
+    m3 = [r for r in rows if "beta" in r][0]
+    assert _rate_cells_of(m5) == ("—", "—")
+    assert _rate_cells_of(m3) == ("—", "—")
+    assert _en()["fleet.no_sample"] in m5        # no entry
+    assert _en()["fleet.series_no_rate"] in m3   # an entry, no rate
+    assert _en()["fleet.no_sample"] not in m3
+    # neither rate cell invents a zero (the Requests column may legitimately
+    # carry one — that is a count, not a rate)
+    for row in (m5, m3):
+        assert _rate_cells_of(row) == ("—", "—")
+
+
+def test_the_fleet_block_rises_above_the_models_by_surface_and_type(css):
+    """The fleet block's numbers are the ones the placement steers by, so it is
+    a heading and not another row — but it rises by **form**, not by colour.
+
+    Violet (`--maint`) was the operator's suggestion and is refused: in this
+    dashboard violet means "node taken out of the pool" (banner, node state) and
+    is the `Gemischt` segment of the load bars. A violet frame around the fleet
+    would claim "the fleet is in maintenance" — the opposite of what the block
+    shows. So: one surface step (`--surface-2`) and a type step (14 px / 600
+    against the model's 13 px / 400), plus a brighter hairline below it.
+    """
+    rule = css[css.index("#dist > .dist-fleet{"):]
+    rule = rule[:rule.index("}") + 1]
+    assert "background:var(--surface-2)" in rule
+    assert "--maint" not in rule and "--warn" not in rule
+    assert "border-bottom:1px solid var(--line-2)" in rule
+    # the type step is the second carrier — without it a lighter surface alone
+    # would read as a hover state
+    assert "#dist > .dist-fleet .dist-name{font-size:14px;font-weight:600}" in css
+    # and the model blocks keep the plain surface, or the step means nothing
+    models = css[css.index("#dist > .dist-block{"):]
+    models = models[:models.index("}") + 1]
+    assert "background:var(--surface)" in models
+
+
+def test_the_two_rate_columns_are_hidden_at_the_narrow_breakpoint(css):
+    """#237: eight tracks do not fit the narrow block — six already take 320 px.
+
+    The distribution's narrow raster has lived in the `max-width:820px` block
+    since #91 (the brief called it 700 px; the sheet puts it at 820, where the
+    table drops to 12 px type). There the two rate columns are `display:none`,
+    which also removes them from the raster (six tracks stay six), and each row
+    carries both numbers in a line of its own — not in a tooltip, which on a
+    phone is a guess. Hiding is the honest option: squeezing
+    `minmax(0,1fr)` to zero would leave the bar invisible.
+    """
+    rule = ".dist-row .drate,.dist-cols .drate{display:none}"
+    at = css.index(rule)
+    media = css.rindex("@media", 0, at)
+    assert css[media:media + 40].startswith("@media (max-width:820px)"), css[media:media + 40]
+    # the narrow raster is back to six tracks, the two columns gone
+    block = css[media:media + 4000]
+    assert "grid-template-columns:52px minmax(0,1fr) 56px 58px 58px 96px" in block
+    # the replacement line is visible there and spans the whole row…
+    assert ".dist-row > .drate-line{display:block;grid-column:1/-1" in block
+    # …and hidden above the breakpoint, where the two columns stand
+    wide = css[css.index(".dist-row{"):]
+    assert ".dist-row > .drate-line{display:none}" in wide[:900]
+    assert "81px minmax(0,1fr) 58px 58px 82px 71px 89px 95px" in wide[:200]
+
+
+def _rate_line_of(row: str) -> str:
+    """The row's own rate line — the one the narrow layout shows."""
+    m = re.search(r'class="drate-line"[^>]*>(.*?)</span>', row, re.S)
+    assert m, row
+    return m.group(1).strip()
+
+
+def test_the_hidden_rate_columns_are_replaced_by_a_line_of_their_own(dist_series):
+    """Measured on a phone, 08.12.2026: 24 of 24 rate cells `display:none`, and
+    the row's tooltip only reachable by tapping a spot without its own tip — the
+    hidden cells cannot be hit at all. A number behind an undiscoverable gesture
+    is a hidden number, so each row carries both figures in a line of its own.
+    """
+    en = _en()
+    block = _dist_blocks(dist_series["parts"]["dist"])[DEEPSEEK]
+    rows = re.findall(r'<div class="dist-row[^"]*"[^>]*>(.*?)</div>', block, re.S)
+    m5 = _rate_line_of([r for r in rows if "alpha" in r][0])
+    m3 = _rate_line_of([r for r in rows if "beta" in r][0])
+    # M5: a measured bucket — both numbers, each with the label of its column
+    assert "92.5" in m5 and "30.8" in m5
+    assert en["fleet.series_total"] in m5 and en["fleet.series_per_thread"] in m5
+    # M3: held — the `~` travels with the number, the missing half stays a dash
+    assert "~92.5" in m3 and "—" in m3
+
+
+def test_a_row_without_a_rate_says_why_in_its_own_line(dist_series):
+    """The line is not a second place to print a dash: it names the cause, the
+    same two words the column tooltip uses."""
+    en = _en()
+    block = _dist_blocks(dist_series["parts"]["dist"])["Qwen3.5-9B-oQ4e-mtp"]
+    rows = re.findall(r'<div class="dist-row[^"]*"[^>]*>(.*?)</div>', block, re.S)
+    m5 = _rate_line_of([r for r in rows if "alpha" in r][0])
+    m3 = _rate_line_of([r for r in rows if "beta" in r][0])
+    assert m5 == en["fleet.no_sample"]           # no entry at all
+    assert m3 == en["fleet.series_no_rate"]      # an entry, no rate measured
 
 
 # -- a model that never holds a slot (issue #193) ---------------------------
@@ -2736,7 +3023,7 @@ def test_a_utility_model_distributes_requests_not_slots(utility_model):
     assert "<b>Request share</b>" in block
     assert _en()["dist.no_warm_thread"] not in block
     assert "no actual share" not in block
-    rows = re.findall(r'<div class="dist-row">(.*?)</div>', block, re.S)
+    rows = re.findall(r'<div class="dist-row[^"]*"[^>]*>(.*?)</div>', block, re.S)
     assert [_row_host(r) for r in rows] == ["alpha", "beta"]
     m5, m3 = rows
     assert "width:75.0%" in m5 and "width:25.0%" in m3
@@ -2829,7 +3116,7 @@ def test_work_share_measures_tokens_not_requests(utility_work):
     block = blocks[EMBED]
     assert "<b>Work share</b>" in block
     assert "<b>Request share</b>" not in block
-    rows = re.findall(r'<div class="dist-row">(.*?)</div>', block, re.S)
+    rows = re.findall(r'<div class="dist-row[^"]*"[^>]*>(.*?)</div>', block, re.S)
     assert [_row_host(r) for r in rows] == ["alpha", "beta"]
     m5, m3 = rows
     assert "width:5.7%" in m5 and "width:94.3%" in m3
@@ -2855,7 +3142,7 @@ def test_the_operator_switch_alone_changes_nothing(utility_requests_with_work):
     block = _dist_blocks(utility_requests_with_work["parts"]["dist"])[EMBED]
     assert "<b>Request share</b>" in block
     assert "<b>Work share</b>" not in block
-    rows = re.findall(r'<div class="dist-row">(.*?)</div>', block, re.S)
+    rows = re.findall(r'<div class="dist-row[^"]*"[^>]*>(.*?)</div>', block, re.S)
     m5, m3 = rows
     assert "width:75.0%" in m5 and "width:25.0%" in m3
     for row, share in ((m5, "75.0"), (m3, "25.0")):
@@ -2874,7 +3161,7 @@ def test_without_work_the_block_falls_back_and_says_so(utility_work_missing):
     assert "<b>Work share</b>" not in block
     assert WORK_TEXT["dist.note_no_work"] in block
     assert WORK_TEXT["dist.note_work_key"] not in block
-    rows = re.findall(r'<div class="dist-row">(.*?)</div>', block, re.S)
+    rows = re.findall(r'<div class="dist-row[^"]*"[^>]*>(.*?)</div>', block, re.S)
     m5, m3 = rows
     assert "width:75.0%" in m5 and "width:25.0%" in m3
     assert ">75.0</span>" in m5 and ">25.0</span>" in m3
@@ -3523,6 +3810,32 @@ async def test_the_request_column_counts_the_requests_of_its_own_model(
     # number survives its request.
     health = await harness.healthz()
     assert per_model("busy") == {"A": 0} and per_model("idle") == {"A": 0}
+
+
+async def test_the_shell_is_not_cached_so_a_restart_reaches_the_browser(
+        stub_factory, ripple_factory):
+    """`no-store` on the shell, and only on the shell (#233).
+
+    The shell carries `?v=<mtime>` of `dashboard.js` in its own markup, so a
+    cached copy pins the page to a script that no longer exists on disk: after a
+    restart the server serves the new code and the browser keeps drawing the old
+    page, which the operator reads as "the fix did not arrive". `no-cache` would
+    not do — the back-forward cache restores a page without any request, and
+    only `no-store` keeps it out of there. The two assets keep their caching:
+    their URL carries the mtime.
+    """
+    a = stub_factory(models=[StubModel(id="m1", loaded=True, estimated_size=GB)])
+    harness = await ripple_factory(make_config([
+        host_config("A", a.url, node_id=a.state.node_id)]))
+
+    for path in ("/", "/glossary"):
+        page = await harness.client.get(path)
+        assert page.status_code == 200, path
+        assert page.headers.get("cache-control") == "no-store", path
+
+    js = await harness.client.get("/static/dashboard.js")
+    assert js.status_code == 200
+    assert js.headers.get("cache-control") != "no-store"
 
 
 async def test_the_app_serves_the_page_and_its_two_assets(stub_factory, ripple_factory):
@@ -6301,7 +6614,9 @@ def test_the_host_card_shows_the_split_in_the_tooltip_not_in_the_cell(tmp_path):
         _thread_row(key="c" * 16, turns=23, active=0, idle_seconds=1394.0),
     ])
     card = _card(run["en"]["mixed"]["fleet"], "alpha")
-    split = "1 working · 2 idle · 1 silent"
+    # #229: silent is a subset of idle, so the third number is marked as one —
+    # three plain numbers read as three buckets that add up to the slot count.
+    split = "1 working · 2 idle · of those 1 silent"
     assert split in card
     # the split is the tooltip's sentence; the cell next to it is one figure
     seg = card[card.index(split):]
@@ -6310,7 +6625,7 @@ def test_the_host_card_shows_the_split_in_the_tooltip_not_in_the_cell(tmp_path):
     assert "working" not in cell.group(1)
     assert _plain(cell.group(1)) == "3 / 20", _plain(cell.group(1))
     de = _card(run["de"]["mixed"]["fleet"], "alpha")
-    assert "1 arbeitend · 2 ruhend · 1 still" in de
+    assert "1 arbeitend · 2 ruhend · davon 1 still" in de
 
 
 # The card's content width at 1440 px, from the CSS: `.wrap` is 1440 px wide
@@ -6409,6 +6724,29 @@ def test_every_node_gets_a_bar_and_the_total_a_third(rendered):
     rows = _load_rows(rendered["parts"]["load"])
     assert [row["name"] for row in rows] == ["alpha", "beta", _en()["load.total"]]
     assert [row["total"] for row in rows] == [False, False, True]
+
+
+def test_the_load_table_counts_the_tokens_of_every_request(tmp_path):
+    """#240: the `Tokens` column reads `tokens_by_model`, not `work_by_model`.
+
+    The utility series holds only embedding and rerank answers — that is what the
+    work share weighs. The load table lists the chat models, so on the operator's
+    fleet every row stood at `—` while the requests beside it were counted. Here
+    the utility series is empty and the token series has a number: the cell must
+    show the number.
+    """
+    data = _stub_fixture()
+    for host in data["healthz"]["hosts"]:
+        host["work_by_model"] = {}                      # no utility work at all
+        host["tokens_by_model"] = {DEEPSEEK: 2_500_000}
+    out = _run_stub(tmp_path, data)["parts"]["load"]
+    table = out.split('class="load-work load-models"')[1]
+    first = table.split("<tbody>")[1].split("</tr>")[0]
+    # 2 x 2 500 000 over the two nodes, in Mtok
+    assert "5.00" in first, first
+    # and the cell names the series it reads, not the utility one
+    assert "hosts[].tokens_by_model" in first
+    assert "hosts[].work_by_model" not in first
 
 
 def test_the_five_states_are_a_partition_of_the_window(rendered):
@@ -6595,11 +6933,27 @@ def test_the_cross_check_names_its_range_and_the_nodes_own_numbers(rendered):
 # states of a node over time, and no honest allocation of a node's idle time to
 # a caller exists — so the only new shape in the block is one caption and one
 # table with the *same* three columns.
+def _load_table(markup: str, cls: str):
+    """One table of the block, by its anchor class.
+
+    Since #240 the block carries three tables (host, key, model), so the
+    position in `_load_tables` is no longer a name: the two work tables share
+    the `.load-work` build and are told apart by `load-tokens` / `load-models`.
+    """
+    found = re.search(r'<table class="[^"]*\b' + cls + r'\b[^"]*">.*?</table>',
+                      markup, re.S)
+    assert found, "the block carries no table " + cls
+    return _table(found.group(0))
+
+
 def _token_table(markup: str):
-    """The block's second table — the host table stays the first one."""
-    tables = _load_tables(markup)
-    assert len(tables) == 2, "the block should carry the host table and the token table"
-    return tables[1]
+    """The block's key table — the host table stays the first one."""
+    return _load_table(markup, "load-tokens")
+
+
+def _model_table(markup: str):
+    """The block's per-model table (#240)."""
+    return _load_table(markup, "load-models")
 
 
 def test_the_token_table_sits_below_the_host_table_and_says_what_it_shows(rendered):
@@ -6624,7 +6978,8 @@ def test_the_token_table_sits_below_the_host_table_and_says_what_it_shows(render
 
 def test_the_token_table_names_the_token_in_the_first_column(rendered):
     """Same three work columns as the host table — reused, not re-declared."""
-    host, token = _load_tables(rendered["parts"]["load"])
+    host, token = _load_tables(rendered["parts"]["load"])[0], \
+        _token_table(rendered["parts"]["load"])
     assert token.head[0]["text"] == _msg("load.th_token")
     assert token.head[0]["text"] != host.head[0]["text"]
     assert [cell["text"] for cell in token.head[1:]] == \
@@ -6660,7 +7015,8 @@ def test_every_token_row_has_the_three_work_cells_like_the_host_table(rendered):
     """Two tables of one block: a cell count that drifts apart is the failure
     this test exists for (the header and the body are counted against each
     other as well)."""
-    host, token = _load_tables(rendered["parts"]["load"])
+    host, token = _load_tables(rendered["parts"]["load"])[0], \
+        _token_table(rendered["parts"]["load"])
     assert len(token.head) == len(host.head) == 4
     for row in token.body:
         assert len(row) == len(token.head) == len(host.body[0]) == 4
@@ -6691,17 +7047,20 @@ def test_the_fixture_counts_every_request_exactly_once():
 
 
 def test_a_block_without_token_rows_renders_as_before(load_without_tokens):
-    """No `keys` and an empty `keys` both mean: one table, no caption.
+    """No `keys` and an empty `keys` both mean: no key table, no caption.
 
     An installation that has not been restarted yet must not grow a heading for
-    a table it cannot fill — the block stays exactly as it was.
+    a table it cannot fill — the key table stays absent exactly as it was. The
+    per-model table (#240) is a different table from a different field
+    (`hosts[].requests_by_model`), so it keeps its rows: it does not depend on
+    the key ledger at all.
     """
     markup = load_without_tokens["parts"]["load"]
-    assert len(_load_tables(markup)) == 1
     assert "load-tokens" not in markup
     assert _msg("load.by_token") not in markup
     assert _msg("load.th_token") not in markup
     assert _en()["dist.th_node"] in markup       # the host table is untouched
+    assert "load-models" in markup               # … and the model table is there
 
 
 def test_the_mockup_payload_carries_the_table_per_token():
@@ -6733,6 +7092,230 @@ def test_the_page_calls_the_reset_endpoint(js):
     assert "adminApi('POST', '/admin/stats/reset')" in js
     # the endpoint is documented where the admin key is explained
     assert "/admin/stats/reset" in js
+
+
+# -- #240: the section names its three tables and carries the load per model --
+# The operator's words: "Die Überschrift bei 2.1 'Load per host' stimmt nicht
+# für API token, ausserdem hätte ich gerne eine Load-Statistik je Modell."
+# So the section is called after all three tables, each table has its own
+# caption, and the third one sums two counters per model over the nodes plus the
+# one rate that is measured per model — and nothing that is not measured: no
+# PTK/CTK split per model (nobody knows it, `_work_by_model` sums
+# `total_tokens`) and no bar (idle, prefill and decode are states of a *node*
+# over time).
+def test_the_section_title_names_the_three_tables_it_renders(page, en):
+    """The heading is the promise; three tables are what the section keeps.
+
+    The old title was the name of the first table, which is how the second one
+    (#208) ended up under a heading that did not mention it. The three words are
+    the contract: hosts, API, models — in every catalog, in the language's own
+    words, and short enough to stay a heading.
+    """
+    de = _de()
+    for word in ("hosts", "API", "models"):
+        assert word in en["sec.load"], (word, en["sec.load"])
+    for word in ("Knoten", "API", "Modelle"):
+        assert word in de["sec.load"], (word, de["sec.load"])
+    assert 'data-i18n="sec.load"' in page
+    paths = sorted((STATIC / "i18n").glob("*.json"))
+    assert len(paths) == 16
+    for path in paths:
+        title = json.loads(path.read_text(encoding="utf-8"))["sec.load"]
+        assert "API" in title, (path.name, title)          # the same three ideas
+        assert not title.endswith("."), (path.name, title)  # a heading, no sentence
+
+
+def test_each_of_the_three_tables_has_its_own_caption(rendered):
+    """No table is the section's title any more: each one says what it shows.
+
+    Order is the reading order of the block: the nodes (with the bar), the API
+    keys, the models — caption, then its table, three times.
+    """
+    markup = rendered["parts"]["load"]
+    order = [markup.index(_msg("load.by_host")),
+             markup.index('class="load-work"'),
+             markup.index(_msg("load.by_token")),
+             markup.index('class="load-work load-tokens"'),
+             markup.index(_msg("load.by_model")),
+             markup.index('class="load-work load-models"')]
+    assert order == sorted(order), order
+
+
+def test_the_model_table_is_one_row_per_model_sorted_by_tokens(rendered):
+    """A model is a row, the nodes are summed into it — sorted by work.
+
+    DeepSeek: 127 + 24 requests, 1 512 340 + 640 120 tokens (2.15 Mtok); the
+    9B: 56 requests and 197 519 tokens (0.20 Mtok). The sort is by tokens
+    descending, which is the operator's question — which model carries the load.
+    """
+    table = _model_table(rendered["parts"]["load"])
+    assert [row[0]["text"] for row in table.body] == \
+           [DEEPSEEK, "Qwen3.5-9B-oQ4e-mtp", _en()["load.total"]]
+    deepseek, qwen, total = table.body
+    assert deepseek[1]["text"] == "151"           # 127 on M5 + 24 on M3
+    assert "2.15" in deepseek[2]["text"]
+    assert qwen[1]["text"] == "56"
+    assert "0.20" in qwen[2]["text"]
+    assert total[1]["text"] == "207"
+    assert "2.35" in total[2]["text"]
+
+
+def test_the_model_table_shows_one_token_column_and_no_ptk_ctk_split(rendered):
+    """`RQ · Token · tok/s`, not `RQ · PTK · CTK`: the split does not exist.
+
+    `_work_by_model` (`ripple/proxy.py`) sums the `total_tokens` a node reported;
+    how much of it was prompt and how much completion is not known per model, and
+    a column invented from the node's ratio would be a guess wearing a number.
+    The header says `Tokens` once — and carries the source of every column.
+    """
+    markup = rendered["parts"]["load"]
+    table = _model_table(markup)
+    head = [cell["text"] for cell in table.head]
+    assert head[0] == _en()["load.th_model"]
+    assert len(head) == 4
+    assert _en()["load.requests"] in head[1]
+    assert _en()["load.tokens"] in head[2] and "Mtok" in head[2]
+    assert _en()["dist.th_rate"] in head[3]
+    assert _en()["load.prompt_tokens"] not in head[2]
+    assert _en()["load.completion_tokens"] not in head[2]
+    for cell in table.head[1:]:
+        assert cell["attrs"].get("data-tip"), cell["text"]
+        assert _en()["common.source"] in cell["attrs"]["data-tip"]
+    # the RQ column counts the *window*, not the ledger since the last reset —
+    # its tooltip says so instead of borrowing the host table's
+    assert _en()["tip.load_requests_model"] in head[1] or \
+           _en()["tip.load_requests_model"] in table.head[1]["attrs"]["data-tip"]
+
+
+def test_the_model_table_has_no_bar(rendered):
+    """Idle, prefill and decode are states of a node over time.
+
+    A bar per model would divide a node's idle seconds among the models it ran —
+    a number nobody measured. The table is the honest shape here, exactly like
+    the key table above it, and the omission is the decision.
+    """
+    chunk = re.search(r'<table class="load-work load-models">.*?</table>',
+                      rendered["parts"]["load"], re.S).group(0)
+    assert "seg-" not in chunk and "loadbar" not in chunk
+    assert "loadrow" not in chunk
+
+
+def test_a_model_without_requests_in_the_window_gets_no_row(tmp_path):
+    """Absent, not `0` — the rule the distribution already follows.
+
+    A model that has tokens in `work_by_model` but no request in the window (a
+    payload from two windows, or a model that was only preloaded) would print a
+    row of zeros; a model with `requests: 0` explicitly is the same statement.
+    Neither gets a row.
+    """
+    h = _healthz()
+    h["hosts"][0]["work_by_model"] = dict(h["hosts"][0]["work_by_model"],
+                                          **{"GLM-5.2-oQ4": 900_000})
+    h["hosts"][1]["requests_by_model"] = dict(h["hosts"][1]["requests_by_model"],
+                                              **{"GLM-5.2-oQ4": 0})
+    out = _run_stub(tmp_path, _stub_fixture(healthz=h))
+    names = [row[0]["text"] for row in _model_table(out["parts"]["load"]).body]
+    assert "GLM-5.2-oQ4" not in names
+    assert names == [DEEPSEEK, "Qwen3.5-9B-oQ4e-mtp", _en()["load.total"]]
+
+
+def _load_series_healthz() -> dict:
+    """Three rate states on one page: measured, held, and none at all.
+
+    `M5` carries a measured DeepSeek entry (92.5 in the newest bucket that has a
+    rate — the array's last index is empty, so the bucket is 5 s old) and a
+    measured Qwen entry; `M3` carries a **held** DeepSeek rate (a total, carried
+    over from the last completion). The rate of a model is the sum of one bucket
+    over the nodes: 92.5 + 61.0 for DeepSeek.
+    """
+    h = _healthz()
+    h["hosts"][0]["series"] = [
+        {"model": DEEPSEEK, "bucket_s": 5, "window_s": 900,
+         "n": [2, 2, None], "total": [61.0, 92.5, None],
+         "per_thread": [30.5, 30.8, None]},
+        {"model": "Qwen3.5-9B-oQ4e-mtp", "bucket_s": 5, "window_s": 900,
+         "n": [1, 1, None], "total": [12.0, 8.0, None],
+         "per_thread": [12.0, 8.0, None]},
+    ]
+    h["hosts"][1]["series"] = [
+        {"model": DEEPSEEK, "bucket_s": 5, "window_s": 900,
+         "n": [2, 2, None], "total": [40.0, 61.0, None],
+         "per_thread": [20.0, None, None], "held": [False, True, False]},
+    ]
+    return h
+
+
+@pytest.fixture(scope="module")
+def load_series(tmp_path_factory) -> dict:
+    return _run_stub(tmp_path_factory.mktemp("load-series"),
+                     _stub_fixture(healthz=_load_series_healthz()))
+
+
+def test_the_model_rate_is_one_bucket_summed_over_the_nodes(load_series):
+    """The same buckets the distribution reads, added up per model.
+
+    The buckets are cut on absolute time (`stats.bucket_index`), so index *i* is
+    the same 5 s window on every node — the sum of one index is one instant, not
+    a sum over different moments. `~` travels with the number (a rate carried
+    over from the last completion) and the caption states the age of the bucket.
+    """
+    markup = load_series["parts"]["load"]
+    table = _model_table(markup)
+    deepseek = [row for row in table.body if row[0]["text"] == DEEPSEEK][0]
+    qwen = [row for row in table.body if row[0]["text"] == "Qwen3.5-9B-oQ4e-mtp"][0]
+    assert deepseek[3]["text"] == "~153.5"          # 92.5 + 61.0, one of them held
+    assert qwen[3]["text"] == "8.0"
+    # the caption says how old the bucket behind that column is
+    assert _en()["load.bucket_age"].replace("{t}", "5 s") in markup
+    # … and where the three numbers come from
+    tip = re.search(r'<div class="dist-note tip" data-tip="([^"]*)">' +
+                    re.escape(_msg("load.by_model")), markup).group(1)
+    for source in ("hosts[].requests_by_model", "hosts[].work_by_model",
+                   "hosts[].series[].total"):
+        assert source in html.unescape(tip), source
+
+
+def test_the_total_rate_is_a_lower_bound_when_a_model_has_no_rate(tmp_path):
+    """A sum is only as complete as its parts — and says so with `≥`.
+
+    Qwen ran in the window and no rate was measured for it (every bucket
+    unrated). The row reads `—` (a rate that does not exist is not 0), and the
+    total of the column cannot be complete: it carries `≥`, the same kind of
+    mark as `~`, explained in the column's tooltip.
+    """
+    h = _load_series_healthz()
+    h["hosts"][0]["series"][1] = dict(h["hosts"][0]["series"][1],
+                                      total=[None, None, None],
+                                      per_thread=[None, None, None])
+    h["hosts"][1]["series"][0] = dict(h["hosts"][1]["series"][0],
+                                      held=[False, False, False])
+    out = _run_stub(tmp_path, _stub_fixture(healthz=h))
+    table = _model_table(out["parts"]["load"])
+    qwen = [row for row in table.body if row[0]["text"] == "Qwen3.5-9B-oQ4e-mtp"][0]
+    assert qwen[3]["text"] == "—"
+    assert table.body[-1][3]["text"] == "≥153.5"
+
+
+def test_the_mockup_payload_carries_the_table_per_model():
+    """The manual's picture shows the table, so its payload has it.
+
+    The numbers are documentation and have to add up: `work_by_model` per node
+    is the same work as the `prompt_tokens + completion_tokens` of the ledger
+    row above it, and the model rows of the picture sum to that total. A picture
+    whose per-model table contradicts its per-node table is two pictures.
+    """
+    from tools import mockup_fleet
+
+    health = mockup_fleet.healthz(1_763_000_000.0)
+    per_model: dict[str, int] = {}
+    for host in health["hosts"]:
+        row = [r for r in health["load"]["hosts"] if r["name"] == host["name"]][0]
+        work = host["work_by_model"]
+        assert sum(work.values()) == row["prompt_tokens"] + row["completion_tokens"]
+        for model, tokens in work.items():
+            per_model[model] = per_model.get(model, 0) + tokens
+    assert per_model, "the mockup carries no work per model"
+    assert set(per_model) <= {m["id"] for m in health["models"]}
 
 
 # -- #34: the two deadlines count down --------------------------------------
@@ -7149,6 +7732,18 @@ SERIES_TOTAL = [None if n is None else round(n * r, 1)
                 for n, r in zip(SERIES_N, SERIES_RATE)]
 SERIES_GAP_AT = 4                     # the bucket without a sample
 
+# Issue #219: one 90 s stream, as the backend now serves it. Ten probes, one
+# per 10 s into 5 s buckets (the odd slots are the cadence, #96); the rate was
+# measured for the first six and is held for the last four. `total` is unbroken
+# and marked from bucket 12 on, `per_thread` is a gap from there — long enough
+# to tear, because a per-stream rate without a completion is not a claim.
+HELD_N = [1, None] * 9 + [1]
+HELD_TOTAL = [41.0, None, 40.5, None, 40.0, None, 39.5, None, 39.0, None, 38.5, None,
+              38.0, None, 37.5, None, 37.0, None, 36.5]
+HELD_RATE = [41.0, None, 40.5, None, 40.0, None, 39.5, None, 39.0, None, 38.5, None,
+             None, None, None, None, None, None, None]
+HELD_MARK = [False] * 12 + [True, False] * 3 + [True]
+
 
 def _series_entry(**extra) -> dict:
     entry = {"model": DEEPSEEK, "bucket_s": 5, "window_s": 900,
@@ -7156,6 +7751,22 @@ def _series_entry(**extra) -> dict:
              "per_thread": list(SERIES_RATE)}
     entry.update(extra)
     return entry
+
+
+# The node aggregate (#237) is built by the **backend**, not by the fixture:
+# `node_series()` is the function `/healthz → hosts[].series_node` comes from,
+# so a fixture built with it has the key set the page can really get — a
+# hand-typed `series_node` would let the renderer pass against a payload the
+# server never sends. `rate_ages` is what `series_bundle()` passes: the age of
+# each model's last measurement, and `last_at` the ring's newest sample.
+def _node(entries, *, window_s=900, age_s: float | None = 4.2,
+          rate_age_s: float | None = 40.0, now=FROZEN, rate_ages=None) -> dict:
+    ages: dict[str, float | None] = dict(rate_ages) if rate_ages is not None else \
+        {e["model"]: rate_age_s for e in entries if rate_age_s is not None}
+    return node_series(entries, window_s=window_s, bucket_s=BUCKET_SECONDS,
+                       now=now,
+                       last_at=None if age_s is None else now - float(age_s),
+                       rate_ages=ages)
 
 
 # A second model on the same node, so "the line is the entry of the model the
@@ -7167,10 +7778,18 @@ OTHER_ENTRY = {"model": "Qwen3.5-9B-oQ4e-mtp", "bucket_s": 5, "window_s": 900,
 
 def _series_healthz() -> dict:
     """The fleet of `_healthz()`, with three kinds of card: a series with a gap,
-    an empty series, and no `series` key at all (the payload before #83)."""
+    an empty series, and no `series` key at all (the payload before #83).
+
+    Every row with a series also carries `series_node` (#237) — built through
+    `node_series()` from the same entries, so the card and the distribution read
+    one payload, and the third row is the only one that is a legacy shape.
+    """
     h = json.loads(json.dumps(_healthz()))
-    h["hosts"][0]["series"] = [_series_entry(), OTHER_ENTRY]
+    entries = [_series_entry(), OTHER_ENTRY]
+    h["hosts"][0]["series"] = entries
+    h["hosts"][0]["series_node"] = _node(entries)
     h["hosts"][1]["series"] = []
+    h["hosts"][1]["series_node"] = _node([], age_s=None, rate_age_s=None)
     third = _host("M4-gamma", role="worker", site="SB", address="192.0.2.40:8000",
                   ceiling=M5_CEILING, used=M5_USED, measured=M5_MEASURED)
     h["hosts"].append(third)
@@ -7242,24 +7861,30 @@ sandbox.globalThis = sandbox;
     geom: api.seriesGeom(fixture.entry),
     gap: api.seriesGeom(fixture.gap),
     rows: api.seriesRows(fixture.entry),
-    /* the three shapes a card can arrive in — all of them keep the frame */
+    /* the shapes a card can arrive in — all of them keep the frame. `none` is
+       the payload before #237 (no `series_node`), `empty` an empty ring, `blank`
+       a node with no bucket at all. */
     none: api.sparkline({name: 'X', metrics: {}}),
-    empty: api.sparkline({name: 'X', series: [], metrics: {}}),
-    blank: api.sparkline({name: 'X', series: [{model: 'm', n: [], total: [], per_thread: []}],
-                          metrics: {}}),
+    empty: api.sparkline({name: 'X', series: [], series_node: fixture.node_empty}),
+    blank: api.sparkline({name: 'X', series_node: fixture.node_blank}),
     /* a single sample is a point, not a line — and still no throw */
-    one: api.sparkline({name: 'X', series: [{model: 'm', bucket_s: 5, window_s: 90,
-                                             n: [2], total: [60], per_thread: [30]}],
-                        metrics: {}}),
+    one: api.sparkline({name: 'X', series_node: fixture.one}),
     /* two probes 10 s apart, i.e. one empty 5 s bucket between them (#96) */
     two: api.seriesGeom(fixture.two),
-    two_card: api.sparkline({name: 'X', series: [fixture.two], metrics: {}}),
+    two_card: api.sparkline({name: 'X', series_node: fixture.two}),
     hole: api.seriesGeom(fixture.hole),
     hole3: api.seriesGeom(fixture.hole3),
     three: api.seriesGeom(fixture.three),
-    lone: api.sparkline({name: 'X', series: [fixture.lone], metrics: {}}),
+    /* #219: one long stream — the total is held, the readout marks it */
+    held: api.seriesGeom(fixture.held),
+    held_at: {
+      last: api.seriesValueAt(fixture.held.total, 18, api.SPARK_HOLD, fixture.held.held),
+      measured: api.seriesValueAt(fixture.held.total, 10, api.SPARK_HOLD,
+                                  fixture.held.held),
+    },
+    lone: api.sparkline({name: 'X', series_node: fixture.lone}),
     lone_geom: api.seriesGeom(fixture.lone),
-    /* which entry the card draws */
+    /* which entry `hostSeries()` resolves — it stays, the card reads the node */
     pick: api.hostSeries(fixture.pick).model,
     pick_none: api.hostSeries({name: 'X', series: [{model: 'a'}, {model: 'b'}],
                                metrics: {}}).model,
@@ -7267,6 +7892,19 @@ sandbox.globalThis = sandbox;
     /* the window label and the legend, in both languages */
     win: [api.windowLabel(900), api.windowLabel(90), api.windowLabel(null)],
     spark_en: api.sparkline(fixture.card),
+    /* the one rate of the card (#237): its five states, as the page reads them */
+    live: api.liveRates(fixture.card),
+    states: fixture.states.map(h => {
+      const s = api.rateState(h);
+      return {kind: s.kind, word: s.word, age: s.age, sub: s.sub,
+              total: s.live ? s.live.total : null};
+    }),
+    state_cards: fixture.states.map(h => api.renderFleet({hosts: [h], models: []})),
+    /* the newest bucket with a sample, not the newest with a number */
+    newest: api.liveRates(fixture.newest),
+    newest_card: api.renderFleet({hosts: [fixture.newest], models: []}),
+    /* a node that works and has no rate is not an empty one */
+    busy_card: api.sparkline(fixture.busy),
     /* the pointer (#102): a screen x against the <svg> rectangle and the span
        of the series, at the edges, in the middle and outside */
     idx: {
@@ -7282,6 +7920,8 @@ sandbox.globalThis = sandbox;
     span: api.seriesGeom(fixture.entry).span,
     ro_gap: api.sparkReadout(api.seriesGeom(fixture.gap), 4),
     ro_sample: api.sparkReadout(api.seriesGeom(fixture.gap), 6),
+    /* #237: the node aggregate has no `held` array; `partial` carries it */
+    ro_held_node: api.sparkReadout(api.seriesGeom(fixture.held_node), 0),
     /* #105: the readout resolves a bucket by the rule the line draws by —
        `seriesValueAt()` is the one place that decides, and `hold` is the one
        constant both the pen and the number use */
@@ -7320,7 +7960,7 @@ sandbox.globalThis = sandbox;
     hover_other: api.sparkline(fixture.pick),
     plain_card: (api.sparkHoverClear(), api.sparkline(fixture.card)),
     hover_none: (api.sparkHoverSet('alpha', 2),
-                 api.sparkline({name: 'alpha', series: [], metrics: {}})),
+                 api.sparkline({name: 'alpha', series_node: fixture.node_empty})),
   };
   /* kein Zeiger für die Läufe unten: die Sprache wechselt, nicht der Bucket */
   api.sparkHoverClear();
@@ -7346,12 +7986,13 @@ def series_run(tmp_path_factory) -> dict:
                  ceiling=M5_CEILING, used=M5_USED, measured=M5_MEASURED,
                  metrics={DEEPSEEK: {"tg_tps": 30.5, "tg_samples": 309,
                                      "measured_at": FROZEN}},
-                 series=[_series_entry()])
+                 series=[_series_entry()], series_node=_node([_series_entry()]))
     pick = _host("beta", role="worker", site="SA", address="192.0.2.12:8000",
                  ceiling=M3_CEILING, used=M3_USED, measured=M3_MEASURED,
                  metrics={DEEPSEEK: {"tg_tps": 12.0, "tg_samples": 400,
                                      "measured_at": FROZEN}},
-                 series=[OTHER_ENTRY, _series_entry()])
+                 series=[OTHER_ENTRY, _series_entry()],
+                 series_node=_node([OTHER_ENTRY, _series_entry()]))
     gap = _series_entry(n=list(SERIES_N), total=list(SERIES_TOTAL),
                         per_thread=list(SERIES_RATE))
     # The three shapes issue #96 is about, as the backend really serves them.
@@ -7374,6 +8015,52 @@ def series_run(tmp_path_factory) -> dict:
     three = {"model": "m", "bucket_s": 5, "window_s": 90,
              "n": [1, None, 2, None, 3], "total": [30.0, None, 62.0, None, 93.0],
              "per_thread": [30.0, None, 31.0, None, 31.0]}
+    # Issue #219: one 90 s stream — the rate is held from bucket 12 on.
+    held = {"model": DEEPSEEK, "bucket_s": 5, "window_s": 95,
+            "n": list(HELD_N), "total": list(HELD_TOTAL),
+            "per_thread": list(HELD_RATE), "held": list(HELD_MARK)}
+    held_card = _host("alpha", role="entry", site="SA", address="192.0.2.11:8000",
+                      ceiling=M5_CEILING, used=M5_USED, measured=M5_MEASURED,
+                      metrics={DEEPSEEK: {"tg_tps": 36.5, "tg_samples": 309,
+                                          "measured_at": FROZEN}},
+                      series=[held],
+                      series_node=_node([held], window_s=95, age_s=4.0,
+                                        rate_age_s=720.0))
+    # The five states of the one rate (#237), each as a payload the backend can
+    # really emit: no sample at all, a node working without a rate, a sum that
+    # misses a model, a held rate, and a plain measurement.
+    node_empty = _node([], age_s=None, rate_age_s=None)
+    busy = _node([{"model": DEEPSEEK, "n": [None, 2], "total": [None, None],
+                   "per_thread": [None, None]}])
+    unrated = _node([{"model": DEEPSEEK, "n": [1, 3], "total": [40.0, 120.0],
+                      "per_thread": [40.0, 40.0]},
+                     {"model": "Qwen3.5-9B-oQ4e-mtp", "n": [1, 2],
+                      "total": [None, None], "per_thread": [None, None]}])
+    held_node = _node([{"model": DEEPSEEK, "n": [2], "total": [60.0],
+                        "per_thread": [30.0], "held": [True]}], rate_age_s=720.0)
+    plain = _node([{"model": DEEPSEEK, "n": [2], "total": [60.0],
+                    "per_thread": [30.0]}], rate_age_s=40.0)
+    # A row-3 bucket (worked, no rate) newer than the last numeric one: the card
+    # must read the newest **sample**, not the newest number.
+    newest = _node([{"model": DEEPSEEK, "n": [2, 2], "total": [60.0, None],
+                     "per_thread": [30.0, None]}], rate_age_s=40.0)
+    states = [
+        _host("S1-empty", role="worker", site="SA", address="192.0.2.21:8000",
+              ceiling=M3_CEILING, used=M3_USED, measured=M3_MEASURED,
+              series=[], series_node=node_empty),
+        _host("S2-busy", role="worker", site="SA", address="192.0.2.22:8000",
+              ceiling=M3_CEILING, used=M3_USED, measured=M3_MEASURED,
+              series=[], series_node=busy),
+        _host("S3-unrated", role="worker", site="SA", address="192.0.2.23:8000",
+              ceiling=M3_CEILING, used=M3_USED, measured=M3_MEASURED,
+              series=[], series_node=unrated),
+        _host("S4-held", role="worker", site="SA", address="192.0.2.24:8000",
+              ceiling=M3_CEILING, used=M3_USED, measured=M3_MEASURED,
+              series=[], series_node=held_node),
+        _host("S5-plain", role="worker", site="SA", address="192.0.2.25:8000",
+              ceiling=M3_CEILING, used=M3_USED, measured=M3_MEASURED,
+              series=[], series_node=plain),
+    ]
     # An empty bucket at the edge of the row: one probe and nothing before it,
     # or nothing after it. The line draws no segment there (#105, case d).
     head = {"model": "m", "bucket_s": 5, "window_s": 90,
@@ -7387,6 +8074,17 @@ def series_run(tmp_path_factory) -> dict:
         "healthz": _series_healthz(), "stats": _stats(), "config": _config(),
         "entry": _series_entry(), "gap": gap, "card": card, "pick": pick,
         "two": two, "hole": hole, "hole3": hole3, "lone": lone, "three": three,
+        "held": held, "held_card": held_card, "held_node": held_node,
+        "node_empty": node_empty, "node_blank": _node([], age_s=None, rate_age_s=None),
+        "one": _node([{"model": "m", "n": [2], "total": [60.0],
+                       "per_thread": [30.0]}], window_s=90),
+        "busy": _host("alpha", role="entry", site="SA", address="192.0.2.11:8000",
+                      ceiling=M5_CEILING, used=M5_USED, measured=M5_MEASURED,
+                      series=[], series_node=busy),
+        "newest": _host("alpha", role="entry", site="SA", address="192.0.2.11:8000",
+                        ceiling=M5_CEILING, used=M5_USED, measured=M5_MEASURED,
+                        series=[], series_node=newest),
+        "states": states,
         "head": head, "tail": tail,
         **_catalogs(),
     }), encoding="utf-8")
@@ -7427,14 +8125,14 @@ def _cards(markup: str) -> dict[str, str]:
     return out
 
 
-def test_the_two_lines_are_total_and_per_thread_from_the_payload(series_run):
-    """The solid line is `total`, the dashed one `per_thread` — read back from
-    the drawn coordinates, not from the arrays the page was handed.
+def test_the_line_is_the_node_total_from_the_payload(series_run):
+    """One line, and it is `series_node.total` — read back from the drawn
+    coordinates, not from the array the page was handed.
 
     The inverse of the scale is the only arithmetic here: a y of `H - PAD` is
-    zero, `PAD` is the window's peak. If the two rows were swapped, every value
-    of the solid line would come out as a per-thread rate and vice versa — which
-    is exactly the mistake this test exists to catch.
+    zero, `PAD` is the window's peak. A second row would show up as a second
+    `<path class="spark-line …">`, which is what #237 removed: the card draws the
+    sum over the models, and the per-request rate lives in the distribution.
     """
     g = series_run["geom"]
     base = series_run["H"] - series_run["FLOOR"]
@@ -7450,19 +8148,22 @@ def test_the_two_lines_are_total_and_per_thread_from_the_payload(series_run):
                 out[i] = (base - y) / top * peak
         return out
 
-    solid, dashed = drawn(g["total"]), drawn(g["per_thread"])
+    solid = drawn(g["total"])
     assert sorted(solid) == [i for i, v in enumerate(SERIES_N) if v is not None]
     for i, total in enumerate(SERIES_TOTAL):
         if total is None:
             continue
         assert solid[i] == pytest.approx(total, abs=0.2)
-        assert dashed[i] == pytest.approx(SERIES_RATE[i], abs=0.2)
     # the payload holds the contract the page relies on: total = n · rate
     for n, rate, total in zip(SERIES_N, SERIES_RATE, SERIES_TOTAL):
         assert total is None or total == pytest.approx(n * rate)
-    # both rows, normalised to the same length and the same holes
+    # one row, normalised to the length of the window
     assert series_run["rows"]["total"] == SERIES_TOTAL
-    assert series_run["rows"]["per_thread"] == SERIES_RATE
+    assert "per_thread" not in g
+    # and one line in the markup: the second one is gone, not hidden
+    card = series_run["spark_en"]
+    assert card.count('class="spark-line') == 1
+    assert "per_thread" not in card
 
 
 def test_the_zero_sits_on_the_line_the_card_draws(series_run, css):
@@ -7502,17 +8203,21 @@ def test_the_omlx_version_in_the_foot_is_not_grey(css, series_run):
     assert 'class="ver"' in series_run["fleet"]
 
 
-def test_the_per_thread_value_carries_the_maintenance_colour(css, series_run):
-    """#145: der Wert von „pro Thread" steht in `--maint` (Wunsch vom 21.11.).
+def test_the_card_carries_one_rate_and_no_second_colour(css, series_run):
+    """#145 put the per-request value in `--maint`, and had to note that the
+    colour means "maintenance" everywhere else on the page.
 
-    Der Test haelt die Zuweisung samt ihrer Kollision fest: `--maint` ist im
-    Rest der Seite die Zustandsfarbe „Wartung". Wer die Farbe spaeter aendert,
-    soll hier lesen, dass sie auf dieser Karte nicht den Zustand meint.
+    #237 removed the cell — the per-request rate is a property of a model, not of
+    a node, and it moved to the distribution. So the card carries **one** rate
+    cell, it is in the foreground tone like every other value, and the sheet has
+    no rule that paints a rate in a state colour.
     """
-    rule = re.search(r"\.metrics \.metric\.rate-p \.metric-val\{([^}]*)\}", css)
-    assert rule and "color:var(--maint)" in rule[1]
-    assert re.search(r'class="metric tip cell flip rate rate-p"', series_run["fleet"])
+    assert ".rate-p" not in css and "rate-p" not in series_run["fleet"]
     assert re.search(r'class="metric tip cell flip rate rate-t"', series_run["fleet"])
+    assert len(re.findall(r'class="metric tip cell flip rate rate-t"',
+                          series_run["fleet"])) == 3       # one per card
+    # no rule ties a metric value to `--maint` any more
+    assert "metric.rate" not in css
 
 
 def test_one_empty_bucket_is_the_resolution_of_the_data_and_the_pen_crosses_it(series_run):
@@ -7525,12 +8230,11 @@ def test_one_empty_bucket_is_the_resolution_of_the_data_and_the_pen_crosses_it(s
     still holds no vertex, so the time axis did not move.
     """
     x_gap = round(SERIES_GAP_AT / (len(SERIES_N) - 1) * series_run["W"], 1)
-    for row in ("total", "per_thread"):
-        subs = _subpaths(series_run["gap"][row])
-        assert [len(s) for s in subs] == [9], row
-        xs = [x for sub in subs for x, _ in sub]
-        assert x_gap not in xs, row                  # the hole keeps its slot
-        assert xs == sorted(xs) and len(set(xs)) == len(xs), row
+    subs = _subpaths(series_run["gap"]["total"])
+    assert [len(s) for s in subs] == [9]
+    xs = [x for sub in subs for x, _ in sub]
+    assert x_gap not in xs                        # the hole keeps its slot
+    assert xs == sorted(xs) and len(set(xs)) == len(xs)
 
 
 def test_two_probes_ten_seconds_apart_are_one_line(series_run):
@@ -7541,9 +8245,8 @@ def test_two_probes_ten_seconds_apart_are_one_line(series_run):
     between the two measurements, and the card carries it.
     """
     two = series_run["two"]
-    for row in ("total", "per_thread"):
-        assert two[row].count("M") == 1, row
-        assert two[row].count("L") == 1, row
+    assert two["total"].count("M") == 1
+    assert two["total"].count("L") == 1
     drawn = re.search(r'class="spark-line total" d="([^"]+)"', series_run["two_card"])
     assert drawn and "L" in drawn[1]
     assert len(_subpaths(two["total"])[0]) == 2      # two points, two probes
@@ -7577,16 +8280,15 @@ def test_a_gap_of_two_is_one_late_probe_and_the_pen_stays_down(series_run):
     their slots so the time axis does not move.
     """
     hole = series_run["hole"]
-    for row in ("total", "per_thread"):
-        assert hole[row].count("M") == 1, row
-        assert hole[row].count("L") == 1, row
-        assert len(_subpaths(hole[row])[0]) == 2, row
+    assert hole["total"].count("M") == 1
+    assert hole["total"].count("L") == 1
+    assert len(_subpaths(hole["total"])[0]) == 2
     # and the number follows the ink (#105): both bridged buckets name the
     # sample the crossing segment is drawn from, and say that they were held
     assert series_run["at"]["hole"] == {"value": 30.0, "held": True}
     assert series_run["at"]["hole2"] == {"value": 30.0, "held": True}
-    assert series_run["ro"]["hole1"] == {"total": "~30.0", "per_thread": "~30.0"}
-    assert series_run["ro"]["hole2"] == {"total": "~30.0", "per_thread": "~30.0"}
+    assert series_run["ro"]["hole1"] == {"total": "~30.0"}
+    assert series_run["ro"]["hole2"] == {"total": "~30.0"}
 
 
 def test_a_gap_of_three_is_a_probe_that_did_not_happen(series_run):
@@ -7595,10 +8297,9 @@ def test_a_gap_of_three_is_a_probe_that_did_not_happen(series_run):
     absent node cannot look like a busy one.
     """
     hole3 = series_run["hole3"]
-    for row in ("total", "per_thread"):
-        subs = _subpaths(hole3[row])
-        assert [len(s) for s in subs] == [1, 1], row
-        assert "L" not in hole3[row], row
+    subs = _subpaths(hole3["total"])
+    assert [len(s) for s in subs] == [1, 1]
+    assert "L" not in hole3["total"]
 
 
 def test_a_single_probe_is_marked_so_one_sample_is_not_zero(series_run):
@@ -7611,7 +8312,7 @@ def test_a_single_probe_is_marked_so_one_sample_is_not_zero(series_run):
     """
     lone = series_run["lone_geom"]
     assert len(_subpaths(lone["total"])[0]) == 1     # nothing to join: no segment
-    assert lone["dots"]["total"].startswith("M") and lone["dots"]["total"].endswith("h0.01")
+    assert lone["dots"].startswith("M") and lone["dots"].endswith("h0.01")
     assert "L" not in lone["total"]                  # a lone point is no line
     card = series_run["lone"]
     dot = re.search(r'class="spark-dot total" d="M([\d.]+) ([\d.]+)h0\.01"', card)
@@ -7637,17 +8338,14 @@ def test_a_marker_is_only_for_a_point_the_line_does_not_reach(series_run):
     """
     three = series_run["three"]
     assert three["total"].count("L") == 2                 # one run of three
-    assert three["dots"]["total"] == ""                   # no marker
-    assert three["dots"]["per_thread"] == ""
+    assert three["dots"] == ""                            # no marker
 
     hole3 = series_run["hole3"]
-    assert hole3["dots"]["total"].count("M") == 2          # two lone points
-    assert hole3["dots"]["total"].count("h0.01") == 2
-    assert hole3["dots"]["per_thread"].count("M") == 2
+    assert hole3["dots"].count("M") == 2                  # two lone points
+    assert hole3["dots"].count("h0.01") == 2
     # a run the pen crosses is no lone point: since #129 that includes a gap of
     # two empty buckets
-    assert series_run["hole"]["dots"]["total"] == ""
-    assert series_run["hole"]["dots"]["per_thread"] == ""
+    assert series_run["hole"]["dots"] == ""
 
 
 def test_the_script_builds_the_path_the_reference_builds(series_run):
@@ -7671,17 +8369,14 @@ def test_the_script_builds_the_path_the_reference_builds(series_run):
                 lambda v: round(base - (v / peak) * (base - PAD), 2) if peak > 0 else base)
 
     cases = (
-        ("entry", {"total": list(SERIES_TOTAL), "per_thread": list(SERIES_RATE)},
-         series_run["geom"]),
-        ("two", {"total": [30.0, None, 62.0], "per_thread": [30.0, None, 31.0]},
-         series_run["two"]),
-        ("hole", {"total": [30.0, None, None, 62.0],
-                  "per_thread": [30.0, None, None, 31.0]}, series_run["hole"]),
+        ("entry", {"total": list(SERIES_TOTAL)}, series_run["geom"]),
+        ("two", {"total": [30.0, None, 62.0]}, series_run["two"]),
+        ("hole", {"total": [30.0, None, None, 62.0]}, series_run["hole"]),
     )
     for name, rows, geom in cases:
         x, y = axes(len(rows["total"]), geom["max"])
-        for row in ("total", "per_thread"):
-            assert _subpaths(series_path(rows[row], x, y, hold=geom["hold"])) == _subpaths(geom[row]), (name, row)
+        assert _subpaths(series_path(rows["total"], x, y, hold=geom["hold"])) == \
+            _subpaths(geom["total"]), name
 
 
 def test_a_card_without_samples_keeps_its_frame_and_says_so(series_run):
@@ -7731,14 +8426,22 @@ def test_the_line_follows_the_model_the_card_shows(series_run):
     assert series_run["pick_empty"] is None
 
 
-def test_the_legend_names_both_lines_in_the_language_of_the_page(series_run):
+def test_the_legend_names_the_line_in_the_language_of_the_page(series_run):
+    """One line, one word, in the language of the page (#237).
+
+    #235 had to fix `per thread` for `per request` because the card used the
+    glossary's Thread (a conversation) for what is a concurrent request. That
+    second word is gone from the card with the second line; the distribution
+    still carries it as a column header.
+    """
     en, de = series_run["spark_en"], series_run["spark_de"]
-    assert ">total<" in en and ">per thread<" in en
-    assert ">gesamt<" in de and ">pro Thread<" in de
-    assert "per thread" not in de and "gesamt" not in en
-    # the two keys of the legend, one solid and one dashed
+    assert ">total<" in en and ">gesamt<" in de
+    assert "gesamt" not in en and ">total<" not in de
+    assert "per request" not in de and "je Anfrage" not in en
+    # the one key of the one line, solid — and no dashed swatch anywhere
+    assert en.count('<span class="sw ') == 1
     assert '<span class="sw solid"></span>' in en
-    assert '<span class="sw dash"></span>' in en
+    assert 'class="sw dash"' not in en and 'class="sw dash"' not in de
     # the axes carry a number and nothing else: the unit at the top, the window
     # at the right — no grid, no ticks, no y labels
     assert '<span class="spark-unit">tok/s</span>' in en
@@ -7747,16 +8450,19 @@ def test_the_legend_names_both_lines_in_the_language_of_the_page(series_run):
     assert "<line" not in en and "<rect" not in en and "<g " not in en
 
 
-def test_the_two_lines_differ_by_dash_pattern_and_not_by_colour(css):
-    """Their own rule: colour never carries the message alone. In greyscale the
-    two lines stay apart because one is solid and the other is dashed."""
+def test_the_one_line_is_the_load_colour_and_carries_no_dash(css):
+    """Colour never carries a message alone — and there is no second line left
+    to tell apart (#237).
+
+    The rule #145 wrote for the pair (`solid` vs `dash`) is down to its first
+    half: one line in `--load`, no `stroke-dasharray`, and no `.sw.dash` swatch
+    for a row that no longer exists.
+    """
     solid = re.search(r"\.spark-line\.total\{([^}]*)\}", css)[1]
-    dashed = re.search(r"\.spark-line\.per_thread\{([^}]*)\}", css)[1]
+    assert "stroke:var(--load)" in solid
     assert "stroke-dasharray" not in solid
-    assert "stroke-dasharray:4 3" in dashed
-    assert "stroke:var(--load)" in solid and "stroke:var(--fg-3)" in dashed
-    # the swatch in the legend carries the same pattern as the line it names
-    assert ".sw.dash" in css and "repeating-linear-gradient(90deg" in css
+    assert ".spark-line.per_thread" not in css
+    assert ".sw.dash" not in css
 
 
 def test_the_chart_takes_the_60_pixels_the_fleet_tab_gives_it(css, series_run):
@@ -7975,7 +8681,7 @@ sandbox.globalThis = sandbox;
      whose numbers moved: `apply()` patches the card, it does not rebuild it.
      The crosshair has to be there afterwards, on the same <svg>. */
   api.sparkHoverSet('alpha', 4);
-  h.hosts[0].series[0].total[6] = 999.9;
+  h.hosts[0].series_node.total[6] = 999.9;
   api.apply('fleet', api.renderFleet(h));
   const patched = read('alpha');
 
@@ -7995,7 +8701,7 @@ sandbox.globalThis = sandbox;
               same_svg: patched.svg === svg0},
     moved: {cross: moved.cross, values: moved.values},
     cleared: {cross: cleared.cross, values: cleared.values, keys: cleared.keys},
-    span: api.seriesGeom(fixture.healthz.hosts[0].series[0]).span,
+    span: api.seriesGeom(fixture.healthz.hosts[0].series_node).span,
   }));
 })().catch(err => {
   process.stderr.write(String(err && err.stack ? err.stack : err) + '\n');
@@ -8055,11 +8761,11 @@ def test_the_readout_follows_the_line_across_one_empty_bucket(series_run):
     not measured at that x. The crosshair stands on the pointer's bucket, in the
     coordinates of the line; only the number changes.
     """
-    assert series_run["ro_gap"] == {"total": "~60.4", "per_thread": "~30.2"}
-    assert series_run["ro_sample"] == {"total": "152.5", "per_thread": "30.5"}
+    assert series_run["ro_gap"] == {"total": "~60.4"}
+    assert series_run["ro_sample"] == {"total": "152.5"}
 
     card = series_run["hover_card"]
-    assert card.count('<b class="spark-v">~') == 2
+    assert card.count('<b class="spark-v">~') == 1
     assert ">0.0<" not in card and ">0<" not in card
     cross = re.search(r'class="spark-cross" x1="([\d.]+)" y1="0" x2="([\d.]+)" y2="(\d+)"', card)
     assert cross, card
@@ -8067,8 +8773,8 @@ def test_the_readout_follows_the_line_across_one_empty_bucket(series_run):
     assert cross[3] == str(series_run["H"])       # it spans the plot, #145
     assert float(cross[1]) == pytest.approx(SERIES_GAP_AT / 9 * 1000, abs=0.1)
 
-    # the words are the two ids of the legend, not new ones
-    assert series_run["hover_card"].count('class="spark-key"') == 2
+    # the word is the one id of the legend, not a new one
+    assert series_run["hover_card"].count('class="spark-key"') == 1
     assert series_run["hover_state"] == {"key": "alpha", "i": 4}
     # the pointer is on one card: the other card keeps its legend
     assert 'class="spark-v"' not in series_run["hover_other"]
@@ -8101,19 +8807,18 @@ def test_the_readout_survives_the_two_second_patch(spark_patch):
     assert patched["cross"][0]["x1"] == str(round(SERIES_GAP_AT / span * 1000, 1))
     assert patched["cross"][0]["x1"] == patched["cross"][0]["x2"]
     assert patched["cross"][0]["y2"] == "46"      # the height of the plot (#145)
-    assert patched["values"] == ["~60.4", "~30.2"]   # bucket 4 is bridged (#105)
-    # the legend's own words stay in the head — the number is added, not swapped in
-    assert patched["keys"][0].startswith("total")
-    assert patched["keys"][1].startswith("per thread")
+    assert patched["values"] == ["~60.4"]          # bucket 4 is bridged (#105)
+    # the legend's own word stays in the head — the number is added, not swapped in
+    assert len(patched["keys"]) == 1 and patched["keys"][0].startswith("total")
 
     # one bucket further: the readout follows, and the sample is a number —
     # the number of this payload, not the one the block was first drawn with
     assert len(spark_patch["moved"]["cross"]) == 1
-    assert spark_patch["moved"]["values"] == ["999.9", "30.5"]
+    assert spark_patch["moved"]["values"] == ["999.9"]
 
     cleared = spark_patch["cleared"]
     assert cleared["cross"] == [] and cleared["values"] == []
-    assert cleared["keys"] == ["total", "per thread"]
+    assert len(cleared["keys"]) == 1 and cleared["keys"][0] == "total"
 
 
 # -- der Readout folgt der Linie (issue #105) --------------------------------
@@ -8126,7 +8831,7 @@ def test_the_readout_survives_the_two_second_patch(spark_patch):
 def test_a_bucket_with_a_probe_keeps_its_own_value(series_run):
     """(a) A measured bucket is what it is: no marker, no neighbour's number."""
     assert series_run["at"]["sample"] == {"value": 60.4, "held": False}
-    assert series_run["ro"]["gap3"] == {"total": "60.4", "per_thread": "30.2"}
+    assert series_run["ro"]["gap3"] == {"total": "60.4"}
 
 
 def test_one_empty_bucket_reads_the_value_of_the_probe_before_it(series_run):
@@ -8136,11 +8841,11 @@ def test_one_empty_bucket_reads_the_value_of_the_probe_before_it(series_run):
     bucket 1 of `two` would average to 46.0, and no such measurement exists.
     """
     assert series_run["at"]["gap"] == {"value": 60.4, "held": True}
-    assert series_run["ro"]["gap"] == {"total": "~60.4", "per_thread": "~30.2"}
-    assert series_run["ro"]["two1"] == {"total": "~30.0", "per_thread": "~30.0"}
+    assert series_run["ro"]["gap"] == {"total": "~60.4"}
+    assert series_run["ro"]["two1"] == {"total": "~30.0"}
     # two gaps in one row, each bridged from its own predecessor
-    assert series_run["ro"]["three1"] == {"total": "~30.0", "per_thread": "~30.0"}
-    assert series_run["ro"]["three3"] == {"total": "~62.0", "per_thread": "~31.0"}
+    assert series_run["ro"]["three1"] == {"total": "~30.0"}
+    assert series_run["ro"]["three3"] == {"total": "~62.0"}
 
 
 def test_a_torn_gap_reads_a_dash_where_a_bridged_one_reads_a_value(series_run):
@@ -8153,10 +8858,10 @@ def test_a_torn_gap_reads_a_dash_where_a_bridged_one_reads_a_value(series_run):
     """
     assert series_run["at"]["hole3_1"] == {"value": None, "held": False}
     assert series_run["at"]["hole3_2"] == {"value": None, "held": False}
-    assert series_run["ro"]["hole3_1"] == {"total": "\u2014", "per_thread": "\u2014"}
-    assert series_run["ro"]["hole3_3"] == {"total": "\u2014", "per_thread": "\u2014"}
+    assert series_run["ro"]["hole3_1"] == {"total": "\u2014"}
+    assert series_run["ro"]["hole3_3"] == {"total": "\u2014"}
     assert "L" not in series_run["hole3"]["total"]
-    assert series_run["ro"]["hole1"] == {"total": "~30.0", "per_thread": "~30.0"}
+    assert series_run["ro"]["hole1"] == {"total": "~30.0"}
 
 
 def test_an_empty_bucket_at_the_edge_of_the_row_has_no_number(series_run):
@@ -8168,9 +8873,9 @@ def test_an_empty_bucket_at_the_edge_of_the_row_has_no_number(series_run):
     """
     assert series_run["at"]["head"] == {"value": None, "held": False}
     assert series_run["at"]["tail"] == {"value": None, "held": False}
-    assert series_run["ro"]["head0"] == {"total": "\u2014", "per_thread": "\u2014"}
-    assert series_run["ro"]["tail2"] == {"total": "\u2014", "per_thread": "\u2014"}
-    assert series_run["ro"]["lone0"] == {"total": "\u2014", "per_thread": "\u2014"}
+    assert series_run["ro"]["head0"] == {"total": "\u2014"}
+    assert series_run["ro"]["tail2"] == {"total": "\u2014"}
+    assert series_run["ro"]["lone0"] == {"total": "\u2014"}
     assert series_run["at"]["outside"] == {"value": None, "held": False}
     assert series_run["at"]["none"] == {"value": None, "held": False}
 
@@ -8184,6 +8889,183 @@ def test_the_readout_bridges_with_the_constant_the_line_draws_with(series_run):
     assert series_run["geom_hold"] == series_run["hold"]
     assert series_run["hold"] >= 1        # 0 would tear every gap (#105)
     assert series_run["at"]["hold_zero"] == {"value": None, "held": False}
+
+
+# -- a held rate (issue #219) ------------------------------------------------
+# A stream that runs longer than the rate window has no completed request left,
+# so it has no new rate. `n` is measured all the same: the node total carries
+# the last measured rate as a **held** point, `partial` says so, and the card's
+# one word for it is `fleet.rate_held` — with the age of the measurement beside
+# it, so a rate twelve minutes old cannot read as a fresh one (#237).
+def test_a_held_total_is_one_number_with_the_held_word(series_run):
+    """#219: no hole in the line, and the cell says where the number comes from.
+
+    Ten probes 10 s apart (`HELD_*`): the rate is measured for the first six and
+    held for the last four. The line is one subpath over all ten points — a held
+    bucket carries a rate, so it is drawn — and the cell says `held` with the age
+    of the measurement, `12 min`, not the age of the sample.
+    """
+    g = series_run["held"]
+    assert g["total"].count("M") == 1
+    assert len(_subpaths(g["total"])[0]) == 10        # every filled bucket
+    assert g["dots"] == ""
+
+    held = series_run["states"][3]
+    assert held["kind"] == "held"
+    assert held["word"] == "held"
+    assert held["age"] == "12 min ago"
+    assert held["sub"] == "held · 12 min ago"
+    assert held["total"] == 60.0
+
+
+def test_a_held_point_reads_a_number_with_the_held_mark(series_run):
+    """The `~` is `seriesValueAt()`'s mark for a value that was not measured at
+    that x — the bridged gap (#105) and the held bucket (#219) alike.
+
+    The card's readout gets its flags from `seriesGeom()`: for a node entry that
+    is the `partial` row (one flag for two causes — the cell, not the chart, says
+    which), for a per-model entry the `held` row. Either way the mark means the
+    same thing: this number was not measured in this bucket.
+    """
+    assert series_run["held_at"]["last"] == {"value": 36.5, "held": True}
+    assert series_run["held_at"]["measured"] == {"value": 38.5, "held": False}
+
+
+def test_a_partial_bucket_is_read_with_the_mark_on_the_node_line(series_run):
+    """#237: the node aggregate carries `partial`, not `held` — and the readout
+    still marks the bucket. Without it a held point would read like a measured
+    one, which is the lie the mark was introduced for.
+
+    `held_node` is one model, one bucket, `held: [True]` — built through
+    `node_series`, so the flag on the node is the one the backend really emits.
+    """
+    assert series_run["ro_held_node"] == {"total": "~60.0"}
+
+
+def test_the_cell_says_no_sample_and_work_without_a_rate_differently(series_run, en):
+    """Rows 1 and 2 of the five (#237): a node that never measured and a node
+    that is working with no rate are two different sentences.
+
+    `no samples yet` under a dash would describe a working node as an idle one —
+    the state `rate_unmeasured` used to carry, and the one the operator could not
+    tell from "nothing happened since the restart".
+    """
+    empty, busy = series_run["states"][0], series_run["states"][1]
+    assert (empty["kind"], empty["total"]) == ("empty", None)
+    assert empty["word"] == en["fleet.series_empty"] == "no samples yet"
+    assert (busy["kind"], busy["total"]) == ("busy", None)
+    assert busy["word"] == en["fleet.rate_busy_unknown"] == "working, rate unknown"
+    assert busy["sub"] == en["fleet.rate_busy_unknown"]      # no age under a dash
+    # both cells show a dash, and neither invents a number
+    for card in (series_run["state_cards"][0], series_run["state_cards"][1]):
+        assert '<div class="metric-val num">—</div>' in card
+
+
+def test_the_cell_says_how_old_its_bucket_is(series_run, en):
+    """The age is `ageText()`, the page's one formatter — in the page's unit.
+
+    A held rate twelve minutes old must read `12 min`, not `720 s`: raw seconds
+    were the overflow #80 removed. The plain measurement is 40 s old and reads
+    `40 s ago`; the same number would have read `vor 720 s` in the catalog the
+    old cells used.
+    """
+    plain, held = series_run["states"][4], series_run["states"][3]
+    assert (plain["kind"], plain["age"]) == ("plain", "40 s ago")
+    assert plain["sub"] == "40 s ago"           # no word: the age is the sentence
+    assert held["age"] == "12 min ago"
+    assert "720" not in held["sub"]
+    card = series_run["state_cards"][3]
+    assert '<div class="metric-sub">held · 12 min ago</div>' in card
+    # the tooltip carries `n`, the mean number of streams in that bucket
+    assert en["fleet.rate_when"].replace("{age}", "12 min ago").replace("{n}", "2.0") \
+        in card
+
+
+def test_the_card_reads_the_newest_bucket_with_a_sample(series_run, en):
+    """The newest bucket with **any** sample, not the newest with a number.
+
+    `newest` is `total = [60.0, null]` with `n = [2, 2]`: bucket 1 is a node that
+    worked and has no rate yet. A backward scan for the newest numeric total
+    would print `60.0` from bucket 0 — a number from before the last thing the
+    node did — and the cell would claim a measurement that is no longer the
+    state. The card shows the dash and says why.
+    """
+    assert series_run["newest"]["bucket"] == 1
+    assert series_run["newest"]["total"] is None
+    assert series_run["newest"]["n"] == 2
+    card = series_run["newest_card"]
+    assert '<div class="metric-val num">—</div>' in card
+    assert '<div class="metric-sub">' + en["fleet.rate_busy_unknown"] + '</div>' in card
+    assert "60.0" not in card
+
+
+def test_a_working_node_without_a_rate_is_not_drawn_as_empty(series_run, en):
+    """The block has no tooltip (`role="img"`), so a state mark there would be
+    unexplained — but "no samples yet" would be a lie about a node that is
+    working. The overlay says `no rate in the window` instead, and the
+    `aria-label` says the same thing.
+
+    A truly empty window keeps `fleet.series_empty`: the two states must not
+    collapse into one sentence.
+    """
+    busy = series_run["busy_card"]
+    assert en["fleet.series_no_rate"] in busy
+    assert en["fleet.series_empty"] not in busy
+    assert 'class="spark-empty"' in busy
+    aria = re.search(r'aria-label="([^"]*)"', busy)[1]
+    assert aria == "alpha: " + en["fleet.series_no_rate"]
+    # the empty ring and the payload without a node keep the old sentence
+    assert en["fleet.series_empty"] in series_run["empty"]
+    assert en["fleet.series_empty"] in series_run["none"]
+    # and a card with a rate draws neither line of text
+    assert 'class="spark-empty"' not in series_run["spark_en"]
+
+
+def test_the_cell_and_the_aria_call_a_held_value_held(series_run, en):
+    """Decision 3 of #219, kept for one cell: the number must not read as fresh.
+
+    The cell says `held`, its tooltip says the number is an **estimate** that can
+    be wrong in either direction (#237 rewrote that sentence — it used to call
+    the sum a lower bound, which the per-request cell made false), and the
+    `aria-label` of the block speaks the same word and the same age.
+    """
+    card = series_run["state_cards"][3]
+    cell = re.search(r'class="metric tip cell flip rate rate-t"[^>]*'
+                     r'data-tip="([^"]*)">.*?'
+                     r'<div class="metric-sub">([^<]*)</div>', card, re.S)
+    assert cell, card
+    assert en["fleet.rate_held"] == "held"
+    assert cell[2] == "held · 12 min ago"
+    assert en["fleet.rate_held_tip"] in cell[1]
+    assert "Source:" in cell[1]
+    assert "estimate" in cell[1]
+    # #237 rewrote the sentence: the held total is an estimate that can be wrong
+    # in either direction — it is **not** the lower bound the old tip claimed
+    assert "not a lower bound" in cell[1]
+    # the block speaks the same two facts, and no per-request row
+    aria = re.search(r'aria-label="([^"]*)"', series_run["spark_en"])[1]
+    assert "total 150.0 tok/s" in aria
+    assert "per request" not in aria and "per_thread" not in aria
+
+
+def test_the_rate_tooltip_cites_its_source_on_its_own_line(series_run, en):
+    """#234's rule survives the new cell: the citation never shares a line with
+    a number.
+
+    The tooltip used to end in a bare divisor (`gesamt ÷ 1`), so the two spaces
+    before `Source:` read as part of the formula. The last line before the
+    citation is now `… · 2 streams` — a word — and the citation still starts its
+    own line.
+    """
+    fleet = series_run["fleet"]
+    for card in _cards(fleet).values():
+        cell = re.search(r'class="metric tip cell flip rate rate-t"[^>]*'
+                         r'data-tip="([^"]*)"', card, re.S)
+        assert cell, card[:200]
+        tip = cell[1]
+        # the citation is the last line, and it starts one
+        assert tip.split("\n")[-1].startswith(en["common.source"] + ":"), tip
+        assert not re.search(r"\d " + re.escape(en["common.source"]) + r":", tip), tip
 
 
 def test_the_total_row_is_separated_by_an_axis_not_by_a_ring(css):
@@ -8343,17 +9225,20 @@ def test_the_total_row_moves_down_eight_pixels_without_growing_the_block(css):
     assert "top:-10px" in re.search(r"\n  #load \.load-sum-rule\{([^}]*)\}", css)[1]
 
 
-# -- die relative Last neben dem Gewicht (#80) -------------------------------
-# Das Feld ist ein Vertrag, keine Erfindung der Seite: `hosts[].relative_load`
-# ist eine Zahl 0..1 oder `null` (daneben `capability_rate`). Ein fehlendes Feld
-# heißt deshalb „nicht gemessen" und nicht 0 — eine 0 wäre eine Aussage über die
-# Maschine, die niemand gemacht hat. Der Test baut den Payload, nicht den Code:
-# `0.164` steht im Fixture, `16 %` muss auf der Karte stehen.
-REL_LOAD = 0.164
+# -- the slots cell: target share and load are two quantities (#224) ----------
+# `hosts[].relative_load` is a contract, not a page invention: a number 0..1 or
+# `null` (next to `capability_rate`). A missing field means "not measured", not
+# 0 — a 0 would be a statement about the machine that nobody made. Until #224
+# the number stood in the sub-label next to `target 60 %`, and the operator read
+# the pair as target-versus-actual of one quantity. The cell now shows one
+# figure (slots held / slots allowed) plus the target; the load lives in the
+# tooltip sentence that says what it means. The test builds the payload, not the
+# code: `0.15` is in the fixture, `15 %` must be in the tooltip.
+REL_LOAD = 0.15
 
 
 def _rel_healthz(**field) -> dict:
-    """`_healthz()` mit dem Feld auf beiden Knoten — oder ganz ohne es."""
+    """`_healthz()` with the field on both nodes — or without it at all."""
     h = json.loads(json.dumps(_healthz()))
     for row in h["hosts"]:
         row.update(field)
@@ -8362,7 +9247,7 @@ def _rel_healthz(**field) -> dict:
 
 @pytest.fixture(scope="module")
 def rel_loads(tmp_path_factory) -> dict:
-    """Vier Payloads, eine Karte: gemessen, gemessene Null, `null`, Feld fehlt."""
+    """Four payloads, one card: measured, measured zero, `null`, field absent."""
     def run(name: str, **field) -> str:
         data = _stub_fixture(healthz=_rel_healthz(**field))
         return _run_stub(tmp_path_factory.mktemp(name), data)["parts"]["fleet"]
@@ -8373,110 +9258,126 @@ def rel_loads(tmp_path_factory) -> dict:
             "missing": run("rel-missing")}
 
 
-def test_the_relative_load_stands_next_to_the_weight_as_a_number(rel_loads):
-    """`0.164` wird `16 %`: die Zahl, nicht nur eine Farbe — und in derselben
-    Unterzeile wie das Gewicht, weil Gewicht die Absicht und Last die
-    Wirklichkeit ist. Zwei Zeilen wären zwei Aussagen ohne Bezug.
-
-    Nur die Zahl, nicht das Wort (Variante 3): in einer Viertel-Karte sind zwei
-    Wörter nicht in jeder der 16 Sprachen unterzubringen (griechisch 171 px bei
-    150 px). Das Wort steht im Tooltip der Zelle — der Test prüft beides, damit
-    „ohne Wort" nicht heißt „ohne Erklärung"."""
-    card = _cards(rel_loads["measured"])["alpha"]
-    found = re.search(r'<div class="metric-sub">target 60 % · '
-                      r'<span class="rel">([^<]*)</span></div>', card)
-    assert found, card[card.index("metric-sub"):][:240]
-    assert found[1] == "16 %"
-    tips = re.findall(r'<div class="metric tip cell" data-tip="([^"]*)"', card)
-    assert any("relative load" in tip for tip in tips), tips
+SLOTS_CELL = re.compile(
+    r'<div class="metric tip cell" data-tip="([^"]*)">'
+    r'<div class="metric-lbl">[^<]*</div>'
+    r'<div class="metric-val num">1<span class="den"> / 20</span></div>'
+    r'<div class="metric-sub">([^<]*)</div>')
 
 
-def test_a_missing_measurement_is_a_dash_and_never_zero(rel_loads):
-    """`null` und ein fehlendes Feld sagen dasselbe: nicht gemessen. Beides
-    trägt den Satz im `data-tip`, damit das `—` nicht als 0 gelesen wird — und
-    zwar im selben Layer wie jeder andere Tooltip, nicht als `title`."""
+def _slots_cell(card: str):
+    """The slots cell of a card: `(tooltip, sub-label)`."""
+    found = SLOTS_CELL.search(card)
+    assert found, card[card.index("metric-val"):][:240]
+    return found[1], found[2]
+
+
+def test_the_sub_label_is_the_target_only_and_the_load_is_a_sentence(rel_loads):
+    """`target 60 %` alone: the two percentages are different quantities (#224).
+
+    `target_share` is a routing target (this node's weight share of the fleet's
+    thread budget); `relative_load` is the share of the node's *own*
+    single-stream speed it is losing right now. Side by side in one sub-label
+    they read as target versus actual, and the operator concluded the number was
+    wrong. The cell keeps one figure and one sub-label; the tooltip states what
+    the cell is, what the target means and what the load means.
+    """
+    tip, sub = _slots_cell(_cards(rel_loads["measured"])["alpha"])
+    assert sub == "target 60 %"
+    assert "·" not in sub                       # no second number beside it
+    assert "the thread slots this node holds right now" in tip
+    assert "share of the fleet's thread budget by weight" in tip
+    assert "Load 15 %" in tip
+    assert "losing 15 % of its single-stream speed" in tip
+    assert "0 % means it runs at full speed" in tip
+
+
+def test_a_missing_measurement_says_so_and_is_never_zero(rel_loads):
+    """`null` and an absent field say the same: not measured — in the sentence.
+
+    The `—` used to carry its own tooltip; with the number gone from the
+    sub-label the sentence has to say it instead, or the operator would read a
+    missing measurement as 0 % (which would claim the node runs at full speed).
+    """
     for key in ("null", "missing"):
-        card = _cards(rel_loads[key])["alpha"]
-        assert re.search(r'<span class="rel none" data-tip="not measured  Source: '
-                         r'/healthz → hosts\[\]\.relative_load">—</span>', card), key
-        assert 'title="not measured"' not in card, key
-        # „target 60 %" enthält selbst ein „0 %" — deshalb auf das gerenderte
-        # Last-Element prüfen, nicht auf die Zeichenkette
-        assert ">0 %<" not in card, key
-    # eine gemessene Null ist dagegen eine Zahl wie jede andere
-    assert '<span class="rel">0 %</span>' in _cards(rel_loads["zero"])["alpha"]
+        tip, sub = _slots_cell(_cards(rel_loads[key])["alpha"])
+        assert sub == "target 60 %", key
+        assert "Load not measured" in tip, key
+        assert "Load 0 %" not in tip, key
+        assert "0 % would mean it runs at full speed" in tip, key
+    # a measured zero is a number like any other
+    tip, _ = _slots_cell(_cards(rel_loads["zero"])["alpha"])
+    assert "Load 0 %" in tip
+    assert "losing 0 % of its single-stream speed" in tip
 
 
 def test_the_load_grows_no_block_on_the_card(rel_loads):
-    """Die Karte darf nicht wachsen: das Feld ändert Text, keine Zeile.
+    """The card must not grow: the load changes text, not a row.
 
-    Nimmt man die Last wieder heraus, ist das Markup der Karte *mit* Messung
-    identisch mit dem der Karte *ohne* Feld — gleiche Blöcke, gleiche Zeilen,
-    gleiche Zahl von `<div>`. Was wüchse, wäre eine zweite Zeile in der
-    Unterzeile oder ein eigener Block; beides wäre hier zu sehen."""
-    def without(card: str) -> str:
-        return re.sub(r' · <span class="rel[^"]*"[^>]*>[^<]*</span>', '', card)
-
+    With the load in the tooltip, the card with a measurement and the card
+    without are the same markup — same blocks, same rows, same number of
+    `<div>`; only the tooltip text differs. A second line in the sub-label or an
+    extra block would show up here.
+    """
     measured = _cards(rel_loads["measured"])["alpha"]
     missing = _cards(rel_loads["missing"])["alpha"]
     assert measured.count("<div") == missing.count("<div")
-    assert without(measured) == without(missing)
+    assert _slots_cell(measured)[1] == _slots_cell(missing)[1]
+    assert 'class="rel' not in measured          # the old span is gone
 
 
-def test_the_load_stays_inside_the_sub_but_may_wrap(css, rel_loads):
-    """Die Last ist ein `<span>` in der Unterzeile: kein `display:block`, kein
-    `<br>` — sie darf den Satz umbrechen, aber keine eigene Zeile aufmachen.
+def test_the_slots_sub_label_is_one_short_number_and_may_wrap(css, rel_loads):
+    """One number in the sub-label; the cell may wrap but never opens a line.
 
-    Bis #145 war die Unterzeile einzeilig (`nowrap` + Ellipse). Mit sechs
-    Spalten ist sie 99 px breit und „Ziel 60 % · Last 0,36" braucht gemessen
-    130: umbrechen ist die Reparatur, nicht kürzen (#80 hatte gekürzt und dafür
-    die Einheit aus der Zeile genommen). Der Umbruch bleibt innerhalb der Zelle.
+    Until #224 the sub-label held `Ziel 60 % · Last 0,36`; with six columns it
+    is 99 px wide and that pair wrapped. The load moved into the tooltip, so the
+    sub-label is short again — the wrap stays allowed (`overflow-wrap`) for the
+    languages without spaces, but nothing in the cell forces a line break.
     """
     sub = re.search(r"\.metric-sub\{([^}]*)\}", css)[1]
     assert "nowrap" not in sub                  # two lines are allowed (#145)
     assert "line-height" in sub
-    rel = re.search(r"\.metric-sub \.rel\{([^}]*)\}", css)[1]
-    assert "display:block" not in rel and "display:flex" not in rel
+    assert "overflow-wrap" in sub
     card = _cards(rel_loads["measured"])["alpha"]
     assert "<br" not in card
-    assert card.count('class="metric-sub"') == 7
+    assert card.count('class="metric-sub"') == 6
+    assert 'class="rel' not in card
 
 
 def test_the_metric_cells_stay_equal_wide(css):
     """Gleiche Spalten *und* nichts abgeschnitten: ungleiche Spalten
     (`auto`/`1fr`) hätten das Abschneiden gelöst, aber die zwei Host-Karten wären
     nicht mehr pixelgleich — die Karten sind das Vergleichsbild. #145 hat die
-    vierte Zelle in zwei geteilt (tok/s pro Thread und tok/s total), #210 die
-    Kurve als sechste hinzugefügt; die Unterzeile darf dafür umbrechen, die
-    Spalten bleiben gleich breit, kein `auto`. Der Test hält beides fest, damit
-    es nicht beim nächsten Layout-Wunsch stillschweigend zurückkommt.
+    vierte Zelle in zwei geteilt, #210 die Kurve als sechste hinzugefügt, #237
+    die Rate je Anfrage wieder herausgenommen: fünf Zellen plus die breite
+    Cache-Zeile. Die Unterzeile darf umbrechen, die Spalten bleiben gleich breit,
+    kein `auto`. Der Test hält beides fest, damit es nicht beim nächsten
+    Layout-Wunsch stillschweigend zurückkommt.
     """
     metrics = re.search(r"\.metrics\{([^}]*)\}", css)
     assert metrics
-    assert "repeat(6,minmax(0,1fr))" in metrics[1]
+    assert "repeat(5,minmax(0,1fr))" in metrics[1]
     assert "auto" not in metrics[1]
 
 
-# -- die zwei tok/s-Zellen der Karte (#145) ----------------------------------
-# Bis #145 stand in der vierten Zelle die Modellrate (`metrics[].tg_tps`) mit
-# ihrem Alter in seiner Einheit (#80) und der Probenzahl im Tip. Seit #145
-# stehen dort die zwei Raten, die der Fahrtenschreiber zeichnet: links pro
-# Thread, rechts die Summe. Beide kommen aus demselben Eintrag
-# (`hosts[].series`), damit Zelle und Linie nie zwei Zahlen nennen; die
-# Modellrate samt Proben lebt in der Modelltabelle (#124), wo sie zu einem
-# (Modell, Knoten)-Paar gehoert. Die Unterzeile nennt das Fenster — nie rohe
-# Sekunden, das war der Ueberlauf aus #80.
+# -- die eine tok/s-Zelle der Karte (#237) -----------------------------------
+# Bis #237 standen hier zwei Raten aus `hosts[].series` — links pro Thread,
+# rechts die Summe eines **Modells**, dessen Name nirgends stand. Seit #237 gibt
+# es eine Zelle: die Summe des Knotens aus `hosts[].series_node`, mit einem Wort
+# für ihren Zustand und dem Alter der Messung. Die Rate je Anfrage ist eine
+# Eigenschaft eines Modells und steht in der Verteilung.
 
 RATE_CELL = re.compile(
-    r'<div class="metric tip cell flip rate rate-[pt]" data-tip="([^"]*)">'
+    r'<div class="metric tip cell flip rate rate-t" data-tip="([^"]*)">'
     r'<div class="metric-lbl">(.*?)</div>'
     r'<div class="metric-val num">(.*?)</div>'
     r'<div class="metric-sub">(.*?)</div>', re.S)
 
 
 def _rate_cells(card: str) -> list:
+    """The one rate cell of a card. Two would be the defect this test guards."""
     cells = RATE_CELL.findall(card)
-    assert len(cells) == 2, card[:400]
+    assert len(cells) == 1, card[:400]
     return cells
 
 
@@ -8486,44 +9387,53 @@ def noseries(tmp_path_factory) -> str:
     return _run_stub(tmp_path_factory.mktemp("noseries"), _stub_fixture())["parts"]["fleet"]
 
 
-def test_the_two_rate_cells_show_what_the_chart_draws(series_run):
-    """Links `per thread`, rechts `total`, beide aus `hosts[].series`.
+def test_the_one_rate_cell_shows_the_node_total(series_run, en):
+    """One cell, labelled `total`, and the number is the sum of the node.
 
-    Der Wert ist der letzte Sample des Eintrags, den `sparkline()` zeichnet —
-    nicht die Modellrate aus `metrics` und keine zweite Rechnung im Browser.
-    `total > per thread`, weil die Summe ueber die Stroeme laeuft.
-
-    Die Unterzeile nannte frueher dasselbe Fenster wie der Kopf der Kurve
-    ("15 min") und las sich damit als Viertelstundenmittel, das die Seite
-    nirgends rechnet (#150). Sie sagt jetzt, was der Wert ist: der aktuelle
-    Sample. Das Fenster bleibt an der Kurve, wo es die Linie beschreibt.
+    `alpha` carries `_series_entry()` — five streams at 30 tok/s in the
+    newest bucket — so the node total is 150,0 tok/s, not the 30,5 of the model
+    rate in `metrics` and not a second computation in the browser. The chart
+    above it draws the same array; the cell and the line cannot name two
+    numbers.
     """
-    (tip_p, lbl_p, val_p, sub_p), (tip_t, lbl_t, val_t, sub_t) = \
-        _rate_cells(_cards(series_run["fleet"])["alpha"])
+    (tip, lbl, val, sub), = _rate_cells(_cards(series_run["fleet"])["alpha"])
 
-    assert (lbl_p, lbl_t) == ("per thread", "total")
-    assert " tok/s" in val_p and " tok/s" in val_t
-    number = lambda v: float(v.split("<")[0].replace(",", "."))
-    assert number(val_t) > number(val_p) > 0
-    assert sub_p == sub_t == "current"
+    assert lbl == en["fleet.series_total"] == "total"
+    assert val.startswith("150.0") and " tok/s" in val
+    # the age of the measurement, in the page's unit — not the window label
+    # (`15 min` under a 5 s bucket read as a quarter-hour mean, #150)
+    assert sub == "40 s ago"
     assert '<span class="spark-win">15 min</span>' in series_run["fleet"]
 
-    # die Rechnung und die Quelle stehen im Tip, in vorhandenen Woertern
-    assert "\u03a3 per thread" in tip_t and "hosts[].series[].total" in tip_t
-    assert "total \u00f7 inflight" in tip_p and "hosts[].series[].per_thread" in tip_p
+    # the tooltip names `n` and the source field, and nothing is recomputed
+    assert "hosts[].series_node" in tip
+    assert en["fleet.rate_when"].replace("{age}", "40 s ago").replace("{n}", "5.0") in tip
+    assert "per request" not in tip
+
+    # the number is the last point of the array the chart is scaled to
+    assert series_run["live"]["total"] == 150.0
+    assert series_run["live"]["bucket"] == len(SERIES_N) - 1
 
 
-def test_a_card_without_series_says_so_in_both_rate_cells(noseries):
-    """Ohne Probe im Fenster steht `—` und `no samples yet` — nicht `0,0`.
+def test_a_card_without_series_names_the_restart_where_a_curve_exists(noseries):
+    """No sample in the window: the dash, and why — the wording depends on #223.
 
-    Eine fehlende Messung ist keine Null (#80): der Wert schweigt, die
-    Unterzeile sagt warum. Beide Zellen tragen dieselbe Aussage, damit die Karte
-    nicht halb gefuellt aussieht.
+    A missing measurement is not a zero (#80): the value stays silent and the
+    sub-line says why. Since #223 it says more than "no samples yet":
+    `alpha` carries levels from the curve store, so the honest sentence is
+    "no measurement since the restart" — the old one read as a property of the
+    node, next to a curve cell that showed four measured levels. `beta` has
+    no curve at all and keeps the old wording; that is the case the sentence was
+    written for.
     """
-    for tip, lbl, val, sub in _rate_cells(_cards(noseries)["alpha"]):
+    cards = _cards(noseries)
+    for tip, lbl, val, sub in _rate_cells(cards["alpha"]):
+        assert val.strip() == "—", (lbl, val)
+        assert sub == "no measurement since the restart", (lbl, sub)
+        assert "hosts[].series_node" in tip
+    for tip, lbl, val, sub in _rate_cells(cards["beta"]):
         assert val.strip() == "—", (lbl, val)
         assert sub == "no samples yet", (lbl, sub)
-        assert "hosts[].series[]." in tip
 
 
 # -- die Messung des Servers auf der Karte (#98) -----------------------------
@@ -8616,12 +9526,12 @@ def test_the_cache_row_carries_its_rates_and_samples_in_the_tip(cache_cards):
 
 def test_the_cache_row_spans_the_card_and_leaves_the_metric_cells_alone(css):
     """Die Cache-Zeile nimmt die volle Breite und kostet Höhe, nicht Breite; die
-    Zellen darüber bleiben gleich breit (#98, sechs seit #210)."""
+    Zellen darüber bleiben gleich breit (#98, fünf seit #237)."""
     rule = re.search(r"\.metrics \.metric\.wide\{([^}]*)\}", css)
     assert rule, "the wide row has no rule"
     assert "grid-column:1/-1" in rule[1]
     metrics = re.search(r"\.metrics\{([^}]*)\}", css)[1]
-    assert "repeat(6,minmax(0,1fr))" in metrics
+    assert "repeat(5,minmax(0,1fr))" in metrics
 
 
 # ── the migration curve (#210) ──────────────────────────────────────────────
@@ -8648,7 +9558,7 @@ MIGRATION = {
 CURVE_CELL = re.compile(
     r'<div class="metric tip cell" data-tip="([^"]*)">'
     r'<div class="metric-lbl">curve</div>'
-    r'<div class="metric-val num">([^<]*)</div>'
+    r'<div class="metric-val num">(.*?)</div>'
     r'<div class="metric-sub">([^<]*)</div>')
 
 
@@ -8664,42 +9574,141 @@ def migration_banners(tmp_path_factory) -> dict:
                      _stub_fixture(migration=MIGRATION))["parts"]
 
 
-def test_the_migration_banner_names_the_reason(migration_banners, en):
-    """`partial` and `none` both mean "a move cannot fire" — the banner says why.
+def test_the_migration_banner_is_gone_in_every_state(migration_banners):
+    """#218: no `migration` state produces a banner any more.
 
-    Same `.banner` markup as the two capability banners: the page has one
-    banner layer, and a second one for this state would be a second thing to
-    read.
+    The readiness gate is gone from the engine — a move is priced from the
+    levels the fleet has or takes, so an incomplete curve is not a finding and
+    there is nothing for the operator to fix. The payloads above are the old
+    contract; a server that still sends `migration` must not bring the banner
+    (or the `ripple calibrate --curve` advice) back on to the page.
     """
-    want = en["banner.migration"]
-    for state in ("partial", "none"):
-        reason = MIGRATION[state]["reason"]
-        assert migration_banners["banners_" + state] == (
-            '<div class="banner">' + want.replace("{reason}", reason) + "</div>"), state
-
-
-def test_no_migration_banner_when_it_is_ready_or_switched_off(migration_banners):
-    """A working curve and a switched-off one have nothing to explain."""
-    assert migration_banners["banners_ready"] == ""
-    assert migration_banners["banners_disabled"] == ""
+    for state in MIGRATION:
+        assert migration_banners["banners_" + state] == "", state
 
 
 def test_the_curve_cell_reads_a_run_as_a_range(rendered):
-    """`1–4` is one run, not four numbers: the cell is a summary of the levels."""
+    """`1–4` is one run, not four numbers: the cell is a summary of the levels.
+
+    #222: the bare run read as a *value range* ("the curve lies between 1 and
+    4") instead of as the levels measured. The unit says which, in the same
+    `.den` span the card gives `tok/s`, `/ 8` and `×2`.
+    """
     cell = _curve_cells(rendered["parts"]["fleet"])["alpha"]
     assert cell, rendered["parts"]["fleet"][:400]
-    assert cell.group(2) == "1–4"
+    assert re.sub(r"<[^>]+>", "", cell.group(2)) == "1–4 parallel"
+    # the unit is the quiet `.den` part of the value, not the value itself
+    assert '<span class="den"> parallel</span>' in cell.group(2)
     # the sentence and its source live in the tooltip, like every other cell
     assert _msg("tip.curve_levels") in cell.group(1)
     assert "/healthz → hosts[].curve_levels" in cell.group(1)
 
 
+def test_the_curve_cell_collapses_every_run_not_just_the_whole_list(tmp_path):
+    """`1–5, 7, 8` — each run of three or more collapses, a run of two does not.
+
+    The cell used to print the whole list unless *all* levels were contiguous,
+    so a node with one missing level read `1, 2, 3, 4, 5, 7, 8` and pushed the
+    `parallel` unit out of its column. Two is not a range on purpose: `3–4` is
+    no shorter than `3, 4` and reads as a value range, the mistake #222 fixed.
+    """
+    h = _healthz()
+    h["hosts"][0]["curve_levels"] = [1, 2, 3, 4, 5, 7, 8]
+    cell = _curve_cells(
+        _run_stub(tmp_path, _stub_fixture(healthz=h))["parts"]["fleet"]
+    )["alpha"]
+    assert re.sub(r"<[^>]+>", "", cell.group(2)) == "1–5, 7, 8 parallel"
+
+    h["hosts"][0]["curve_levels"] = [3, 4]
+    cell = _curve_cells(
+        _run_stub(tmp_path, _stub_fixture(healthz=h))["parts"]["fleet"]
+    )["alpha"]
+    assert re.sub(r"<[^>]+>", "", cell.group(2)) == "3, 4 parallel"
+
+    h["hosts"][0]["curve_levels"] = [1, 3, 4, 5]
+    cell = _curve_cells(
+        _run_stub(tmp_path, _stub_fixture(healthz=h))["parts"]["fleet"]
+    )["alpha"]
+    assert re.sub(r"<[^>]+>", "", cell.group(2)) == "1, 3–5 parallel"
+
+
 def test_a_node_without_a_curve_shows_the_dash_and_says_so(rendered):
-    """No level is not a zero: the value is `—`, the sub-line says why."""
+    """No level is not a zero: the value is `—`, the sub-line says why.
+
+    #223 kept this sentence where there is no curve at all — the fixture's
+    `beta` carries neither `curve_levels` nor `curve_measured_at`, so there
+    is no age to name and `fleet.no_sample` is the whole answer.
+    """
     cell = _curve_cells(rendered["parts"]["fleet"])["beta"]
     assert cell
     assert cell.group(2) == "—"
     assert cell.group(3) == _msg("fleet.no_sample")
+
+
+# ── the age of the curve (#223) ─────────────────────────────────────────────
+# The defect: after a restart the card said `1–4 parallel` next to "no
+# measurement" and read as self-contradictory. Both were true — `curve_levels`
+# comes from the store, which survives a restart, `series` from the ring, which
+# does not — and nothing on the card said which was which. The payload now
+# carries `curve_measured_at` (one scalar, the newest `measured_at` of the
+# levels in force), the curve cell names the age in the sub-line it already had
+# for `spills from 3` / `target 75 %`, and the two rate cells say "since the
+# restart" while levels exist.
+RESTART_STAMP = datetime.fromtimestamp(FROZEN - 7200, timezone.utc) \
+    .strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+@pytest.fixture(scope="module")
+def restarted(tmp_path_factory) -> dict:
+    """The fleet of `_healthz()` two hours after its levels were measured.
+
+    `alpha` keeps the four levels of the store and has lost its series (a
+    restart); `beta` has neither, so both branches of the new sub-line are on
+    one page.
+    """
+    h = _healthz()
+    h["hosts"][0]["series"] = []
+    h["hosts"][0]["series_node"] = _node([], age_s=None, rate_age_s=None)
+    h["hosts"][0]["curve_levels"] = [1, 2, 3, 4]
+    h["hosts"][0]["curve_measured_at"] = RESTART_STAMP
+    return _run_stub(tmp_path_factory.mktemp("restarted"),
+                     _stub_fixture(healthz=h))["parts"]
+
+
+def test_after_a_restart_the_curve_cell_says_how_old_the_levels_are(restarted):
+    """`1–4 parallel` gets its age, and the rate cells name the restart.
+
+    Both halves of the contradiction, measured on one card: the curve sub-line
+    reads `measured 2 h ago` (from `curve_measured_at` and the page clock, not
+    from the browser's own `Date.now()`), and the two rate cells say "no
+    measurement since the restart" instead of claiming the node was never
+    measured.
+    """
+    cards = _cards(restarted["fleet"])
+    cell = CURVE_CELL.search(cards["alpha"])
+    assert cell, cards["alpha"][:400]
+    assert re.sub(r"<[^>]+>", "", cell.group(2)) == "1–4 parallel"
+    assert cell.group(3) == "measured 2 h ago"
+    for tip, lbl, val, sub in _rate_cells(cards["alpha"]):
+        assert val.strip() == "—", (lbl, val)
+        assert sub == "no measurement since the restart", (lbl, sub)
+
+
+def test_without_a_curve_there_is_no_age_and_the_old_wording_stays(restarted):
+    """A node without a curve has no age to name — and keeps "no measurement".
+
+    The sub-line stays empty only here: `beta` has no levels, so the value is
+    the dash with `fleet.no_sample` under it, and the rate cells keep "no
+    samples yet" — the sentence #223 replaced is only wrong where a curve
+    exists.
+    """
+    cards = _cards(restarted["fleet"])
+    cell = CURVE_CELL.search(cards["beta"])
+    assert cell
+    assert cell.group(2) == "—"
+    assert cell.group(3) == "no measurement"
+    for tip, lbl, val, sub in _rate_cells(cards["beta"]):
+        assert sub == "no samples yet", (lbl, sub)
 
 
 # ── 6.5 Parameter: Wert in Kraft · Herkunft · Zurücksetzen (issue #78) ──────
@@ -9810,18 +10819,28 @@ def test_the_calibrate_button_knows_the_model_lock(tmp_path):
     the same fact in `models[].hosts[].lock` — locked *and resident here*. On
     beta no thread is bound, so before this fix the button invited a click
     that could only end in 409; on M5 the thread reason was the one that showed.
+
+    #220 removed the thread reason from that ordering: a bound but idle
+    conversation does not refuse any more, so on M5 the lock is now the reason
+    the tooltip names — and a running request still comes before it, because the
+    endpoint answers it first.
     """
     free = _thread_view([])
     for x in free["hosts"]:
         x["thread_slots"] = 1 if x["name"] == "alpha" else 0
+        x["inflight"] = 0
     locked = json.loads(json.dumps(free))
     for m in locked["models"]:
         if m["id"].startswith("DeepSeek"):
             m["lock"] = True
             for x in m["hosts"]:
                 x["lock"] = True
+    busy = json.loads(json.dumps(locked))
+    for x in busy["hosts"]:
+        if x["name"] == "alpha":
+            x["inflight"] = 2
 
-    run = _render_silent(tmp_path, free=free, locked=locked)
+    run = _render_silent(tmp_path, free=free, locked=locked, busy=busy)
 
     def btn(lang, case, node):
         fleet = run[lang][case]["fleet"]
@@ -9840,16 +10859,63 @@ def test_the_calibrate_button_knows_the_model_lock(tmp_path):
     assert "DeepSeek" in m3_locked
     assert "force does not override" in m3_locked
 
-    # the thread reason wins over the lock, in both states — the endpoint
-    # answers `thread` before it answers `locked`, so the page must too
-    for case in ("free", "locked"):
-        m5 = btn("en", case, "alpha")
-        assert "disabled" in m5
-        assert "active thread" in m5
-        assert "locked and resident" not in m5
+    # a bound but idle thread no longer hides the lock (#220): the reason the
+    # tooltip names is the one that would refuse, and that is the lock
+    m5_locked = btn("en", "locked", "alpha")
+    assert "disabled" in m5_locked
+    assert "locked and resident" in m5_locked
+
+    # a running request is answered before the lock, so it is named first
+    m5_busy = btn("en", "busy", "alpha")
+    assert "disabled" in m5_busy
+    assert "request is running" in m5_busy
+    assert "locked and resident" not in m5_busy
 
     # the second state is translated, not copied
     assert "gesperrt und geladen" in btn("de", "locked", "beta")
+
+
+def test_the_calibrate_button_waits_for_a_request_not_for_a_bound_thread(tmp_path):
+    """#220: the button was disabled by *bound* threads, not by running work.
+
+    Measured on the live fleet: both nodes `thread_slots 1`, `inflight 0`, the
+    bound thread idle — and neither node could be calibrated, because
+    `calButton()` read `thread_slots`. A bound conversation keeps its slot for
+    the TTL and its answer was sent long ago; a load only costs it its prefix
+    cache. What has to wait is a request that is being answered right now, and
+    that is `inflight` — the same counter the endpoint's guard reads.
+    """
+    free = _thread_view([])
+    for x in free["hosts"]:
+        x["thread_slots"] = 1                     # bound, but nothing runs
+        x["inflight"] = 0
+    busy = json.loads(json.dumps(free))
+    for x in busy["hosts"]:
+        if x["name"] == "alpha":
+            x["inflight"] = 1                     # one request is running
+
+    run = _render_silent(tmp_path, free=free, busy=busy)
+
+    def btn(lang, case, node):
+        fleet = run[lang][case]["fleet"]
+        found = re.search(r'<button class="btn" data-node="%s"[^>]*>' % re.escape(node), fleet)
+        assert found, (case, node)
+        return found.group(0)
+
+    # a bound conversation and nothing running: the button is the operator's
+    idle = btn("en", "free", "alpha")
+    assert "disabled" not in idle
+    assert "nothing is running" in idle
+
+    # a request in flight: off, and the tooltip says what it waits for
+    running = btn("en", "busy", "alpha")
+    assert "disabled" in running
+    assert "request is running" in running
+    # ... on that node only
+    assert "disabled" not in btn("en", "busy", "beta")
+
+    # translated, not copied
+    assert "läuft gerade eine Anfrage" in btn("de", "busy", "alpha")
 
 
 # ── Unter 700 px: die Tabellen werden Blöcke, keine Spalten (issue #134) ────

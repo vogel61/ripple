@@ -165,6 +165,17 @@ SHELL = """<!DOCTYPE html>
           <p class="adminmsg" id="adminMsg" role="status"></p>
         </div>
       </div>
+      <!-- Glossar (issue #226): links vom Sprachwähler, gleiches Gewicht wie
+           der Wähler (`var(--t-xs)`, derselbe Rahmen, dieselbe Hover-Farbe) —
+           die zwei lesen als eine Bediengruppe. Das Wort kommt aus dem Katalog
+           (`app.glossary`), damit ein Sprachwechsel es ohne Reload mitzieht;
+           `aria-label` aus demselben Schlüssel, weil ein Link mit Text auch
+           vorgelesen wird. Kein `target="_blank"`: die Seite hat einen Rückweg.
+           `dashboard.js` hängt die gewählte Sprache an den `href`
+           (`/glossary?lang=de`), damit die Seite in derselben Sprache antwortet
+           wie die Karte; ohne Skript bleibt der statische `/glossary`. -->
+      <a class="gloss" id="glossLink" href="/glossary" data-i18n="app.glossary"
+         data-i18n-aria="app.glossary"></a>
       <!-- Sprachwahl (issue #17): Flagge als Emoji (das System-Font liefert sie,
            FA-22 verbietet ein Icon-Set) und der Eigenname der Sprache — der
            wird nicht übersetzt. Die Wahl liegt in localStorage['ripple_lang']. -->
@@ -265,7 +276,8 @@ SHELL = """<!DOCTYPE html>
       <div class="panel" id="dist"></div>
     </section>
 
-    <!-- 2.1 Auslastung je Host (issue #33): was die Maschinen getan haben, seit
+    <!-- 2.1 die Last-Sektion mit ihren drei Tabellen (issue #33, Umbenennung
+         #240): was die Maschinen getan haben, seit
          RIPPLE läuft — Leerlauf, Laden, Prefill, Decode als exklusive
          Sekunden, daneben die Arbeit (Anfragen, Tokens) und darunter die
          eigene Zählung der Maschinen als Gegenprobe. Die Zahlen kommen aus

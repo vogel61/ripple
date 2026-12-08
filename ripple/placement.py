@@ -37,8 +37,8 @@ verdict about moving an *idle* thread between hosts. It is not taken in the
 request path — the thread a request is being admitted for is busy by definition,
 so a move there either throws its work away or blocks it. It is asked on a timer
 (`placement.optimizer`) and decides on measured numbers: the host with the highest
-relative load gives, the host with the highest `Δtotal` takes, and no curve means
-no move.
+relative load gives, the host with the highest `Δtotal` takes, and a curve with no
+point at all is the only thing that cannot be priced (issue #218).
 
 A fourth decision lives here since issue #95: `decide_migration` is asked at the
 **arrival** of a turn, before the prompt is prefilled anywhere. The sweep only
@@ -53,8 +53,10 @@ pin) are all inside it, each with the reason it exists written where it lives.
 from __future__ import annotations
 
 import hashlib
+import math
 import time
 from dataclasses import dataclass, field
+from typing import Callable
 
 from .config import Config
 from .hosts import Fleet, HostRuntime
@@ -548,14 +550,27 @@ def choose(fleet: Fleet, cfg: Config, registry: ThreadRegistry, model: str, *,
             # limit does not apply to it and nothing is dropped for it. Only
             # max_inflight can still say no.
             if holds_slot and registry.slots_on_host(h.cfg.name) >= h.cfg.max_threads:
-                # All slots taken — by whom? A conversation that finished minutes
-                # ago is worth less than the request in hand: it gives up its
-                # slot instead of the request being refused. A thread with a
-                # request in flight is never a candidate, so no running request
-                # loses its prefix cache. An interactive request prefers a
-                # finished batch thread over another conversation (FA-18/FA-19).
+                # All slots taken — by whom? A slot belongs to the **host**, not
+                # to a model: `slots_on_host()` counts every bound thread on the
+                # node, whatever model it holds. So the thread that gives up its
+                # slot is the oldest one that is not running, of **any** model.
+                # Filtering the candidate by the requested model (as this call
+                # did until #239) left a fleet full of idle conversations
+                # refusing every request for another model for the whole TTL —
+                # measured: 20/20 slots on both nodes, `inflight 0`, and a 503
+                # for a model whose own slots were free.
+                #
+                # `max_inflight` stays the limit on work; `max_threads` is the
+                # limit on remembered conversations, and a remembered one yields.
+                # A thread with a request in flight is never a candidate, so no
+                # running request loses its prefix cache.
+                #
+                # Among the idle ones the class still orders first (FA-18: a
+                # person waiting takes a finished batch thread's slot before
+                # another conversation's, because nobody waits for a batch
+                # thread's cache); pure age decides within a class.
                 spare = registry.evictable(
-                    h.cfg.name, model,
+                    h.cfg.name, None,
                     prefer_kind="batch" if kind == "interactive" else None)
                 if spare is None:
                     cand = Candidate(host=h, tier=TIER_NO_SLOT,
@@ -799,10 +814,10 @@ def threads_that_would_move(fleet: Fleet, cfg: Config, registry: ThreadRegistry,
 class RebindPlan:
     """Which idle thread moves where, what it buys, and what it costs.
 
-    `delta_total` is the fleet-wide verdict in tok/s (`None` when the move could
-    not be evaluated — no curve, no price), `gain_seconds`/`cost_seconds` are
-    the per-thread seconds that the guards compare. `reason` is the decision's
-    word; `ok` means a move.
+    `delta_total` is the fleet-wide verdict in tok/s (`None` only when a curve
+    is empty — every other curve can be priced, issue #218),
+    `gain_seconds`/`cost_seconds` are the per-thread seconds that the guards
+    compare. `reason` is the decision's word; `ok` means a move.
     """
 
     src: str | None = None
@@ -822,20 +837,99 @@ class RebindPlan:
         return self.dst is not None and self.thread_key is not None
 
 
+def _curve_rate(curve: dict[float, float], k: int) -> tuple[float | None, str]:
+    """`rate_h(k)` for **any** k, and the provenance of the number (issue #218).
+
+    The old lookup answered only at the levels it had measured and made every
+    other level `no_curve`. That is honest and useless: the fleet then never
+    moves, and the only way out was a calibration run that must be repeated for
+    every stream count. A decision may not depend on a number it can neither
+    derive from what it measured nor obtain by measuring, so the curve is read
+    as a **total**: `T(k) = k · r(k)` is the node's aggregate decode rate with
+    `k` streams, and that is the quantity batching actually bounds.
+
+    The four steps, in this order:
+
+    *a) Isotonic repair.* Throughput does not fall when a stream is added —
+      the weights are read once and shared — so `T(k)` must be non-decreasing in
+      `k`. Where a measurement says otherwise, the measurement is wrong (a
+      contention spike, a thermal dip, a level measured under a different
+      prompt length). A running maximum over ascending `k` repairs it, and the
+      rates are recomputed as `T/k`. The operator's own M3 curve (DeepSeek) is
+      the fixture: 47.0, 33.7, 15.8, 13.3 at k = 1..4 are totals 47, 67.4, 47.4,
+      53.2 and repair to 47, 67.4, 67.4, 67.4 — rates 47, 33.7, 22.5, 16.9.
+
+    *b) Between measured levels* the total is interpolated linearly and the rate
+      is `T/k`. Decode throughput between two measured stream counts is smooth;
+      the per-stream rate is not (it is `1/k`-shaped by construction).
+
+    *c) Above `k_max`* the total is held at `T(k_max)` — bandwidth-bound decode
+      saturates — so `r(k) = T(k_max)/k`. Conservative: it never claims a gain
+      the node was not measured to deliver.
+
+    *d) Below `k_min`* the rate is clamped to `r(k_min)`. That understates an
+      idle node and therefore understates the gain of moving onto it — the
+      conservative direction, because the first stream is never slower than the
+      mean of the first `k_min`.
+
+    Provenance is `measured` (an exact level, after repair), `interpolated`,
+    `saturated` or `clamped`. `(None, "empty")` only when the curve holds no
+    usable point at all — a rate of zero or below, a level below 1 or a
+    non-finite number is not a measurement.
+    """
+    points: dict[int, float] = {}
+    for level, rate in curve.items():
+        try:
+            n = int(level)
+            value = float(rate)
+        except (TypeError, ValueError):
+            continue
+        if n < 1 or not math.isfinite(value) or value <= 0.0:
+            continue
+        points[n] = value
+    if not points:
+        return None, "empty"
+
+    # (a) Isotonic repair on the aggregate: the running maximum of `k·r(k)`.
+    totals: list[tuple[int, float]] = []
+    running = 0.0
+    for n in sorted(points):
+        running = max(running, n * points[n])
+        totals.append((n, running))
+    rates = {n: total / n for n, total in totals}
+
+    level = int(k)
+    if level in rates:
+        return rates[level], "measured"
+    lowest, highest = totals[0][0], totals[-1][0]
+    if level < lowest:
+        # (d) An idle host: its one-stream rate, never a better one.
+        return rates[lowest], "clamped"
+    if level > highest:
+        # (c) Bandwidth-bound: the aggregate stays, the per-stream rate falls.
+        return totals[-1][1] / level, "saturated"
+    # (b) Between two measured levels: interpolate the total, not the rate.
+    for (lo, total_lo), (hi, total_hi) in zip(totals, totals[1:]):
+        if lo < level < hi:
+            total = total_lo + (total_hi - total_lo) * (level - lo) / (hi - lo)
+            return total / level, "interpolated"
+    return rates[highest], "saturated"          # pragma: no cover - defensive
+
+
 def _curve_rates(curve: dict[float, float],
                  levels: tuple[int, ...]) -> tuple[dict[int, float] | None, int | None]:
-    """The curve's rates at exactly these levels, or `None` and the missing one.
+    """The curve's rates at these levels — always a number for a non-empty curve.
 
-    No interpolation and no extrapolation: `rate_h(n)` exists where it was
-    measured, and a level without a point makes the move unevaluable rather than
-    approximate (issue #80).
+    A thin wrapper over `_curve_rate`, kept because two callers want a map.
+    The second element is `None` always and stays in the signature for
+    compatibility; a level is no longer a reason to refuse (issue #218).
     """
     rates: dict[int, float] = {}
     for level in levels:
-        value = curve.get(float(level))
-        if value is None:
+        rate, _provenance = _curve_rate(curve, level)
+        if rate is None:
             return None, level
-        rates[level] = float(value)
+        rates[int(level)] = rate
     return rates, None
 
 
@@ -848,22 +942,22 @@ def _delta_total(src_curve: dict[float, float], dst_curve: dict[float, float],
     speed while gaining in aggregate is not overloaded, and the formula says so.
 
     `n` is the source's streams including the thread that would leave, `m` the
-    destination's before it arrives. Returns `(None, "no_curve <level>")` when a
-    needed point is missing — never a guessed rate.
+    destination's before it arrives. Every rate is `_curve_rate`'s — measured,
+    interpolated, saturated or clamped — so the only `None` left is an **empty**
+    curve (`no_curve src` / `no_curve dst`): a curve with one point can price
+    every move, and that is the whole point of issue #218.
     """
     # A level at which **no** stream runs contributes `0 · rate` and needs no
     # point: `m = 0` is an idle destination, not a missing measurement, and the
-    # same holds for `n = 1` (the host empties). Every level at which a stream
-    # *does* run after the move must have been measured — `m + 1` always, `n − 1`
-    # only when it is ≥ 1.
+    # same holds for `n = 1` (the host empties).
     src_levels = (n, n - 1) if n > 1 else (n,)
-    src_rates, missing_src = _curve_rates(src_curve, src_levels)
+    src_rates, _missing_src = _curve_rates(src_curve, src_levels)
     if src_rates is None:
-        return None, f"no_curve src n={missing_src}"
+        return None, "no_curve src"
     dst_levels = (m, m + 1) if m > 0 else (m + 1,)
-    dst_rates, missing_dst = _curve_rates(dst_curve, dst_levels)
+    dst_rates, _missing_dst = _curve_rates(dst_curve, dst_levels)
     if dst_rates is None:
-        return None, f"no_curve dst m={missing_dst}"
+        return None, "no_curve dst"
     before = (m * dst_rates[m] if m > 0 else 0.0) + n * src_rates[n]
     after = ((m + 1) * dst_rates[m + 1]
              + ((n - 1) * src_rates[n - 1] if n > 1 else 0.0))
@@ -871,7 +965,9 @@ def _delta_total(src_curve: dict[float, float], dst_curve: dict[float, float],
 
 
 def plan_rebind(fleet: Fleet, cfg: Config, registry: ThreadRegistry, *,
-                now: float | None = None) -> RebindPlan:
+                now: float | None = None,
+                pp_tps_of: Callable[[HostRuntime, str], float | None] | None = None,
+                ) -> RebindPlan:
     """Which idle thread should move, and where to — the fleet-wide question.
 
     Not "may *this* thread move" any more: the requesting thread is busy by
@@ -899,10 +995,20 @@ def plan_rebind(fleet: Fleet, cfg: Config, registry: ThreadRegistry, *,
     destination, `inflight < spill_threshold`, free slots, and a priceable
     `pp_tps` on the destination (#81: a host without one is never a destination).
     `Δtotal ≤ 0` is a decision too, and the reason names the number.
+
+    `pp_tps_of(host, model)` is the **one** prefill-price chain (issue #218):
+    configured `pp_tps` → the ledger's cold measurement → a probe that is being
+    run. The proxy passes its own resolver in, so this function never grows a
+    second copy of that order; without one, the configured value and
+    `rebind.default_pp_tps` are the whole chain.
     """
     rb = cfg.placement.rebind
     opt = cfg.placement.optimizer
     now = now if now is not None else time.time()
+    if pp_tps_of is None:
+        def _configured_pp_tps(host: HostRuntime, model: str) -> float | None:
+            return host.cfg.pp_tps or rb.default_pp_tps
+        pp_tps_of = _configured_pp_tps
     if not opt.enabled:
         return RebindPlan(reason="disabled", detail="placement.optimizer.enabled is false")
     if not rb.enabled:
@@ -977,7 +1083,9 @@ def plan_rebind(fleet: Fleet, cfg: Config, registry: ThreadRegistry, *,
             continue
 
         src_curve = src.curve(model=model)
-        n = registry.slots(src.cfg.name, model)
+        decay = cfg.placement.thread_decay_seconds
+        n, _ = priced_streams(src.inflight,
+                              registry.weighted_slots(src.cfg.name, model, decay))
         remaining = registry.ttl_of(thread) - idle
 
         best: tuple[float, HostRuntime, float, float] | None = None
@@ -997,9 +1105,10 @@ def plan_rebind(fleet: Fleet, cfg: Config, registry: ThreadRegistry, *,
                 continue
             if registry.slots_on_host(host.cfg.name) >= host.cfg.max_threads:
                 continue
-            pp_tps = host.cfg.pp_tps or rb.default_pp_tps
+            pp_tps = pp_tps_of(host, model)
             if not pp_tps:
-                # No price model, no move: an unmeasured prefill cannot be
+                # No price model *yet* — the chain has asked the node to
+                # measure one (issue #218). An unmeasured prefill cannot be
                 # repaid, and "0 tok/s" would read as infinite cost.
                 continue
             cost = tokens / float(pp_tps)
@@ -1007,7 +1116,8 @@ def plan_rebind(fleet: Fleet, cfg: Config, registry: ThreadRegistry, *,
                 reason = "cost_exceeds_ttl"
                 detail = f"cost {cost:.1f}s > {remaining:.0f}s left on the slot"
                 continue
-            m = registry.slots(host.cfg.name, model)
+            _, m = priced_streams(host.inflight,
+                                  registry.weighted_slots(host.cfg.name, model, decay))
             delta, why = _delta_total(src_curve, host.curve(model=model), n, m)
             if delta is None:
                 reason, detail = "no_curve", why
@@ -1112,10 +1222,11 @@ class MigrateHost:
     """
 
     name: str
-    pp_tps: float = 0.0            # prefill price; 0 = not measured, never infinite
+    pp_tps: float = 0.0            # prefill price; 0 = not measured (yet), never infinite
     tg_tps: float = 0.0            # what the node delivers now, for the log line
     curve: dict[float, float] = field(default_factory=dict)   # rate_h(n), this model
-    threads: int = 0               # `m`: streams of this model already here
+    threads: int = 0               # `m`: effective streams of this model here,
+                                   # the arriving request included (see fleet_view)
     on_host: int = 0               # every thread on the node, any model
     capacity: int = 0              # `hosts[].max_threads`; 0 = no limit known
     inflight: int = 0
@@ -1189,6 +1300,9 @@ _REFUSAL_RANK = {
     "gain_below_band": 3,
     "delta_non_positive": 4,
     "no_curve": 5,
+    # No prefill price *yet* and a probe is running: the least informative
+    # refusal, because the next scan will have the number (issue #218).
+    "measuring": 6,
 }
 
 
@@ -1273,6 +1387,52 @@ def _turns_left(state: ThreadState, now_s: float) -> tuple[int, float | None]:
     return max(1, min(bounds)), interval
 
 
+def effective_streams(inflight: int, weighted: float, arriving: int = 0) -> int:
+    """How many streams a node is **running**, for pricing a move (issue #218).
+
+    `registry.slots()` counts bound threads, and a bound thread that has been
+    idle for half an hour still counts — so a host with one running request and
+    six idle sessions was priced as seven streams, at a rate the curve only
+    reaches when seven requests are actually decoding. Every move onto it then
+    looked like a loss, and the fleet compounded its own idleness into a reason
+    not to move.
+
+    Three numbers, the largest wins, never below one:
+
+    * `inflight` — requests running on the node right now. This is the truth.
+    * `arriving` — the request being priced, when it is not in `inflight` yet
+      (the arriving-turn path: the turn has not been dispatched).
+    * `ceil(weighted)` — `registry.weighted_slots()`, which fades an idle thread
+      to zero over `thread_decay_seconds`. It is the number binding uses, and it
+      is here so that a thread that answered a second ago still counts; the
+      quadratic fade keeps the long-idle tail out.
+
+    The floor of one is what `rate_h(1)` measures: a node with nothing running
+    is priced at its single-stream rate, not at zero (which would read as
+    infinite throughput).
+    """
+    return max(1, int(inflight) + int(arriving), int(math.ceil(weighted)))
+
+
+def priced_streams(inflight: int, weighted: float) -> tuple[int, int]:
+    """`(n, m)` for one node: the count **with** the priced thread, and without.
+
+    One expression, two readings, so the two decision paths cannot drift apart
+    (issue #218). `_delta_total` defines `n` as the source's streams *including*
+    the thread that would leave, and `m` as the destination's *before* it
+    arrives — a node can be the source in one decision and the destination in
+    the next, so the number it contributes must not depend on which.
+
+    * `n` — what the node would run if the thread stayed: `inflight + 1`, because
+      the thread is about to run there (arriving turn) or would run again if it
+      were not moved (idle rebind).
+    * `m` — what it runs now: the same count minus that one, floored at zero so
+      an idle node is `m = 0` and not a phantom stream.
+    """
+    with_thread = effective_streams(inflight, weighted, arriving=1)
+    return with_thread, max(0, with_thread - 1)
+
+
 def _price_move(*, src: MigrateHost, dst: MigrateHost, tokens: int, turns_left: int,
                 band_s: float, safety_factor: float, return_factor: float,
                 ttl_remaining: float | None,
@@ -1287,17 +1447,24 @@ def _price_move(*, src: MigrateHost, dst: MigrateHost, tokens: int, turns_left: 
     """
     priced: dict[str, float | str | None] = {"dst": dst.name}
     if dst.pp_tps <= 0:
-        # No price model, no move: an unmeasured prefill cannot be repaid, and
-        # "0 tok/s" would read as infinite cost.
-        return "no_curve", f"no pp_tps on {dst.name}", priced
+        # The pp_tps chain ended without a number and asked the node to measure
+        # one (issue #218): the move is not unevaluable, it is being measured.
+        # `no pp_tps` stays in the sentence because that is what the operator
+        # reads while the probe runs.
+        return "measuring", f"no pp_tps on {dst.name} — probe scheduled", priced
     cost = tokens / float(dst.pp_tps)
     priced["cost_s"] = round(cost, 2)
     if ttl_remaining is not None and cost > ttl_remaining:
         return ("cost_exceeds_ttl",
                 f"cost {cost:.1f}s > {ttl_remaining:.0f}s left on the slot", priced)
 
-    n = max(int(src.threads), 1)     # streams on the source, this thread included
-    m = max(int(dst.threads), 0)     # streams on the destination before it arrives
+    # The streams that are *running*, not the threads that are bound: `n` is the
+    # source's, this thread included (it is idle now but would run again); `m`
+    # the destination's before the arrival. `MigrateHost.threads` counts the
+    # arriving request at every host, so a destination subtracts that one — an
+    # idle destination is `m = 0`, not one phantom stream.
+    n, _ = priced_streams(src.inflight, src.threads)
+    _, m = priced_streams(dst.inflight, dst.threads)
     delta, why = _delta_total(src.curve, dst.curve, n, m)
     if delta is None:
         return "no_curve", why, priced
@@ -1358,7 +1525,8 @@ def decide_migration(*, cfg: Config, thread_state: ThreadState, fleet: MigrateFl
        run at all (the fleet budget is passed in: `rebind.max_per_hour` bounds
        the fleet, the pin below bounds the conversation).
     2. `pinned` — mechanism (c): this conversation has already spent its moves.
-    3. per candidate: `no_curve` → `cost_exceeds_ttl` → `no_curve` (Δtotal) →
+    3. per candidate: `measuring` (no prefill price yet — a probe is running) →
+       `cost_exceeds_ttl` → `no_curve` (only an empty curve) →
        `delta_non_positive` → `no_repayment` → `cooldown`/`gain_below_band`.
     4. `moved` — the highest `Δtotal` among those that cleared every gate.
 
@@ -1491,17 +1659,29 @@ def fleet_view(fleet: Fleet, cfg: Config, registry: ThreadRegistry, model: str, 
     load on top of a prefill never pays), a free slot, no spill — and a host
     that fails one stays in the view with `in_pool`/`resident` false, so the
     decision can name it instead of pretending it does not exist.
+
+    `threads` is `effective_streams()` — the streams **running**, weighted by
+    `registry.weighted_slots()`, not `registry.slots()`' bound threads
+    (issue #218: an idle session priced as a running stream is what made every
+    move look like a loss). It counts the arriving request at **every** host,
+    because the view answers "what would this node run if the turn landed
+    here"; `_price_move` subtracts that one from a destination to get `m`, and
+    reads the source's count as `n` unchanged (the thread itself is already
+    part of it).
     """
     rb = cfg.placement.rebind
+    decay = cfg.placement.thread_decay_seconds
     hosts: dict[str, MigrateHost] = {}
     for host in fleet.hosts:
         info = host.models.get(model)
+        inflight = int(host.inflight or 0)
+        weighted = registry.weighted_slots(host.cfg.name, model, decay)
         hosts[host.cfg.name] = MigrateHost(
             name=host.cfg.name,
             pp_tps=float(host.cfg.pp_tps or rb.default_pp_tps or 0.0),
             tg_tps=float((host.metrics.get(model) or {}).get("tg_tps") or 0.0),
             curve=dict(host.curve(model=model)),
-            threads=registry.slots(host.cfg.name, model),
+            threads=effective_streams(inflight, weighted, arriving=1),
             on_host=registry.slots_on_host(host.cfg.name),
             capacity=int(host.cfg.max_threads or 0),
             inflight=int(host.inflight or 0),

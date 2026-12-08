@@ -147,23 +147,56 @@ async def test_12b_an_unknown_node_is_a_404(stub_factory, ripple_factory, tmp_pa
 
 
 # ---------------------------------------------------------------------------
-# Test 9 — a bound thread refuses, `force` overrides
+# Test 9 — a bound thread is not work (issue #220)
 # ---------------------------------------------------------------------------
-async def test_9_a_bound_thread_refuses_and_force_overrides(stub_factory, ripple_factory,
-                                                            tmp_path):
+async def test_9_an_idle_bound_thread_does_not_refuse(stub_factory, ripple_factory,
+                                                      tmp_path):
+    """A conversation that keeps its slot but runs nothing is not work.
+
+    The operator's session stays bound to the node for the TTL, its answer was
+    sent minutes ago. Keyed on `registry.slots_on_host` the endpoint refused a
+    node that was doing nothing at all (measured on the live fleet: both nodes
+    `thread_slots 1`, `inflight 0`, the bound thread idle), and `force=1` was the
+    only way through — a flag the button never sent. The load costs that
+    conversation its prefix cache: that is a price the dialog names, not a
+    reason to refuse.
+    """
     a = stub_factory(models=_three_models(), load_simulates=True, load_delay=0.05)
     harness = await ripple_factory(_cfg(tmp_path, [
         host_config("A", a.url, node_id=_node_id(a))]))
-    # The operator's session, bound to this node: calibrating would cycle models
-    # under it and could cost it its prefix cache.
     harness.ripple.registry.register(key="session", model="small", host="A",
                                      text="a conversation", holds_slot=True,
                                      source="header")
+    host = harness.host("A")
+    assert host.inflight == 0
+    assert harness.ripple.registry.slots_on_host("A") == 1
+
+    started = await _post(harness)
+    assert started.status_code == 202, started.text
+    assert harness.ripple.stats.calibrations_forced == 0
+    job = await _wait_done(harness)
+    assert job["state"] == "done", job
+
+
+async def test_9b_a_request_in_flight_refuses_and_force_overrides(stub_factory,
+                                                                  ripple_factory,
+                                                                  tmp_path):
+    """What the guard is about: a request being answered *right now*.
+
+    The load cycles models under it, so that request loses its prefix cache
+    mid-answer. `force=1` still overrides exactly this case — and only this one
+    (the lock below is not overridable at all).
+    """
+    a = stub_factory(models=_three_models(), load_simulates=True, load_delay=0.05)
+    harness = await ripple_factory(_cfg(tmp_path, [
+        host_config("A", a.url, node_id=_node_id(a))]))
+    host = harness.host("A")
+    assert host.acquire() is True          # one request running on the node
 
     refused = await _post(harness)
     assert refused.status_code == 409, refused.text
     message = refused.json()["error"]["message"]
-    assert "bound thread" in message and "force=1" in message
+    assert "in flight" in message and "force=1" in message
     assert harness.ripple.stats.calibrations_started == 0
     assert a.state.load_calls == []
 
@@ -171,9 +204,38 @@ async def test_9_a_bound_thread_refuses_and_force_overrides(stub_factory, ripple
     assert forced.status_code == 202, forced.text
     assert harness.ripple.stats.calibrations_forced == 1
     assert harness.ripple.stats.calibrations_started == 1
+    host.release()
 
     job = await _wait_done(harness)
     assert job["state"] == "done", job
+
+
+async def test_the_get_names_the_bound_conversations_the_load_will_cost(
+        stub_factory, ripple_factory, tmp_path):
+    """The confirmation prices the load (issue #220): models, evictions, and the
+    conversations whose prefix cache goes with it.
+
+    `plan.models`/`plan.evicts` already came from the same function the POST
+    uses; the bound conversations come from the same registry the guard reads.
+    An idle bound thread does not block the job, so this list is the only place
+    the operator sees what it costs before the click.
+    """
+    a = stub_factory(models=_three_models())
+    harness = await ripple_factory(_cfg(tmp_path, [
+        host_config("A", a.url, node_id=_node_id(a))]))
+    reg = harness.ripple.registry
+    reg.register(key="hermes-session-7", model="small", host="A",
+                 text="a conversation", holds_slot=True, source="header")
+    reg.register(key="other-node", model="small", host="B",
+                 text="a conversation", holds_slot=True, source="header")
+
+    got = await _get(harness)
+    # Only this node's conversations, and only by name: the dialog lists them.
+    assert [row["key"] for row in got["threads"]] == ["hermes-session-7"]
+    assert got["threads"][0]["model"] == "small"
+    # The plan is still the POST's plan — the same keys as before.
+    assert got["plan"]["models"]
+    assert harness.host("A").inflight == 0
 
 
 # ---------------------------------------------------------------------------
@@ -699,8 +761,12 @@ async def test_the_calibration_view_carries_the_persisted_curve(stub_factory,
 
     got = await _get(harness)
     assert set(got) == {"node", "node_id", "source", "samples", "fit",
-                        "calibrated_at", "calibrated_by", "curve", "job", "plan"}
+                        "calibrated_at", "calibrated_by", "curve", "job", "plan",
+                        # issue #220: the bound conversations the confirmation
+                        # names, so the dialog can price the load.
+                        "threads"}
     assert got["curve"] == {}          # nothing measured yet, not an error
+    assert got["threads"] == []        # no conversation is bound
 
 
 async def test_cancel_without_a_running_job_is_409(stub_factory, ripple_factory,
@@ -739,9 +805,10 @@ async def test_the_sweep_reuses_the_guards_of_the_load_job(stub_factory,
                                                            ripple_factory, tmp_path):
     """`what=curve` is not a way around the checks the POST already had.
 
-    An unhealthy node, a node out of the pool, a bound thread and a locked model
-    all refuse a sweep exactly as they refuse a load calibration — one guard,
-    not a second copy of it.
+    An unhealthy node, a node out of the pool, a request in flight and a locked
+    model all refuse a sweep exactly as they refuse a load calibration — one
+    guard, not a second copy of it. A bound but idle conversation is not a
+    refusal (issue #220): it is not work.
     """
     a = stub_factory(models=[StubModel(id="small", estimated_size=SMALL, loaded=True),
                              StubModel(id="mid", estimated_size=MID, loaded=True),
@@ -767,16 +834,19 @@ async def test_the_sweep_reuses_the_guards_of_the_load_job(stub_factory,
     assert refused.status_code == 409 and "not healthy" in refused.text
     host.healthy = True
 
-    # a bound thread, and `force` still overrides it
+    # a request in flight refuses, and `force` still overrides it (a *bound but
+    # idle* thread does not — issue #220, that is the case above this one)
     harness.ripple.registry.register(key="session", model="small", host="A",
                                      text="a conversation", holds_slot=True,
                                      source="header")
+    assert host.acquire() is True
     refused = await harness.client.post("/admin/nodes/A/calibrate?what=curve",
                                         headers=ADMIN)
-    assert refused.status_code == 409 and "bound thread" in refused.text
+    assert refused.status_code == 409 and "in flight" in refused.text
     started = await harness.client.post("/admin/nodes/A/calibrate?what=curve&force=1",
                                         headers=ADMIN)
     assert started.status_code == 202, started.text
+    host.release()
     # stop it again so the locked-model check below sees an idle node
     assert (await harness.client.post("/admin/nodes/A/calibrate/cancel",
                                       headers=ADMIN)).status_code == 202

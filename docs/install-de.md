@@ -220,7 +220,7 @@ Ein Standort ohne `networks` wird angenommen statt abgelehnt: Er ist ein Name, d
 
 **Der oMLX-Schlüssel.** `init` fragt ihn pro Knoten, nimmt ihn aus `$OMLX_API_KEY`, aus `~/.omlx/api_key.txt` oder aus deiner Eingabe (ohne Echo); ab dem zweiten Knoten lautet die Frage `same oMLX key as node 1?`, und ein abgelehnter Schlüssel wird einmal pro Knoten nachgefragt. Eine leere Antwort ist gültig und bedeutet Nur-Lesen: Die Konfiguration wird ohne Schlüssel geschrieben, und der Knoten antwortet auf seine Modellliste mit `401`. Der Schlüssel wird nie ausgegeben und nie geloggt.
 
-**Die Prefill-Rate (`pp_tps`).** `init` schreibt sie nicht, und zum Starten braucht sie niemand: `hosts[].pp_tps` ist die gemessene Kalt-Prefill-Rate eines Knotens in Token pro Sekunde, und sie hat genau eine Aufgabe — einen Umzug zu bepreisen. Wenn RIPPLE einen gebundenen Thread auf einen anderen Knoten umzieht, muss dessen ganzer Prompt dort neu geprefillt werden, was `prompt_tokens / pp_tps` Sekunden kostet; `placement.rebind` wiegt diese Kosten gegen den Decode-Gewinn ab, bevor es etwas umzieht, und ein Knoten ohne Rate hat kein Kostenmodell und ist nie ein Ziel. `placement.rebind.default_pp_tps: 0` heißt *nicht gemessen*, nicht *unendlich schnell*: 0 bepreist nichts, damit wird jeder Knoten ohne eigenes `pp_tps` übersprungen, und Rebinding ist an, kann aber nie feuern — genau davor warnt `ripple doctor` (siehe §4). Nimm die Zahl aus deiner eigenen Messung (`docs/measurements.md` hat das Verfahren und die Referenzwerte) und schreib sie in den Host-Eintrag.
+**Die Prefill-Rate (`pp_tps`).** `init` schreibt sie nicht, und zum Starten braucht sie niemand: `hosts[].pp_tps` ist die gemessene Kalt-Prefill-Rate eines Knotens in Token pro Sekunde, und sie hat genau eine Aufgabe — einen Umzug zu bepreisen. Wenn RIPPLE einen gebundenen Thread auf einen anderen Knoten umzieht, muss dessen ganzer Prompt dort neu geprefillt werden, was `prompt_tokens / pp_tps` Sekunden kostet; `placement.rebind` wiegt diese Kosten gegen den Decode-Gewinn ab, bevor es etwas umzieht. Ein Knoten ohne konfigurierte Rate ist trotzdem ein Ziel: Seit #218 fällt der Preis auf den letzten kalten Prompt des Knotens zurück und danach auf eine Hintergrund-Messung — 512 Prompt-Token, `max_tokens: 1`, etwa 2 s GPU, höchstens einmal pro `placement.migrate.probe_cooldown_seconds` (900 s) je Host und Modell —, und die Entscheidung sagt für die eine Runde `measuring`. `placement.rebind.default_pp_tps: 0` heißt *nicht gemessen*, nicht *unendlich schnell*. Die Zahl in den Host-Eintrag zu schreiben lohnt sich weiterhin, weil sie den ersten Umzug ab der ersten Anfrage bepreist statt erst nach einer Messung; nimm sie aus deiner eigenen Messung (`docs/measurements.md` hat das Verfahren und die Referenzwerte).
 
 ### Was `init` schreibt
 
@@ -267,7 +267,7 @@ Exit-Codes: `0` konfiguriert und geprüft, `1` verweigert oder abgebrochen (nich
 ./.venv/bin/ripple doctor --config config.yaml
 ```
 
-Standardwerte: `~/.ripple/config.yaml` (oder `./config.yaml`, wenn nur das existiert), `--url http://127.0.0.1:8010`, `--timeout 10` Sekunden pro Netzwerkprüfung. Bevor der Proxy läuft, werden `dashboard` und `completion` übersprungen — und `site` ebenfalls, weil der einzige Knoten dieser Installation über Loopback erreicht wird und es keine Netzadresse gibt, die man gegen die Netze des Standorts halten könnte:
+Standardwerte: `~/.ripple/config.yaml` (oder `./config.yaml`, wenn nur das existiert), `--url http://127.0.0.1:8010`, `--timeout 10` Sekunden pro Netzwerkprüfung. Bevor der Proxy läuft, werden `dashboard` und `completion` übersprungen, ebenso `plist` (noch kein launchd-Job installiert) und `site` — weil der einzige Knoten dieser Installation über Loopback erreicht wird und es keine Netzadresse gibt, die man gegen die Netze des Standorts halten könnte:
 
 ```
 RIPPLE 0.1.0 — doctor
@@ -275,7 +275,10 @@ config: /Users/you/ripple/config.yaml   proxy: http://127.0.0.1:8010
 ────────────────────────────────────────────────────────────────────────
 OK   python     3.13.9 (requires >= 3.9)
 OK   config     /Users/you/ripple/config.yaml — 1 host(s), no warnings
-WARN rebind     rebind is on, but no destination has a prefill rate — it cannot fire: 'hosts[].pp_tps' is unset on alpha and 'placement.rebind.default_pp_tps' is 0 — 0 means not measured, not infinitely fast; set 'hosts[].pp_tps' on a node to give a move a price
+SKIP rebind     one enabled node — a move needs a destination, so there is nothing to price
+SKIP curve      one enabled node — a move needs a destination
+OK   secrets    no credential in this file — it can be pasted as it is; the keys are named by `*_key_file` references
+SKIP plist      no launchd job installed (ai.ripple.plist does not exist); `ripple -perm` installs one
 OK   port       port 8010 on 127.0.0.1 is free — RIPPLE can bind it
 OK   node       alpha: http://127.0.0.1:8000 answered in 9.1 ms
 OK   identity   alpha: node_id 4b7d1e0a-9c62-4f38-8a15-2e5c9d7f3b61 matches the config
@@ -285,22 +288,22 @@ OK   keys       /Users/you/.ripple/keys.yaml — 1 key(s), mode 0600, admin key 
 SKIP dashboard  no RIPPLE on http://127.0.0.1:8010 — skipped
 SKIP completion no RIPPLE on http://127.0.0.1:8010 — skipped
 ────────────────────────────────────────────────────────────────────────
-11 checks: 7 OK, 1 WARN, 0 FAIL, 3 skipped
-Result: OK — warnings only, nothing is broken.
+14 checks: 8 OK, 0 WARN, 0 FAIL, 6 skipped
+Result: OK — nothing to fix.
 ```
 
-Das eine `WARN` ist `rebind`, und es steht dort, weil `init` es nicht wissen kann: Noch hat kein Knoten ein `pp_tps`, und `placement.rebind.default_pp_tps` ist `0` — damit kann in dieser Flotte nichts einen Umzug bepreisen, und Rebinding (standardmäßig an) kann nie feuern. Es ist eine Warnung und kein Fehler: Jede Anfrage wird geroutet. Schreib die gemessene Kalt-Prefill-Rate des Knotens in seinen Host-Eintrag (`pp_tps: 3680`, siehe §3), und die Zeile wird `OK`; lässt du sie weg, passiert die Verteilung zwischen den Knoten einfach nicht — genau das sagt die Zeile.
+Hier ist keine Zeile ein `WARN`. Die beiden Prüfungen, die in einer Flotte etwas melden könnten, sind `rebind` und `curve`, und beide sind `SKIP` aus demselben Grund: Mit nur einem aktivierten Knoten gibt es kein Ziel, also nichts zu bepreisen und keine Kurve zu inventarisieren. Kommt ein zweiter Knoten dazu, werden beide echt — und keine von beiden kann mehr warnen, denn sie sind Inventare, keine Sperren: `curve` nennt, wie viele gemessene Stufen die Datei enthält, `OK` unabhängig von der Zahl, weil eine fehlende Stufe interpoliert, saturiert oder geklemmt wird, und `WARN` nur, wenn die **Datei** beschädigt ist; `rebind` nennt, welche Knoten ein konfiguriertes `pp_tps` tragen und welche beim ersten Bedarf gemessen werden, in beiden Fällen `OK`, weil seit #218 ein Knoten ohne konfigurierte Rate aus seinem eigenen letzten kalten Prompt bepreist wird und, wenn auch der fehlt, aus einer Hintergrund-Messung (Handbuch §4.2), und die Entscheidung für die eine Runde `measuring` sagt. Jede Anfrage wird so oder so geroutet; die gemessene Kalt-Prefill-Rate in den Host-Eintrag zu schreiben (`pp_tps: 3680`, siehe §3) lohnt sich, weil sie den ersten Umzug ab der ersten Anfrage bepreist statt erst nach einer Messung.
 
 Gegen einen laufenden Proxy laufen die letzten beiden, statt übersprungen zu werden, und die Port-Zeile sagt es:
 
 ```
 OK   port       port 8010 is already serving RIPPLE 0.1.0
 OK   dashboard  http://127.0.0.1:8010: /healthz 200, dashboard page 7.3 kB, 1/1 node(s) healthy
-OK   completion qwen3-coder-30b answered in 3661 ms via alpha
-11 checks: 9 OK, 1 WARN, 0 FAIL, 1 skipped
+OK   completion qwen3-coder-30b answered in 3661 ms via alpha ('ok')
+14 checks: 11 OK, 0 WARN, 0 FAIL, 3 skipped
 ```
 
-Die eine übersprungene Prüfung ist `site`: Der Knoten wird über Loopback erreicht, ist also *diese* Maschine, und es gibt keine Netzadresse, die man gegen die Netze des Standorts halten könnte. Eine Einzelmaschinen-Installation hat dort nichts zu prüfen, und die Zeile sagt genau das, statt dich raten zu lassen — dasselbe Ergebnis, das `ripple init` beim Schreiben des Blocks angekündigt hat. Mit einem Knoten, der über ein Netz erreicht wird, und einem `site:` daran, ist es eine Zeile pro Knoten, `OK` oder `WARN` — siehe unten.
+Die drei übersprungenen Prüfungen sind `rebind`, `curve` und `site`: die ersten beiden, weil ein Knoten kein Ziel ist (siehe oben), und `site`, weil der Knoten über Loopback erreicht wird, also *diese* Maschine ist und es keine Netzadresse gibt, die man gegen die Netze des Standorts halten könnte. Eine Einzelmaschinen-Installation hat dort nichts zu prüfen, und die Zeile sagt genau das, statt dich raten zu lassen — dasselbe Ergebnis, das `ripple init` beim Schreiben des Blocks angekündigt hat. Mit einem Knoten, der über ein Netz erreicht wird, und einem `site:` daran, ist es eine Zeile pro Knoten, `OK` oder `WARN` — siehe unten.
 
 Was geprüft wird, in dieser Reihenfolge:
 
@@ -308,7 +311,10 @@ Was geprüft wird, in dieser Reihenfolge:
 |---|---|
 | `python` | Interpreter-Version gegen die 3.9-Untergrenze |
 | `config` | die Datei lädt — über `load_config`, denselben Aufruf, den `ripple --check` macht, sodass doctor keine Datei absegnen kann, die der Proxy ablehnen würde |
-| `rebind` | ob `placement.rebind` einen Umzug überhaupt bepreisen kann: `WARN`, wenn Rebinding an ist und kein aktivierter Knoten ein `pp_tps` hat (bei `default_pp_tps: 0`), weil dann kein Ziel wählbar ist und die Funktion nie feuern kann; `OK` mit den Knoten, die bepreist werden können; `SKIP`, wenn Rebinding ausgeschaltet ist |
+| `rebind` | welche aktivierten Knoten ein konfiguriertes `pp_tps` tragen: `OK` mit den Knoten, die eines haben, und denen, die beim ersten Bedarf gemessen werden (~2 s, Handbuch §4.2); nie `WARN`, weil ein Knoten ohne Rate gemessen statt übersprungen wird; `SKIP`, wenn Rebinding ausgeschaltet ist oder weniger als zwei aktivierte Knoten ein Ziel abgeben |
+| `curve` | wie viele Konkurrenzstufen die gemessene Kurve je Knoten trägt, gelesen aus `placement.curve_file`: `OK` unabhängig von der Zahl, weil eine fehlende Stufe interpoliert, saturiert oder geklemmt statt verweigert wird; `WARN` nur, wenn die **Datei** beschädigt ist — sie wird mit einem Satz verweigert und unangetastet gelassen; `SKIP`, wenn Rebinding aus ist, wenn weniger als zwei aktivierte Knoten einen Thread aufnehmen könnten oder wenn kein Modell auf zwei aktivierten Knoten deklariert ist |
+| `secrets` | ob die `config.yaml` so, wie sie geschrieben ist, ein literales Geheimnis trägt (`api_key`, `admin_key`, `hosts[].api_key`): `OK`, wenn jeder Schlüssel eine `*_key_file`-Referenz ist, `WARN` mit den Feldern, die mit der Datei wandern würden |
+| `plist` | ob der installierte launchd-Job den oMLX-Schlüssel in `EnvironmentVariables` trägt: `OK`, wenn er keinen trägt oder die Konfiguration ihn verlangt, `WARN`, wenn er einen trägt, den die Konfiguration nicht braucht, `SKIP`, wenn kein Job installiert ist |
 | `port` | frei, schon RIPPLE bedienend oder von etwas anderem gehalten (Letzteres ist ein `FAIL` und nennt den Prozess) |
 | `node` | pro Knoten: welche Adresse geantwortet hat und wie schnell; `WARN`, wenn er antwortet, sich aber selbst als ungesund meldet |
 | `identity` | pro Knoten: die gemeldete `node_id` gegen die aus der Konfiguration; `WARN`, wenn die Konfiguration keine hat oder der Knoten nicht lesbar ist, `FAIL` bei Abweichung |

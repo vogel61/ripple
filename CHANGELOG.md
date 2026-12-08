@@ -3,9 +3,174 @@
 All notable changes to this project. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.4.0] - 2026-12-08
+
+### Added
+
+- **The glossary is translated, not just its heading** (issue #241). `/glossary`
+  printed the English definitions under every language's heading: the selector
+  and the Glossar button changed the chrome, the 44 entries stayed English, and
+  the page never said so. Each language now has its own file beside the source,
+  `docs/glossary.<lang>.json`, keyed by the English term and complete or
+  absent — 44 entries in fifteen languages (de, fr, es, it, pt, tr, cs, el, hr,
+  hu, pl, ru, sk, sl, zh), English as the sixteenth. The page resolves every
+  `see` reference through the target entry's translated term, and a missing
+  language or entry is named with its count instead of quietly serving English.
+  The English file stays the source, so manual §10 and its PDF are unchanged.
+
+- **Section 2.1 is titled after its three tables, and the third one says which
+  model carries the load** (issue #240). The heading was the name of its first
+  table, so the per-API-key table that #208 added had no title of its own and
+  the question *which model carries the load* had no table at all. The section
+  is `Loads (hosts, API, models)` in all sixteen catalogs, every table has its
+  own caption above it, and the new one reads `Model · RQ · Token · tok/s`: one
+  row per model summed over the nodes, the requests of the window, the
+  `total_tokens` the nodes reported, and a rate from one 5 s bucket cut on
+  absolute time — `~` for a held rate, `≥` for a total that misses a model
+  which ran without one, `—` for no rate, and no row for a model nobody called.
+  It carries one token column and no bar: the prompt/completion split is known
+  per node only, and idle, loading, prefill and decode are states of a node
+  over time, so a per-model bar would be a guess. The three tables stand in one
+  row under the bar now: stacked in the narrow right column beside it, they made
+  the block 849 px tall with 590 px of nothing under a 135 px chart, and the
+  three are three cuts of the same load, not a sequence.
+
+### Changed
+
+- **The fleet card reports the node's throughput, not one of its models**
+  (issue #237). The card showed the rate of one unnamed model as the node's,
+  and beside it a per-request rate that has no node-level meaning. It now
+  carries one number, `series_node.total` — the sum over every model the node
+  ran in that bucket — with the age of the measurement and one word that says
+  what the number is; `n` moved into the tooltip, because a third concurrency
+  figure next to `inflight` and the slots was the confusion, not the cure. The
+  chart draws one line from the same series, a bucket in which the node worked
+  but no rate exists is a gap, and the overlay says `no rate in the window` for
+  it instead of `no samples yet`. The distribution took the two rates the card
+  gave up: `tok/s` and `tok/s per request` on every host row, both from one
+  bucket, `~` for a held total and `—` where none was measured. Eight columns
+  fit above 820 px; below it the two rate columns are hidden and both numbers
+  get a line of their own under the row — a tooltip is no answer on a phone,
+  and on the one measured there all 24 rate cells were unreachable.
+
+- **The distribution's actual share is the model's, and the fleet is a block of
+  its own** (issue #238). The block is titled with a model, but the share it
+  printed was the fleet's — every bound thread on a node, whatever model it
+  holds — so a model split 2:0 read 50:50 as soon as the fleet happened to be
+  even. `/healthz → threads.model_share` carries the split per model and node
+  now, in raw slots: the block prints `N of M slots` two lines above, and a
+  decayed share beside a raw count contradicted it — a conversation silent for
+  five minutes read `1 of 40 slots` and an actual share of `0.0 %` in the same
+  row. The decay stays the balancer's way of deciding where new work goes; the
+  page reports where the slots are. The actual share is now a statement about
+  the model, the target one about the node, `host.weight / total_weight`, which
+  never had anything to do with slots. Above the model blocks the fleet stands
+  as its own block with one row per node — name, share track, target, actual,
+  delta — where a sentence with two percentages and no node names used to be;
+  the operator's objection was that with five nodes nobody could tell which
+  value belonged to which machine, and that a target cannot be a slot count,
+  which is exactly what the old line looked like. It rises above the models by
+  surface and type — one step lighter, its name set as a heading — and not by
+  colour: violet means "node taken out of the pool" here, so a violet frame
+  would have claimed the fleet was in maintenance.
+
+- **The glossary's definitions were corrected against the page they describe**
+  (issues #226, #227, #228, #235). A reconciliation of the fleet page's 52
+  tooltips against the glossary found contradictions in both directions, and
+  the entries were fixed where the entry was the wrong one. `RQ` is RIPPLE's
+  own count of answered calls, not the node's; the load window, eviction and
+  the two request counters have entries of their own; `Sweep` is defined, the
+  distribution has two request columns rather than one, and `Rebind` counts
+  both moves. `per thread` became `per request` — a thread is not a request,
+  and the label was the forbidden use of the word — and a held rate no longer
+  sits under `current`.
+
+### Fixed
+
+- **A full node hands its oldest idle slot to a request for another model
+  instead of answering `503 no_slot`** (issue #239). A slot belongs to the
+  host, not to a model: `slots_on_host()` counts every bound thread on the
+  node, whatever model it holds. The eviction candidate was filtered by the
+  requested model, so a node whose slots were all held by idle conversations
+  refused a model whose own slots were free, for the whole TTL — measured at
+  20/20 slots on both nodes with `inflight 0`. The candidate is now the oldest
+  thread that is not running, of any model; `max_inflight` stays the limit on
+  work, `max_threads` the limit on remembered conversations, and a remembered
+  one yields. A running request is still never a candidate, and an interactive
+  request still takes a finished batch thread's slot before another
+  conversation's.
+
+- **The sentences that explain the fleet match the numbers beside them again**
+  (issues #229, #230, #231). The curve levels were described as the fixed list
+  `1 … 4` with the rate assumed flat above it; they are the levels a node
+  actually measured, and above the highest one the *total* is held, not the
+  rate. The three slot figures read as disjoint buckets although `silent` is a
+  subset of `idle`, so the third is now "of those N silent". The memory
+  estimate was called a value from the model configuration; it is the node's
+  own `engine_pool.current_model_memory` from its `/health` answer. The KPI
+  strip counts requests when they arrive — a retry is not counted twice, and a
+  `503` that reached no node still counts — while the card footer counts
+  attempts and `RQ` counts the ledger's answered calls; `503` names both
+  refusals it sums, a node answering `no_slot` and RIPPLE refusing for the
+  fleet; `Uptime` has an entry next to `Window, since`, which is the
+  distinction it needed. The per-key tooltip names five node states, not four.
+
+- **A restart reaches the browser: the shell is served `no-store`** (issue
+  #233). The shell carries the version stamp of `dashboard.js` in its own
+  markup, so a cached copy pinned the page to a script that no longer existed
+  on disk: the server served the new code and the browser kept drawing the old
+  page, which reads as "the fix did not arrive". `/` and `/glossary` now answer
+  `Cache-Control: no-store` — `no-cache` would not do, because the
+  back-forward cache restores a page without any request at all. The two
+  assets keep their caching; their URL carries the mtime.
+
+- **A curve with gaps collapses into runs, not into a list of every level**
+  (issue #232). Only a fully contiguous list became a range, so `1, 2, 3, 5`
+  was printed level by level although `1 … 4` was a range. Every run of three
+  or more is a range now, a run of one or two stays numbers — `3–4` is no
+  shorter than `3, 4` and reads as a value range, the mistake #222 fixed once
+  already.
+
+- **The rate formula no longer swallows its source** (issue #234). The tooltip
+  read `total ÷ 1  Source: …`, and the operator asked what a "Source" was: the
+  formula ends in a number, so the citation could not follow it on the same
+  line. It gets its own line now; every other tooltip ends in a sentence and
+  keeps its two spaces.
+
 ## [0.3.2] - 2026-12-06
 
 ### Fixed
+
+- **A move could not be priced at the stream count the fleet was actually running,
+  and a node that never received traffic could never be a destination** (issue
+  #218). Two deadlocks met. The curve was read as an exact-level table, so a move
+  priced at `n` streams needed a measured point at exactly `n` — but `n` follows the
+  live thread count while a sweep measures a fixed range (`1 … 4`), so the readiness
+  check could only be satisfied on an idle fleet; the dashboard then printed
+  `Thread migration cannot fire` and advised `ripple calibrate --curve`, which could
+  never satisfy it. Underneath, the price of a move is
+  `prompt_tokens / pp_tps(destination)`, and a node that never receives traffic never
+  gets a cold prompt — 6 889 log lines `no pp_tps on beta` on the operator's
+  fleet.
+
+  The curve is a total function now. Aggregate throughput `T(k) = k · rate(k)` is
+  made non-decreasing by a running maximum (the M3's own 47, 67, 47, 53 tok/s
+  aggregate for `k = 1 … 4` repairs to 47, 67, 67, 67), interpolated linearly between
+  measured levels, held constant above the highest one — `rate(k) = T(k_max)/k` —
+  and clamped below the lowest, and every lookup says whether it was measured,
+  interpolated, saturated or clamped. A move is priced at the effective concurrency,
+  `max(inflight, ceil(weighted_slots), 1)`: seven bound conversations of which two
+  are streaming price at `n = 2`, so an idle thread on an idle host is worth almost
+  nothing to move and stays. The prefill rate ends in a measurement — the configured
+  value, then the node's own last cold prompt from the ledger, then one background
+  probe (512 prompt tokens, `max_tokens: 1`, about 2 s of GPU, once per host and
+  model per `placement.migrate.probe_cooldown_seconds`, default 900 s, resident
+  models only); while the probe is in flight the reason is `measuring` and the next
+  turn has the number. The gate is gone with it: `migration.ready`, `missing`, the
+  banner and the instruction to calibrate are deleted, `curve.json` survives as an
+  optional cold-start seed and as history, and `ripple doctor` reports how many
+  levels are known per node and warns only when the file is damaged, never because a
+  level is missing.
 
 - **A decode sweep could not fill the curve on a fleet that keeps its models
   resident** (issues #213, #214, #215). Three separate guards refused the same

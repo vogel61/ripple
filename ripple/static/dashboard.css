@@ -190,6 +190,18 @@
   /* Kein Abstand nach unten mehr (#57): der Wähler stand unter der Uhr, der
      12-px-Rand war der Abstand zum Label darunter. In einer Zeile schiebt er
      den Wähler um 12 px aus der Mitte. */
+  /* Glossar-Knopf links vom Sprachwähler (#226): gleiches Gewicht wie der
+     Wähler — `var(--t-xs)`, derselbe Rahmen, dieselbe Hover-Farbe — damit die
+     zwei als eine Bediengruppe lesen. Der negative Rand nimmt den
+     `gap:var(--s4)` des `.snapshot`-Riegels wieder weg und lässt 6 px stehen:
+     ein Rahmenpaar mit 16 px dazwischen liest als zwei Bedienelemente. */
+  .gloss{display:inline-flex;align-items:center;font:inherit;font-size:var(--t-xs);
+    letter-spacing:.02em;color:var(--fg-2);background:var(--surface-2);
+    border:1px solid var(--line-2);border-radius:6px;padding:3px 6px;
+    text-decoration:none;cursor:pointer;white-space:nowrap;
+    margin-right:calc(6px - var(--s4))}
+  .gloss:hover{color:var(--fg);border-color:var(--line-3)}
+  .gloss:focus-visible{outline:2px solid var(--ok-bright);outline-offset:1px}
   .lang{display:flex;justify-content:flex-end}
   .lang select{font:inherit;font-size:var(--t-xs);letter-spacing:.02em;
     color:var(--fg-2);background:var(--surface-2);
@@ -471,19 +483,19 @@
   .mem-foot{display:flex;justify-content:space-between;gap:var(--s3);margin-top:7px;
             font-size:var(--t-xs);color:var(--fg-3)}
 
-  /* Kennzahlen der Karte: sechs gleich breite Zellen (Variante 3 aus Handover 5).
-     Die Slots-Zelle trägt seit #80 zwei Zahlen in einer Zeile — das Gewicht und
-     die relative Last. Beide Wörter zusammen sind in einer Viertel-Karte (150 px
-     bei 1440) nicht in jeder Sprache unterzubringen: griechisch „στόχος 100 % ·
-     φόρτος 100 %“ ist 171 px, russisch und polnisch fehlten 19/17 px. Deshalb
-     steht in der Zeile nur die Zahl; das Wort steht im Tooltip der Zelle
-     (`fleet.relative_load` sagt „Last", `tip.relative_load` erklärt sie).
-     Ungleiche Spalten (`auto`/`1fr`) hätten das gelöst, aber die zwei
-     Host-Karten wären dann nicht mehr pixelgleich — die Karten sind das
-     Vergleichsbild, also bleiben die Spalten gleich.
-     #210 adds the curve cell: six columns keep the row one row, and every
-     label on the card is short enough for the 99 px it now gets. */
-  .metrics{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:var(--s3);
+  /* The card's metrics: five equally wide cells (variant 3 of handover 5).
+     Since #80 the slots cell carried two numbers in one line — the target
+     share and the relative load. Both words together do not fit a quarter card
+     (150 px at 1440) in every language: Greek „στόχος 100 % · φόρτος 100 %" is
+     171 px, Russian and Polish were 19/17 px short. #224 moved the load into
+     the cell's tooltip sentence: the line carries the target only, and the
+     load is explained where it is read.
+     Unequal columns (`auto`/`1fr`) would have solved it, but the two host cards
+     would then no longer be pixel-identical — the cards are the comparison
+     image, so the columns stay equal.
+     #210 added the curve cell (six), #237 removed the per-request rate cell
+     again (five): seven cells minus one, plus the `wide` cache row below. */
+  .metrics{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:var(--s3);
            padding:var(--s3) 0;border-top:1px solid var(--line)}
   .metric{min-width:0}
   .metric-lbl{font-size:var(--t-xs);color:var(--fg-3);letter-spacing:.02em;white-space:nowrap;
@@ -491,22 +503,18 @@
   .metric-val{font-size:var(--t-xl);font-weight:600;letter-spacing:-.015em;line-height:1.25;
               margin-top:1px}
   .metric-val .den{font-size:var(--t-s);font-weight:500;color:var(--fg-3);letter-spacing:0}
-  /* Zwei Zeilen statt einer (#145): fünf gleich breite Spalten sind bei 1440 px
-     117 px breit, und die längste Unterzeile („Ziel 60 % · Last 0,36") braucht
-     gemessen 130. Statt den Satz zu kürzen — #80 hat genau das schon einmal
-     getan und dafür die Einheit aus der Zeile genommen — darf sie umbrechen.
-     Sie ist die kleinste Zeile der Karte; zwei Zeilen kosten Höhe nur dort, wo
-     der Text sie braucht, und die Karten bleiben pixelgleich, weil beide Knoten
-     dieselbe Beschriftung tragen. `break-word` ist die Rückversicherung für
-     Sprachen ohne Leerzeichen im Satz, nicht die Regel. */
+  /* Two lines instead of one (#145): five equally wide columns are 117 px wide
+     at 1440, and the longest sub-label („Ziel 60 % · Last 0,36") measured 130.
+     Instead of shortening the sentence — #80 did exactly that once and lost the
+     unit — it may wrap. Since #224 the slots sub-label is only „Ziel 60 %"; the
+     rule stays for the longer sub-labels of the other cells and for languages
+     without spaces in a sentence.
+     It is the smallest line of the card; two lines cost height only where the
+     text needs it, and the cards stay pixel-identical because both nodes carry
+     the same label. `break-word` is the backstop for languages without spaces
+     in a sentence, not the rule. */
   .metric-sub{font-size:var(--t-xs);color:var(--fg-3);margin-top:1px;line-height:1.3;
               overflow-wrap:break-word}
-  /* Die relative Last neben dem Gewicht (issue #80): dieselbe Zeile, dieselbe
-     Größe — sie darf die Karte nicht wachsen lassen, und bei 1440 px ist der
-     Platz durch den Fahrtenschreiber verbraucht. Tabellarische Ziffern, damit
-     die Zahl beim 2-s-Patch nicht springt; das `—` ist keine 0. */
-  .metric-sub .rel{font-variant-numeric:tabular-nums;font-feature-settings:"tnum" 1}
-  .metric-sub .rel.none{color:var(--fg-3)}
   /* Die Messung des Servers (issue #98): eine Zeile über die volle Kartenbreite
      unter den fünf gleich breiten Zellen. Sie ist eine Spalte der Karte:
      dieselbe Beschriftung, derselbe Wert, dieselbe Unterzeile, nur in einer
@@ -517,13 +525,11 @@
                         border-top:1px dashed var(--line);padding-top:8px}
   .metrics .metric.wide .metric-val{margin-top:0}
   .metrics .metric.wide .metric-sub{margin-top:0;text-align:right}
-  /* #145: der Wert von „tok/s pro Thread" in der Wartungsfarbe (`--maint`) —
-     Wunsch des Betreibers vom 21.11.2026. Bewusst hier notiert: im Rest der
-     Seite trägt `--maint` den Zustand „Wartung", und ein Blick auf die Karte
-     liest die Farbe zuerst als Zustand. Der Wert von `total` bleibt im
-     Vordergrundton, damit die zwei Zellen nicht um dieselbe Aufmerksamkeit
-     konkurrieren. */
-  .metrics .metric.rate-p .metric-val{color:var(--maint)}
+  /* #145: der Wert von „tok/s pro Thread" stand in der Wartungsfarbe (`--maint`).
+     #237 hat die Zelle entfernt — die Rate je Anfrage hat auf der Karte keine
+     Knoten-Bedeutung, sie steht jetzt in der Verteilung, und die Karte trägt
+     genau eine Rate im Vordergrundton. Keine zweite Farbe, keine zweite
+     Aufmerksamkeit. */
   .host-foot{display:flex;flex-wrap:wrap;gap:0 var(--s3);padding:10px 0 11px;
              /* Die Linie ist seit #145 die Null der Kurve darüber, nicht nur ein
                 Trenner: sie sitzt direkt unter dem Diagramm und einen Ton heller
@@ -555,11 +561,10 @@
   .spark-unit{font-variant-numeric:tabular-nums}
   .spark-leg{display:flex;align-items:center;gap:10px;min-width:0;overflow:hidden}
   .spark-key{display:inline-flex;align-items:center;gap:5px;color:var(--fg-2)}
-  /* Die Marke in der Legende hat dasselbe Muster wie die Linie: 2 px Strich,
-     bei `dash` 4 px an / 3 px aus — der Rhythmus aus `stroke-dasharray`. */
+  /* Die Marke in der Legende hat dasselbe Muster wie die Linie: 2 px Strich.
+     Seit #237 gibt es nur noch eine Linie, also nur noch `solid` — die
+     gestrichelte Marke ist mit der zweiten Reihe entfallen. */
   .sw{display:inline-block;width:16px;height:0;border-top:2px solid currentColor}
-  .sw.dash{height:2px;border-top:0;
-           background-image:repeating-linear-gradient(90deg,currentColor 0 4px,transparent 4px 7px)}
   .spark-win{margin-left:auto;font-variant-numeric:tabular-nums}
   /* Der Zeiger auf der Fläche (#102): die Zahl steht in der Kopfzeile neben
      ihrer Marke — dieselbe Zeile, dieselbe Höhe, kein Kasten über der Form.
@@ -573,7 +578,6 @@
   .spark-plot{display:block;width:100%;height:46px;margin-top:2px}
   .spark-line{fill:none;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
   .spark-line.total{stroke:var(--load)}
-  .spark-line.per_thread{stroke:var(--fg-3);stroke-dasharray:4 3}
 
   /* ── Kennzahlenleiste ───────────────────────────────────────────────────── */
   .kpis{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:1px;
@@ -624,6 +628,24 @@
      so stimmt die Trennung bei zwei Blöcken, bei dreien und in der zweiten
      Zeile, ohne dass eine Regel zählen muss, wer in welcher Spalte steht. */
   #dist > .dist-block{background:var(--surface)}
+  /* Der Flottenblock (#238, als Block seit 08.12.2026) steht über allen
+     Modellblöcken und spannt die ganze Zeile: er spricht über die Maschinen,
+     nicht über ein Modell. Vorher war er eine Zeile in `--t-xs`, und die Zahl,
+     die die Platzierung steuert, stand damit kleiner da als jede Modellzahl.
+
+     Er hebt sich **durch Fläche und Schrift** ab, nicht durch eine Farbe: eine
+     Stufe heller (`--surface-2`) und der Name als Überschrift (14 px, 600) statt
+     als Zeilenbeschriftung (13 px, 400) — zwei Träger für dieselbe Aussage.
+     Violett (`--maint`) stand zur Debatte und ist abgelehnt: in diesem Dashboard
+     heißt violett „Knoten ist aus dem Pool genommen" (Banner, Knotenzustand) und
+     ist zugleich das `Gemischt`-Segment der Lastbalken. Ein violetter Rahmen um
+     die Flotte würde „die Flotte ist in Wartung" behaupten — das Gegenteil
+     dessen, was der Block zeigt. Die hellere Fläche sagt nur „eine Ebene über
+     den Modellen", und das ist wahr. Die zweite Haarlinie unter dem Block trennt
+     ihn von den Modellen, ohne dass eine Regel zählen muss. */
+  #dist > .dist-fleet{grid-column:1/-1;background:var(--surface-2);
+                      border-bottom:1px solid var(--line-2)}
+  #dist > .dist-fleet .dist-name{font-size:14px;font-weight:600}
   /* Ein einzelner Modellblock bleibt schmal (#80, #127): er bekommt die volle
      Spur, aber nicht die volle Zeile. `:not(.dist-solo)` ist nötig, weil der
      Leer-Hinweis dieselbe Klasse trägt — der soll die Zeile behalten. */
@@ -823,12 +845,18 @@
      damit der Balken ohne Legende lesbar bleibt; Leerlauf ist neutral, weil er
      keine Arbeit ist. Ein Zustand mit 0 s bekommt kein Segment — ein 0-%-Strich
      sähe nach Messung aus. */
-  /* Zwei Spalten in 2.1 (#40): Balken links, Arbeitstabelle rechts. Untereinander
-     war der Block über die ganze Seitenbreite gestreckt für drei Zahlenspalten. */
-  #load .load-split{display:grid;grid-template-columns:minmax(0,2.2fr) minmax(0,1fr);
+  /* 2.1: der Balken über die volle Breite, die drei Tabellen darunter in einer
+     Reihe (#240). Bis zum 08.12. standen sie gestapelt in einer schmalen rechten
+     Spalte neben einem 135 px hohen Balken — links 590 px Nichts, rechts 723 px
+     Tabelle. `auto-fit` verteilt die drei auf so viele Spalten, wie hineinpassen
+     (bei 1440 drei, bei 900 zwei, bei 390 eine), ohne dass eine Media Query die
+     Zahl 3 kennen muss. `minmax(340px,1fr)`: darunter werden die Zahlenspalten
+     (4.925,00) abgeschnitten. */
+  #load .load-split{display:grid;grid-template-columns:minmax(0,1fr);
                     gap:var(--s5);align-items:start;padding:0 var(--s4)}
-  #load .load-main,#load .load-side{min-width:0}
-  #load .load-side{padding-top:var(--s3)}
+  #load .load-main,#load .load-side,#load .load-tbl{min-width:0}
+  #load .load-side{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));
+                   gap:var(--s5);align-items:start;padding-top:0}
   /* Legende links, Umschalter rechts in derselben Zeile: der Schalter gehört zu
      den Balken, nicht über die Tabelle. */
   #load .load-legendrow{display:flex;align-items:center;justify-content:space-between;
@@ -929,14 +957,18 @@
      Balken, nicht von der Lesbarkeit: er behält `minmax(0,1fr)` und ist bei
      660 px Block noch ~170 px breit. Die Spalte „Knoten" bleibt bei 81 px: ein
      Knotenname ist kurz und kürzt mit Auslassung. */
-  .dist-row{display:grid;grid-template-columns:81px minmax(0,1fr) 82px 71px 89px 95px;
+  .dist-row{display:grid;grid-template-columns:81px minmax(0,1fr) 58px 58px 82px 71px 89px 95px;
             gap:var(--s2);align-items:center;margin-bottom:4px}
+  /* Die zwei Rate-Zahlen als eigene Zeile, sichtbar nur dort, wo die Spalten
+     ausgeblendet sind (≤820 px, siehe unten). Im DOM steht sie immer, damit die
+     Zahl nicht von einer Geste abhängt — auf einem Telefon gibt es kein Hover. */
+  .dist-row > .drate-line{display:none}
   /* Spaltenkopf der Verteilung: eine Zelle je Zahl, wie in der Modelltabelle.
      Vorher stand die Abweichung zwischen den Wörtern „Ziel" und „Ist" und las
      sich dadurch wie der Zielwert; jetzt hat jede Zahl ihre eigene Beschriftung
      und ihre eigene Einheit. Kopf und Körper tragen dasselbe Raster — sonst
      stünde keine Zahl unter ihrer Einheit. */
-  .dist-cols{display:grid;grid-template-columns:81px minmax(0,1fr) 82px 71px 89px 95px;
+  .dist-cols{display:grid;grid-template-columns:81px minmax(0,1fr) 58px 58px 82px 71px 89px 95px;
              gap:var(--s2);align-items:end;padding-bottom:5px;margin-bottom:6px;
              border-bottom:1px solid var(--line);font-size:var(--t-xs);color:var(--fg-3)}
   /* Keine Sperrung, nur hier: die fünf Kopfwörter sind die breiteste Zelle
@@ -947,6 +979,12 @@
                    text-transform:uppercase;letter-spacing:0;line-height:1.3;
                    white-space:nowrap}
   .dist-cols .num,.dist-cols .num b{text-align:right}
+  /* Die zwei Rate-Köpfe (#237) dürfen umbrechen: „je Anfrage" ist 75 px breit
+     und die Spalte 58 — mit `nowrap` aus der Regel darüber liefe das Wort in
+     die Nachbarspalte (gemessen bei 1440: scrollWidth 75, clientWidth 58). Ein
+     zweizeiliger Kopf kostet 15 px Höhe, einmal je Block; eine breitere Spalte
+     kostete den Balken, der ohnehin der schmalste Teil der Zeile ist. */
+  .dist-cols .drate b{white-space:normal}
   .dist-cols .key{display:block;margin-top:1px;line-height:1.3}
   .dist-host{font-size:var(--t-s);color:var(--fg-2);white-space:nowrap;
              overflow:hidden;text-overflow:ellipsis}
@@ -1430,8 +1468,7 @@
   @media (max-width:900px){
     .wrap{padding:var(--s5) var(--s4) 48px}
     /* 2.1 untereinander: auf einem Telefon sind zwei Spalten zwei halbe Spalten. */
-    #load .load-split{grid-template-columns:minmax(0,1fr)}
-    #load .load-side{padding-top:0}
+    #load .load-side{grid-template-columns:minmax(0,1fr)}
     /* 2 Verteilung untereinander: ein Block je Modell, in einer Spalte. Die
        Breite braucht hier keine Ausnahme mehr: bis #127 stand `#dist` auf
        `max-content` und schrumpfte bei 900 px auf 516 px statt 853 px, was
@@ -1495,8 +1532,21 @@
        bleibt bei 96: ihr Kopf braucht 92. Die Requests-Spalte schrumpft auf
        56 px (eine vierstellige Zahl braucht 34) und ihr Kopf bricht um, statt
        aus dem Block zu laufen — auf 400 px ist für „POŽADAVKY" in einer Zeile
-       kein Platz, und ein abgeschnittener Kopf wäre keine Beschriftung (#91). */
+       kein Platz, und ein abgeschnittener Kopf wäre keine Beschriftung (#91).
+
+       Die zwei Rate-Spalten (#237) sind hier **ausgeblendet**, nicht gequetscht:
+       sechs Spalten belegen bei 400 px schon 320 px, die siebte und achte
+       ließen `minmax(0,1fr)` auf null. `display:none` nimmt sie auch aus dem
+       Raster, deshalb bleiben es sechs Spuren; beide Zahlen trägt der Tooltip
+       der Zeile. */
     .dist-row,.dist-cols{grid-template-columns:52px minmax(0,1fr) 56px 58px 58px 96px}
+    .dist-row .drate,.dist-cols .drate{display:none}
+    /* Statt der zwei Spalten: eine Zeile unter der Modellzeile, über die volle
+       Breite. Sie trägt beide Zahlen mit ihren Beschriftungen (`gesamt … tok/s ·
+       je Anfrage …`) und im Fehlerfall den Grund (`keine Messung`) — kein Tooltip,
+       den man auf einem Telefon erst finden müsste. */
+    .dist-row > .drate-line{display:block;grid-column:1/-1;margin-top:-2px;
+                            font-size:var(--t-xs);color:var(--muted)}
     .dist-cols .dc b{white-space:normal}
   }
   @media (max-width:600px){

@@ -1,0 +1,182 @@
+{
+  "lang": "pl",
+  "source": "docs/glossary.json",
+  "entries": {
+    "Fleet": {
+      "term": "Flota",
+      "body": "Wszystkie węzły, które zna jedna instancja RIPPLE, z ich wagami, lokalizacjami i stanem. Jednostka, którą pokazuje dashboard i o której myśli rozmieszczanie."
+    },
+    "Node": {
+      "term": "Węzeł",
+      "body": "Jedna instalacja oMLX za RIPPLE, rozpoznawana po stałej nazwie i `node_id`, osiągalna przez jeden lub więcej adresów. Węzeł to miejsce, w którym model faktycznie się wczytuje i w którym tokeny faktycznie powstają."
+    },
+    "Site": {
+      "term": "Lokalizacja",
+      "body": "Miejsce, w którym stoi węzeł, nazwane w `config.yaml` (`sites[].networks`): karta wypisuje je obok roli, a RIPPLE porównuje je z sieciami adresu, przez który faktycznie dociera do maszyny — sprzeczność pojawia się jako `declared x, reached in y` i jako jeden wiersz w `ripple doctor`. Lokalizacja, nie reguła routingu: rozmieszczanie nigdy jej nie czyta, więc węzeł w złej lokalizacji to zła etykieta, a nie zła decyzja."
+    },
+    "Cluster": {
+      "term": "klaster",
+      "body": "Jedno wdrożenie oMLX, które prowadzi jeden model na więcej niż jednej maszynie: silnik jest podzielony na rangi, Maki obsługują go wspólnie, a jeden koordynator odpowiada, podczas gdy pozostałe go karmią. W RIPPLE klaster to **jeden węzeł** — jedna karta, jeden wiersz modelu, jedna pojemność — zadeklarowany przez `cluster: true` i jeden adres na maszynę. Konfiguracja mówi, ile maszyn i których; węzeł potwierdza to, co potrafi: `distributed: true` przy modelu i jego `world_size` (§6.7). To nie to samo słowo co w §9.4, gdzie „klaster” oznacza kilka niezależnych Maków za jednym RIPPLE: to osobne węzły z osobnymi modelami, a wdrożenie klastrowe jest tym, co je zastępuje, dopóki działa."
+    },
+    "Snapshot": {
+      "term": "Migawka",
+      "body": "Moment, do którego należą liczby na stronie — słowo i zegar w nagłówku, wypełniane z ostatniego pobrania `/healthz` i `/stats`. Słowo brzmi zamrożone, wartości nie są: strona nigdy nie jest przeładowywana, podmienia każdą wartość co dwie sekundy, więc migawka jest najnowsza, a nie kopią, którą można zatrzymać."
+    },
+    "RTT": {
+      "term": "Czas odpowiedzi",
+      "body": "Czas odpowiedzi (round-trip time): ile milisekund zajęła odpowiedź sondy, `hosts[].rtt_ms` — wywołanie `/health`, które RIPPLE wykonuje, by zdecydować, czy węzeł w ogóle tam jest. To właściwość łącza i tej chwili, nie szybkości maszyny; węzeł osiągany przez WAN pokazuje go tutaj pierwszy, długo zanim o jego tokenach wiadomo cokolwiek."
+    },
+    "Request": {
+      "term": "Żądania",
+      "body": "Jedno wywołanie API — jeden prompt, jedna odpowiedź, jeden wiersz w tabeli historii. Trzy liczniki noszą to słowo i liczą różne rzeczy. `requests total` w pasku KPI rośnie na początku handlera, zanim zostanie wybrany jakikolwiek węzeł: liczy **przychodzące** żądania, każde raz — żądanie, które zawiedzie na jednym węźle i zostanie powtórzone na drugim, liczy się raz, a żądanie, które nigdy nie dotarło do węzła (503 bez dostępnego hosta), też się liczy. `6 requests` w stopce karty rośnie wewnątrz próby na węźle, więc to licznik **prób**: powtórzone żądanie liczy się dwa razy, raz na każdy węzeł, do którego je wysłano. `RQ` w rejestrze liczy wywołania, na które węzeł **odpowiedział**, dodawane w chwili zapisania odpowiedzi. To nie wątek: wątek to rozmowa, żądanie to jedna jej tura, jeden wątek niesie setki żądań, a żądanie jednorazowe nie niesie żadnego wątku. `RQ` i `inflight` nadal odpowiadają na różne pytania: co węzeł odpowiedział od początku swojego licznika i co właśnie się dzieje."
+    },
+    "Token": {
+      "term": "Token",
+      "body": "Jedna jednostka tekstu tak, jak liczy ją model — słowo, fragment słowa albo znak interpunkcyjny; prompty, odpowiedzi i długości kontekstu liczy się w tokenach, nigdy w znakach, a `tok/s` to tokeny na sekundę. To także słowo na poświadczenie, które wysyła klient (`API key`), dlatego tabela w rejestrze nazywa się *Obciążenie według tokenu API*: tam oznacza wywołującego, nie tekst."
+    },
+    "RQ, PTK, CTK, PP, TG": {
+      "term": "RQ, PTK, CTK, PP, TG",
+      "body": "Skróty nad pracą w **Obciążenie na host**: `RQ` żądania — liczone przez samo RIPPLE, jedno na każde odpowiedziane wywołanie — oraz `PTK` tokeny promptu i `CTK` tokeny uzupełnienia, które węzeł raportuje z własnych liczb użycia; obie kolumny tokenów są w milionach (`Mtok`). `PP` i `TG` to pułapka: w tabeli rejestru to **sekundy** — czas, który węzeł spędził na prefillu i generowaniu, zsumowany z własnych `prompt_eval_duration` i `generation_duration` oMLX —, podczas gdy na karcie te same dwie litery drukują **szybkości** w tok/s (`prefill 812 tok/s · decode 61 tok/s`). Te same litery, dwie wielkości; jednostkę niesie nagłówek kolumny, nie litera. PTK to, co węzeł przeczytał, CTK to, co napisał."
+    },
+    "Error": {
+      "term": "Błędy",
+      "body": "Żądanie, które nie wróciło jako odpowiedź. `n errors` na karcie (`hosts[].errors_total`) liczy te, na które węzeł nigdy nie odpowiedział — był wyłączony, nieosiągalny albo odrzucił połączenie —, a kolumna `errors` w rejestrze liczy je również i dodaje każdą odpowiedź, którą węzeł zwrócił z 4xx lub 5xx, więc obie liczby różnią się dokładnie o odmowy, które węzeł sam wysłał. Żądanie, które nigdy nie dotarło do węzła, jest błędem, a nie żądaniem; to, na które węzeł odpowiedział błędem, jest jednym i drugim."
+    },
+    "Thread": {
+      "term": "Wątki",
+      "body": "Jedna rozmowa, jednostka rozmieszczania i pamięci podręcznej prefiksu. Wątek trzyma slot na dokładnie jednym węźle, dopóki nie zostanie przypisany ponownie, usunięty, dopóki nie wygaśnie jego TTL albo dopóki nie zostanie wyrugowany. Wyrugowanie to czwarte zakończenie i jedyne, o które nikt nie prosił: gdy przychodzi nowa rozmowa, a węzeł nie ma wolnego slotu, RIPPLE wyrzuca najdawniej użyty bezczynny wątek, by zrobić miejsce, liczone w pasku KPI pod `Threads new` jako wiersz `… evicted` — alternatywę zmierzono, zanim wyrugowanie istniało: 24 skończone wątki, `inflight 0`, i każda nowa rozmowa odrzucona z `503 no_slot`. Koszt to najwyżej jeden nowy prefill, jeśli ta rozmowa wróci. Rozpoznawany po `X-Session-Id` klienta (`sid:…`) albo po odcisku jego pierwszej wiadomości (`fp:…`)."
+    },
+    "Thread hit": {
+      "term": "Trafienie wątku",
+      "body": "Żądanie, które przyszło z identyfikatorem sesji, który RIPPLE już zna, i znalazło swój wątek — `Thread hits` w pasku KPI, liczone w chwili znalezienia wątku. To nie trafienie pamięci podręcznej: nic nie sprawdza, czy prefiks jest jeszcze ciepły, a wątek, który właśnie przeniesiono na inny węzeł albo któremu węzeł wyrzucił pamięć podręczną, nadal liczy się jako trafienie. Wysoka liczba mówi, że rozmowy zostały razem, a nie że pominięto prefill."
+    },
+    "Slot": {
+      "term": "Slot",
+      "body": "Miejsce, które rozmowa trzyma na jednym węźle: dopóki jej wątek trzyma tam slot, pamięć podręczna prefiksu pozostaje ważna, a następne żądanie pomija prefill. Komórka `thread slots` pokazuje właśnie zajęte sloty wobec slotów, które węzeł może trzymać — `3 / 20`, gdzie druga liczba to `max_threads`. Slot to nie `inflight`: slot trzyma też bezczynna rozmowa, dopóki nie wygaśnie jej TTL, wątek nie zostanie przypisany ponownie albo nie zostanie usunięty, a `inflight` liczy tylko to, co działa w tej sekundzie. Więc `3 / 20` obok `inflight 0 / 6` to zwykły stan — trzy rozmowy trzymają tu pamięć podręczną, żadna nie odpowiada."
+    },
+    "Slot states (working, idle, silent)": {
+      "term": "Stany slotu (pracuje, bezczynny, cichy)",
+      "body": "Trzy słowa pod komórką `thread slots`, liczące sloty, które trzyma węzeł: *pracuje* znaczy, że żądanie tej rozmowy właśnie trwa, *bezczynny* znaczy, że slot jest zajęty, gdy nic nie działa, a *cichy* znaczy, że nic nie działało przez piętnaście minut (`THREAD_SILENT_SECONDS`, 900 s). To nie podział: cichy wątek jest też bezczynny, więc `2 working · 5 idle · of those 3 silent` to jeden podział z ostrzeżeniem w środku, a `of those` w podpowiedzi chroni trzecią liczbę przed czytaniem jej jako czwartego koszyka — cichy wątek nadal trzyma swój slot i swoją pamięć podręczną, dopóki nie wygaśnie jego TTL albo ktoś go nie usunie, i obudzić go może tylko ta sama rozmowa."
+    },
+    "Inflight": {
+      "term": "inflight",
+      "body": "Żądania działające na tym węźle w tej chwili — lewa liczba komórki `inflight`, wobec `max_inflight` po prawej. Może być 0, gdy sloty są zajęte (zob. **Slot**), i 0, gdy krzywa wciąż pokazuje 1–4 (zob. **Seria**): bieżący licznik nie mówi nic o tym, co węzeł robił wcześniej. `max_inflight` to pułap jednoczesnej pracy, `spill_threshold` to niższa liczba, od której nowa praca woli inny węzeł."
+    },
+    "Ephemeral": {
+      "term": "Efemeryczny",
+      "body": "Krótkie jednorazowe żądanie — poniżej `affinity.min_prompt_tokens` (8192) albo wysłane kluczem jednorazowym — które nie trzyma wątku, slotu ani pamięci podręcznej: umieszczenie go gdziekolwiek nic nie kosztuje, więc decyduje samo obciążenie (`x-ripple-reason: ephemeral`). Na swoim węźle liczy się jeszcze jako obciążenie przez `affinity.ephemeral_window_seconds` (60 s) po zakończeniu, żeby rozmieszczanie nie zapomniało od razu serii krótkich wywołań."
+    },
+    "Embedding": {
+      "term": "embedding",
+      "body": "Model, który zamienia tekst na wektor, zamiast odpowiadać słowami — model użytkowy, więc wywołanie go nie trzyma wątku ani slotu i jest umieszczane wyłącznie według obciążenia i rezydencji, wobec budżetu użytkowego węzła. Jego praca liczy się w tokenach, nie w slotach rozmów, bo nie ma rozmowy, która by jakiś trzymała."
+    },
+    "Reranker": {
+      "term": "reranker",
+      "body": "Model, który ocenia listę dokumentów wobec zapytania i zwraca je w kolejności — użytkowy jak embedding, bez wątku, bez slotu, przyjmowany wobec `max_inflight_utility`. Pięćdziesiąt reranków z jednym dokumentem to nie pięćdziesiąt reranków z pięćdziesięcioma dokumentami, dlatego blok Rozkładu mierzy go w tokenach, gdy udział pracy jest włączony, zamiast liczyć wywołania."
+    },
+    "Share, target share": {
+      "term": "Udział, udział docelowy",
+      "body": "Udział w budżecie wątków floty, który węzeł *powinien* nieść, wyprowadzony z jego wagi — wagi `3` i `2` znaczą 60 % i 40 % — i wypisany w komórce slotów jako `target 60 %`. To zamiar, nie pomiar. To właściwość **węzła**: celu na model nie ma, więc te same 60/40 stoją w każdym bloku Rozkładu, a podtytuł kolumny mówi `node weight`. To, co blok mierzy wobec niego, to własny udział tego modelu w jego slotach (`Ist %`, z `threads.model_share`); podział samej floty — każdy zajęty slot na węźle, jakikolwiek model trzyma — stoi raz nad blokami. I to nie jest `relative load` w tej samej komórce: cel to miejsce, w którym węzeł powinien być, obciążenie względne to to, ile kosztuje go teraz ruch."
+    },
+    "Relative load": {
+      "term": "Obciążenie względne",
+      "body": "Udział własnej szybkości jednego strumienia, który węzeł właśnie traci — `1 − current rate / solo rate`, wypisany jako procent w zdaniu komórki slotów, `Load 16 %`. `0 %` znaczy, że wciąż działa z szybkością jednego strumienia, a `—` znaczy *nie zmierzono*, co nie jest tym samym co 0. To nie udział docelowy: cel to udział, który węzeł powinien nieść, obciążenie względne to szybkość, którą traci w tej chwili."
+    },
+    "Spill": {
+      "term": "Przelew",
+      "body": "`spill_threshold` — liczba działających żądań, od której węzeł liczy się jako pełny i nowa praca woli drugi; podpowiedź komórki inflight nazywa go (`spills from 4`). Leży celowo poniżej `max_inflight`: pułap to to, co węzeł jeszcze przyjmie, próg przelewu to miejsce, w którym RIPPLE przestaje go wypełniać."
+    },
+    "Rebind": {
+      "term": "Przypisz ponownie",
+      "body": "Wątek odebrany jednemu węzłowi i przypisany do innego, liczony w komórce `rebind` paska KPI (`threads_rebound`). Jeden licznik, dwa zdarzenia, i oba są przypisaniem ponownym: wyceniony ruch sweepu, który wyrównuje rozkład i loguje `rebind thread=… src=… dst=…`, oraz nadchodzące żądanie, które zostaje przeniesione przed wysłaniem, logowane jako `migrate thread=… from=… to=…` i zapisane w historii z powodem `moved`. Różni je to, kto płaci: sweep przenosi bezczynny wątek dla równowagi floty, nadchodząca tura przenosi się sama, bo jej prefill zwraca się w pozostałych turach. Licznik ich nie rozróżnia — powód w historii tak."
+    },
+    "Sweep": {
+      "term": "Sweep",
+      "body": "Okresowe przejście za `placement.optimizer` (issue #80): co `interval_seconds` (30 s) pyta, który węzeł niesie najwyższe obciążenie względne i czy przeniesienie jednego bezczynnego wątku podniosłoby **całkowitą** przepustowość floty, i przenosi najwyżej `max_moves_per_hour` (4) wątki na godzinę. To nie decyzja o przypisaniu ponownym na żądanie — sweep przegląda flotę, rebind pilnuje każdego pojedynczego ruchu — ale ruch sweepu liczy się w tej samej komórce `rebind`. Węzeł, którego krzywej współbieżności nigdy nie zmierzono, jest pomijany (`no_curve`), więc świeża instalacja nic nie przenosi."
+    },
+    "Curve": {
+      "term": "krzywa",
+      "body": "Szybkość dekodowania, którą węzeł zmierzył na poziomach współbieżności, dla których ma punkt — lista komórki `curve`, np. `1–6, 8` na jednym węźle i `1–5, 7, 8` na innym, z wiekiem tego pomiaru pod nią. Poziom liczy się, gdy ma co najmniej `CURVE_MIN_BUCKETS` (3) czyste pięciosekundowe kubełki albo datowany punkt w magazynie krzywych, który przeżywa restart; poziom, który seria zna tylko ze starego EMA, jest odrzucany (issue #211), bo „przeniesione z żądania, które skończyło się godzinę temu” to nie pomiar. Kalibracja mierzy garść poziomów, a żywy ruch dodaje kolejne aż do `max_inflight`, więc lista różni się na węzeł i na model — poziom, którego nikt nie zmierzył, jest szacowany z sąsiadów. Powyżej **najwyższego zmierzonego** poziomu *suma* pozostaje stała, `r(k) = T(k_max)/k` — nie szybkość —, a poniżej najniższego szybkość jest obcinana; nigdzie nic nie nasyca się na 4. Mówi, jak szybko węzeł dostarcza *przy tym obciążeniu*, a nie jak obciążony jest teraz. Rozmieszczanie czyta ją, by zdecydować, czy przeniesienie rozmowy tutaj się opłaca, i jest zapisywana do `~/.ripple/curve.json`, więc przeżywa restart."
+    },
+    "Calibration": {
+      "term": "Kalibracja",
+      "body": "Przebieg pomiarowy na jednym węźle, uruchamiany jego przyciskiem `Calibrate` albo `ripple calibrate`: połowa *wczytywania* wczytuje modele samego węzła jeden po drugim i mierzy każdy, a połowa *dekodowania* strumieniuje stały prompt przy 1, 2, 3 i 4 równoległych żądaniach i wypełnia krzywą zmierzonymi punktami. To, co daje połowa wczytywania, to **sekundy**: każda próbka to rozmiar w gigabajtach i czas, który zajął, a wczytania, którego nikt nie zmierzył, odczytuje się z tych punktów kawałkami liniowo między nimi — to pozostały czas na wierszu wczytywania. Niczego się nie stroi i nic nie jest statystyczne. Pamięci nie kalibruje: żadna część przebiegu nie mierzy ani nie poprawia, ile gigabajtów zajmuje model, a rozmiar na karcie pochodzi z własnego raportu węzła, nie stąd. Potrzebuje spokojnego węzła: przycisk jest wyłączony, dopóki działa tam żądanie, skrypt potrzebuje `--force` dla węzła, który wciąż trzyma wątek, a zablokowany model rezydentny odmawia połowy wczytywania (sweep niczego nie wyrzuca, więc mu to nie przeszkadza)."
+    },
+    "Node total": {
+      "term": "Węzeł razem",
+      "body": "Przepustowość, którą karta floty pokazuje dla węzła: suma szybkości każdego modelu, który węzeł prowadził w zmierzonym kubełku, `n · rate` na model, zsumowana. Przepustowość jest addytywna między modelami — dwa modele z 60 i 30 tok/s znaczą, że maszyna wyprodukowała 90 tokenów na sekundę — i to jest twierdzenie, o które pyta *jak zajęty jest ten węzeł*. `n` w `n · rate` to strumienie w kubełku, średnia z jego próbek, więc może być ułamkowe i jest porównywalne z `inflight`, a nie tożsame. To nie miara obciążenia: token z modelu 400 GB i token z modelu 9B to nie ta sama ilość pracy maszyny, a gdy ruch przechodzi z małego modelu na duży, suma spada, podczas gdy maszyna pracuje ciężej. Obciążenie to `inflight` wobec limitu przyjęcia. Na poziomie węzła nie ma odpowiednika na żądanie, bo `total / n` po różnych modelach nie opisuje żadnego z nich; szybkość na żądanie żyje w zakładce Rozkład, na model. Trzy stany, a `partial` w payloadzie jest prawdziwe dla dwóch ostatnich: zmierzono; **przejęte**, ostatnia zmierzona szybkość przejęta, gdy trwa generowanie, szacunek, a nie dolna granica; i **niepełne** (`unrated_n > 0`), działał model, który nie ma jeszcze szybkości, więc suma obejmuje tylko ocenione modele. Dwa wieki: wiek kubełka, od ostatniej próbki jakiegokolwiek rodzaju, i wiek szybkości, kiedy szybkość za dodatnią sumą została faktycznie zmierzona — może być stara o minuty, gdy węzeł jest zajęty. Węzeł bez ani jednej próbki mówi `no measurement since the restart`; węzeł, który pracuje bez szybkości, mówi `working, rate unknown`."
+    },
+    "Series (tachograph)": {
+      "term": "Seria (tachograf)",
+      "body": "Linia pod metrykami karty: **Węzeł razem** w pięciosekundowych kubełkach po oknie nazwanym na jego prawym brzegu (15 minut), zasilana sondą dziesięciosekundową i trzymana w pamięci. Jedna linia, nie dwie — szybkość na żądanie opuściła wykres do zakładki Rozkład, gdzie model, do którego należy, ma nazwę. Kubełek bez szybkości to luka, nie zero: wykres nigdy nie interpoluje. Cztery stany, cztery wyglądy: brak próbki (brak punktu), nic nie działało (`0.0`, punkt na zerze), działało bez szybkości (brak punktu), zmierzono (punkt, oznaczony `~`, gdy szybkość przejęto). `hosts[].series` zostaje na model — krzywa współbieżności wycenia z niej ruchy —, a karta czyta `hosts[].series_node`; klucz `per_thread` we wpisie serii to nazwa historyczna, a trzyma szybkość na żądanie, więc strona nie może nazywać jej na wątek. To nie `inflight`, komórka obok: tamta jest licznikiem węzła **teraz** i obejmuje żądania, które nigdy nie dają szybkości, a każdy punkt tutaj należy do jednego minionego kubełka. To nie jest też `curve`: seria jest żywa i zaczyna się pusta z procesem, a krzywa to pomiar, który przeżywa restart — dlatego karta może jednocześnie pokazywać `1–4 parallel` w `curve`, `no measurement since the restart` pod serią i `inflight 0` bez zajętego slotu."
+    },
+    "Ceiling": {
+      "term": "Sufit",
+      "body": "Pamięć, której węzeł może w ogóle użyć: prawa liczba wiersza `41.9 GB of 64.0 GB` nad paskiem pamięci, tak jak raportuje ją węzeł we własnym `/health`. Ponad nią nic się nie wczytuje. To nie `hard threshold`: sufit to absolutna ściana w GB, próg twardy to jego udział, od którego ochrona odmawia."
+    },
+    "Guard": {
+      "term": "Ochrona",
+      "body": "Czy węzeł odmawia zimnego wczytania, które pchnęłoby pamięć ponad próg twardy — `Guard on` albo `Guard off` w stopce karty. Włączona, takie wczytanie dostaje `507` zamiast wyrugowania; wyłączona, przechodzi niesprawdzone i o tym, co zrobi miejsce, decyduje własny LRU oMLX."
+    },
+    "Hard threshold": {
+      "term": "Próg twardy",
+      "body": "Udział sufitu, od którego ochrona odmawia wczytania — `0.95`, czyli 95 %, kreskowany znacznik na pasku pamięci, wypisany jako `limit 95 % (estimated)`. Ochrona porównuje go z *szacunkiem* (`used_bytes`), nie z pomiarem, więc znacznik dotyczy zakreskowanego odcinka szacunku na pasku, a nie pełnego wypełnienia."
+    },
+    "Prefix cache": {
+      "term": "Cache prefiksu",
+      "body": "Stan KV promptu rozmowy, który węzeł zatrzymuje po odpowiedzi, żeby następne żądanie wątku użyło go ponownie zamiast płacić prefill — powód, dla którego wątek warto trzymać na miejscu. Wiersz `cache` pokazuje tokeny ostatniej odpowiedzi, które z niego przyszły, wobec promptu tego żądania (`689 / 694`); `0` znaczy, że prefiks był zimny, `—` że węzeł nic nie zgłosił."
+    },
+    "Prefill": {
+      "term": "prefill",
+      "body": "Faza, w której węzeł czyta prompt i buduje pamięć podręczną KV, zanim pojawi się pierwszy token. To droga część zimnego startu i powód, dla którego wątek warto trzymać na miejscu: zapamiętany prefiks ją pomija."
+    },
+    "Decode": {
+      "term": "decode",
+      "body": "Faza, w której węzeł produkuje tokeny jeden po drugim — liczba `tok/s` na kartach. Prefill i decode to dwie fazy, dla których miga kropka obok wczytanego modelu."
+    },
+    "Ledger": {
+      "term": "Rejestr",
+      "body": "Zapis na węzeł tego, co każda maszyna *zrobiła* od ostatniego zerowania: bezczynność, wczytywanie, prefill, mieszany i decode jako wyłączne sekundy, plus żądania i tokeny. Pięć stanów sumuje się do `sampled_seconds` — czasu, w którym węzeł był w tym oknie faktycznie obserwowany, przy czym każdy dziesięciosekundowy takt zalicza się do stanu widzianego na jego początku — i to jest mianownik każdego procentu w wierszach obciążenia: udział stanu to jego sekundy podzielone przez `sampled_seconds`, a nie przez zegar ścienny okna (zob. **Okno, od**). Żyje w `/stats → host_stats` i `/healthz → load`, jest zapisywany w `~/.ripple/host_stats.json` i to jest tabela *Obciążenie na host* — pierwsza z trzech w sekcji **Obciążenia (hosty, API, modele)**. Liczy pracę węzła, nie decyzje RIPPLE."
+    },
+    "Uptime": {
+      "term": "Czas działania",
+      "body": "Czas działania procesu RIPPLE od ostatniego startu (`uptime_seconds`), wypisany w pasku KPI i zerowany tylko restartem — nie zerowaniem rejestru: **Okno, od** to odcinek, który rejestr obejmuje, a `POST /admin/stats/reset` przesuwa to okno, podczas gdy czas działania liczy dalej."
+    },
+    "Window, since": {
+      "term": "Okno, od",
+      "body": "Odcinek czasu, który obejmują liczby rejestru: `since` to moment, w którym się zaczął — ostatnie zerowanie albo start procesu, jeśli rejestru nigdy nie zerowano — a długość wypisana po kropce to zegar ścienny do teraz (`window_seconds`). W jego wnętrzu `sampled_seconds` to czas, w którym stany były faktycznie obserwowane: takt, na który węzeł nie odpowiedział, dolicza się do okna i do żadnego stanu, więc pięć stanów sumuje się do `sampled_seconds`, a nie do `window_seconds`."
+    },
+    "Requests in the window": {
+      "term": "Żądania w oknie",
+      "body": "Kolumna `requests` na model w bloku Rozkładu — nie komórka `Requests since start` obok, która jest innym licznikiem: tamta sumuje `by_host[].requests` od początku procesu i tylko restart ją zeruje. Ta kolumna: wysyłki, które RIPPLE skierował na węzeł i model w oknie **900 sekund**, które obsługuje też seria (`hosts[].requests_by_model`, `requests_window_seconds`), a nie od startu — model, który godzinę temu obsłużył jedno żądanie, pokazuje 0. Liczy to, co RIPPLE wysłał, więc ponowna próba to druga wysyłka i liczy się znowu, nawet na ten sam węzeł; jedno żądanie powtórzone na innym węźle pojawia się pod oboma. Jego koniec jest zawsze teraz, więc liczba spada, gdy ruch się starzeje, i to nie `RQ` rejestru, które liczy odpowiedzi od ostatniego zerowania."
+    },
+    "Segment": {
+      "term": "Segment",
+      "body": "Jeden odcinek paska obciążenia węzła: szerokość jednego stanu w tym wierszu, rysowana jako jego udział w próbkowanym oknie wiersza, z czasem trwania i procentem w podpowiedzi. Stan z zerem sekund nie dostaje odcinka wcale — włos z niczego wyglądałby jak pomiar — więc pusty pasek znaczy, że w tym oknie nic nie próbkowano — przy ukrytej bezczynności, że całe okno było bezczynne — a nie szereg zer."
+    },
+    "Cross-check": {
+      "term": "Kontrola krzyżowa",
+      "body": "Druga księga pod blokiem Obciążenie: `RQ`, `PTK` i `CTK` czytane z własnego SQLite każdego węzła (`GET /admin/api/usage?range=today`), wypisane obok rejestru RIPPLE i nigdy do niego nie dodawane. Jest do porównania, nie do łączenia — różnica to ruch, który przeszedł obok RIPPLE — i jest celowo niezależna: `POST /admin/stats/reset` zeruje rejestr RIPPLE, a tabelę węzła zostawia liczącą, więc zaraz po zerowaniu te dwie się nie zgadzają i obie mają rację."
+    },
+    "Overlay": {
+      "term": "Overlay",
+      "body": "Stan operatora, który RIPPLE trzyma *nad* oMLX, nie pisząc do niego: okna serwisu, polityka i blokady modeli oraz sama flota — `~/.ripple/maintenance.yaml`, `models.yaml`, `runtime.yaml`. To overlay w dosłownym sensie — RIPPLE czyta go, zanim rozroutuje, oMLX nigdy go nie widzi — dlatego wyłączenie modelu, wprowadzenie węzła w serwis albo dodanie maszyny jest zawsze odwracalne i nigdy nie zmienia instalacji oMLX. `config.yaml` to podstawa pod nim i nigdy się do niej nie pisze; węzeł w `runtime.yaml` to taki, który istnieje tylko tam, dlatego można go znowu usunąć i dlatego karta floty oznacza go `added at the page` (§5.1). Podstawa to jedyna rzecz, której nie da się cofnąć ze strony: węzeł zadeklarowany w `config.yaml` odpowiada na `DELETE /admin/nodes/{name}` kodem `409 config_host` i słowami *zamiast tego go wyłącz*, bo kliknięcie nie może usunąć maszyny z pliku — wyłączony zostaje w pliku, opuszcza pulę, a decyzja przeżywa restart."
+    },
+    "API key": {
+      "term": "Klucz API",
+      "body": "Token bearer, który przedstawia wywołujący: *klucz klienta* utworzony na `/keys`, który otwiera `/v1/*`, nazywa wywołującego w tabeli *Obciążenie według tokenu API* rejestru i można go ograniczyć do listy modeli — albo *klucz administratora* z `config.yaml`, który otwiera `/admin/*` i każdą kontrolkę zapisu na dashboardzie. Strona pyta o klucz administratora raz i trzyma go w karcie; bez niego kontrolki są szare i mówią, dlaczego."
+    },
+    "Lock": {
+      "term": "Blokada",
+      "body": "Obietnica rezydencji, ustawiana kłódką w zakładce Modele: zablokowany model nie jest rugowany, by zrobić miejsce innemu, a RIPPLE wczytuje go z wyprzedzeniem, gdy tylko węzeł, który go wymienia, będzie zdrowy. Należy do modelu, nie do maszyny, i to nie pole polityki — `disabled` i `hidden` decydują, czy model jest routowany, blokada decyduje, czy jego wagi mogą zostać wyładowane. Nie mylić z przypiętym *wątkiem*, który zużył swoje ruchy i nie ma nic wspólnego z pamięcią."
+    },
+    "Maintenance": {
+      "term": "Serwis",
+      "body": "Okno, które operator ogłasza na węźle: nie przyjmuje nowej pracy, żądania już działające kończą się, a RIPPLE niczego nie zmienia w oMLX — okno żyje w `~/.ripple/maintenance.yaml` i przeżywa restart RIPPLE. Okno z końcem samo zwraca węzeł, okno bez końca trwa, dopóki nie zostanie zakończone. To nie to samo co **Drain**: okno trzyma węzeł we flocie, a drain to ograniczone czekanie, zanim węzeł zostanie usunięty albo wyłączony."
+    },
+    "Drain": {
+      "term": "Drenaż",
+      "body": "Wyjęcie węzła z puli *i czekanie*: od pierwszej chwili nie wysyła się mu nowej pracy, żądania, które już przyjął, kończą się, i dopiero wtedy węzeł jest usuwany (`DELETE /admin/nodes/{name}`) albo zatrzymany i wyłączony (`POST /admin/nodes/{name}/disable`). Czekanie jest ograniczone przez `fleet.drain_seconds` (domyślnie 120 s); gdy wygaśnie, nic nie jest usuwane i węzeł zostaje wyłączony. Drenaż to różnica między usunięciem a cięciem — żądanie wyrwane węzłowi spod nóg odpowiada uciętym strumieniem zamiast błędem."
+    }
+  }
+}

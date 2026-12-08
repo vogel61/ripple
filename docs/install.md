@@ -220,9 +220,9 @@ A site written without `networks` is accepted rather than refused: it is a name 
 
 **The oMLX key.** `init` takes it from `$OMLX_API_KEY`, from `~/.omlx/api_key.txt`, or from your typing (not echoed). An empty answer is valid and means read-only: the configuration is written without a key and the node answers `401` on its model list. The key is never printed and never logged.
 
-**The prefill rate (`pp_tps`).** `init` does not write it, and nothing needs it to start: `hosts[].pp_tps` is a node's measured cold-prefill rate in tokens per second, and it has exactly one job — pricing a move. When RIPPLE moves a bound thread to another node, the thread's whole prompt has to be prefilled there again, which costs `prompt_tokens / pp_tps` seconds; `placement.rebind` weighs that cost against the decode gain before it moves anything, and a node without a rate has no cost model and is never a destination. `placement.rebind.default_pp_tps: 0` means *not measured*, not *infinitely fast*: 0 prices nothing, so every node without its own `pp_tps` is skipped and rebinding is on but cannot fire — `ripple doctor` warns about exactly that (see §4). Take the number from your own measurement (`docs/measurements.md` has the method and the reference values) and write it into the host entry.
+**The prefill rate (`pp_tps`).** `init` does not write it, and nothing needs it to start: `hosts[].pp_tps` is a node's measured cold-prefill rate in tokens per second, and it has exactly one job — pricing a move. When RIPPLE moves a bound thread to another node, the thread's whole prompt has to be prefilled there again, which costs `prompt_tokens / pp_tps` seconds; `placement.rebind` weighs that cost against the decode gain before it moves anything. A node without a configured rate is still a destination: since #218 the price falls back to the node's own last cold prompt and then to one background probe — 512 prompt tokens, `max_tokens: 1`, about 2 s of GPU, at most once per `placement.migrate.probe_cooldown_seconds` (900 s) per host and model — and the decision says `measuring` for the one turn that takes. `placement.rebind.default_pp_tps: 0` means *not measured*, not *infinitely fast*. Writing the number into the host entry is still worth it, because it prices the first move from the first request instead of after a probe; take it from your own measurement (`docs/measurements.md` has the method and the reference values).
 
-**The decode curve (`placement.curve`).** The other half of a move's price is `rate_h(n)`, the per-stream decode rate at `n` concurrent streams (manual §4.2). It is measured, not configured, and kept in `placement.curve_file` (`~/.ripple/curve.json`): one point per node, model and concurrency level, written atomically with mode `0600`, and it survives a restart — which is the point, because a restart used to leave the optimizer with nothing to divide by. A missing file is an empty curve; a corrupt one is refused with a sentence and left untouched, because a proxy that measures again is better than one that will not start over a price list. Four keys describe the sweep that fills the levels traffic never ran (`POST /admin/nodes/{name}/calibrate?what=curve`, manual §6.3): `placement.curve.levels` (`4` — how many levels, `n = 1 … levels`, and the floor the readiness check expects on every candidate host), `samples_per_level` (`2` — rounds per level), `prompt_tokens` (`512`) and `max_tokens` (`128`), the fixed sizes that make two runs comparable. All four have working defaults, so a configuration written before #210 loads unchanged.
+**The decode curve (`placement.curve`).** The other half of a move's price is `rate_h(n)`, the per-stream decode rate at `n` concurrent streams (manual §4.2). It is measured, not configured, and kept in `placement.curve_file` (`~/.ripple/curve.json`): one point per node, model and concurrency level, written atomically with mode `0600`, and it survives a restart — which is the point, because a restart used to leave the optimizer with nothing to divide by. Since #218 the file is an optional cold-start seed and the history of what was measured, not a condition for a move: the lookup makes the aggregate non-decreasing, interpolates between measured levels, holds it constant above the highest one and clamps below the lowest, so it always returns a number. A missing file is an empty curve; a corrupt one is refused with a sentence and left untouched, because a proxy that measures again is better than one that will not start over a price list. Four keys describe the sweep that fills the levels traffic never ran (`POST /admin/nodes/{name}/calibrate?what=curve`, manual §6.3): `placement.curve.levels` (`4` — how many levels, `n = 1 … levels`), `samples_per_level` (`2` — rounds per level), `prompt_tokens` (`512`) and `max_tokens` (`128`), the fixed sizes that make two runs comparable. All four have working defaults, so a configuration written before #210 loads unchanged. The sweep itself is optional: `ripple calibrate --curve` makes the first minutes better by replacing interpolation with measurement, and nothing in the install asks for it.
 
 ### What `init` writes
 
@@ -269,7 +269,7 @@ Exit codes: `0` configured and checked, `1` refused or cancelled (nothing writte
 ./.venv/bin/ripple doctor --config config.yaml
 ```
 
-Defaults: `~/.ripple/config.yaml` (or `./config.yaml` when that is the only one), `--url http://127.0.0.1:8010`, `--timeout 10` seconds per network check. Before the proxy runs, `dashboard` and `completion` are skipped — and `site` too, because this install's only node is reached over loopback and there is no network address to hold against the site's networks:
+Defaults: `~/.ripple/config.yaml` (or `./config.yaml` when that is the only one), `--url http://127.0.0.1:8010`, `--timeout 10` seconds per network check. Before the proxy runs, `dashboard` and `completion` are skipped, and so are `plist` (no launchd job installed yet) and `site` — because this install's only node is reached over loopback and there is no network address to hold against the site's networks:
 
 ```
 RIPPLE 0.1.0 — doctor
@@ -277,7 +277,10 @@ config: /Users/you/ripple/config.yaml   proxy: http://127.0.0.1:8010
 ────────────────────────────────────────────────────────────────────────
 OK   python     3.13.9 (requires >= 3.9)
 OK   config     /Users/you/ripple/config.yaml — 1 host(s), no warnings
-WARN rebind     rebind is on, but no destination has a prefill rate — it cannot fire: 'hosts[].pp_tps' is unset on alpha and 'placement.rebind.default_pp_tps' is 0 — 0 means not measured, not infinitely fast; set 'hosts[].pp_tps' on a node to give a move a price
+SKIP rebind     one enabled node — a move needs a destination, so there is nothing to price
+SKIP curve      one enabled node — a move needs a destination
+OK   secrets    no credential in this file — it can be pasted as it is; the keys are named by `*_key_file` references
+SKIP plist      no launchd job installed (ai.ripple.plist does not exist); `ripple -perm` installs one
 OK   port       port 8010 on 127.0.0.1 is free — RIPPLE can bind it
 OK   node       alpha: http://127.0.0.1:8000 answered in 9.1 ms
 OK   identity   alpha: node_id 4b7d1e0a-9c62-4f38-8a15-2e5c9d7f3b61 matches the config
@@ -287,22 +290,22 @@ OK   keys       /Users/you/.ripple/keys.yaml — 1 key(s), mode 0600, admin key 
 SKIP dashboard  no RIPPLE on http://127.0.0.1:8010 — skipped
 SKIP completion no RIPPLE on http://127.0.0.1:8010 — skipped
 ────────────────────────────────────────────────────────────────────────
-11 checks: 7 OK, 1 WARN, 0 FAIL, 3 skipped
-Result: OK — warnings only, nothing is broken.
+14 checks: 8 OK, 0 WARN, 0 FAIL, 6 skipped
+Result: OK — nothing to fix.
 ```
 
-The one `WARN` is `rebind`, and it is there because `init` cannot know it: no node has a `pp_tps` yet and `placement.rebind.default_pp_tps` is `0`, so nothing in this fleet can price a move and rebinding — on by default — can never fire. It is a warning, not a failure: every request is routed. Write the measured cold prefill of the node into its host entry (`pp_tps: 3680`, see §3) and the line becomes `OK`; leave it out and the balancing between nodes simply does not happen, which is exactly what the line says.
+Nothing here is a `WARN`. The two checks that would be findings on a fleet are `rebind` and `curve`, and both are `SKIP` for the same reason: with one enabled node there is no destination, so there is no move to price and no curve to inventory. Add a second node and both become real, and neither can warn any more — they are inventories, not gates: `curve` reports how many measured levels the file holds, `OK` whatever the count, because a missing level is interpolated, saturated or clamped, and `WARN` only when the file itself is damaged; `rebind` names which nodes carry a configured `pp_tps` and which will be probed on first need, `OK` either way, because since #218 a node without a configured rate is priced from its own last cold prompt and, failing that, from a background probe (manual §4.2), and the decision says `measuring` for the one turn that takes. Every request is routed either way; writing the measured cold prefill into the host entry (`pp_tps: 3680`, see §3) is worth it because it prices the first move from the first request instead of after a probe.
 
 Against a running proxy the last two run instead of being skipped, and the port line says so:
 
 ```
 OK   port       port 8010 is already serving RIPPLE 0.1.0
 OK   dashboard  http://127.0.0.1:8010: /healthz 200, dashboard page 7.3 kB, 1/1 node(s) healthy
-OK   completion qwen3-coder-30b answered in 3661 ms via alpha
-11 checks: 9 OK, 1 WARN, 0 FAIL, 1 skipped
+OK   completion qwen3-coder-30b answered in 3661 ms via alpha ('ok')
+14 checks: 11 OK, 0 WARN, 0 FAIL, 3 skipped
 ```
 
-The one skipped check is `site`: the node is reached over loopback, so it *is* this machine and there is no network address to hold against the site's networks. A single-machine install has nothing to verify there, and the line says exactly that instead of leaving you to guess — the same outcome `ripple init` announced when it wrote the block. With a node reached over a network and a `site:` on it, the line is an `OK` or a `WARN` per node — see below.
+The three skipped checks are `rebind`, `curve` and `site`: the first two because one node is no destination (see above), and `site` because the node is reached over loopback, so it *is* this machine and there is no network address to hold against the site's networks. A single-machine install has nothing to verify there, and the line says exactly that instead of leaving you to guess — the same outcome `ripple init` announced when it wrote the block. With a node reached over a network and a `site:` on it, the line is an `OK` or a `WARN` per node — see below.
 
 What is checked, in this order:
 
@@ -310,8 +313,10 @@ What is checked, in this order:
 |---|---|
 | `python` | interpreter version against the 3.9 floor |
 | `config` | the file loads — through `load_config`, the same call `ripple --check` makes, so doctor cannot bless a file the proxy would refuse |
-| `rebind` | whether `placement.rebind` can price a move at all: `WARN` when rebinding is on and no enabled node has a `pp_tps` (with `default_pp_tps: 0`), because then no destination can be chosen and the feature can never fire; `OK` naming the nodes that can be priced; `SKIP` when rebinding is switched off |
-| `curve` | whether the measured decode curve carries the concurrency levels a move would be priced at (`rate_h(n)`, `n−1`, `m`, `m+1`): `WARN` while levels are missing, naming the host, the model and the levels; `OK` when `placement.curve_file` holds everything the fleet needs; `SKIP` when rebinding is off, when fewer than two enabled nodes could take a thread, or when no model is declared on two enabled nodes |
+| `rebind` | which enabled nodes carry a configured prefill rate to start from: `OK` naming the nodes that have `pp_tps` and the ones that will be probed on first need (~2 s, manual §4.2); never `WARN`, because a node without one is measured rather than skipped; `SKIP` when rebinding is switched off or when fewer than two enabled nodes could take a thread |
+| `curve` | how many concurrency levels the measured curve carries, per node, read from `placement.curve_file`: `OK` whatever the count is, because a level that is missing is interpolated, saturated or clamped rather than refused; `WARN` only when the **file** is damaged — it is refused with a sentence and left untouched; `SKIP` when rebinding is off, when fewer than two enabled nodes could take a thread, or when no model is declared on two enabled nodes |
+| `secrets` | whether `config.yaml` as written carries a literal credential (`api_key`, `admin_key`, `hosts[].api_key`): `OK` when every key is a `*_key_file` reference, `WARN` naming the fields that would travel with the file |
+| `plist` | whether the installed launchd job carries the oMLX key in `EnvironmentVariables`: `OK` when it carries none or the configuration asks for it, `WARN` when it carries one the configuration does not need, `SKIP` when no job is installed |
 | `port` | free, already serving RIPPLE, or held by something else (that one is a `FAIL` and names the process) |
 | `node` | per node: which address answered and how fast; `WARN` when it answers but reports itself unhealthy |
 | `identity` | per node: the `node_id` it reports against the one in the configuration; `WARN` when the configuration has none or the node cannot be read, `FAIL` on a mismatch |
@@ -452,7 +457,7 @@ At the top, a legend and then one card per node: state, role, addresses, memory 
 
 ![Models](images/dashboard-models.png)
 
-Further down: **Models** (one row per model and node, models that are not loaded are dimmed), **Distribution** (target share against the actual share of thread slots), **Threads** (who holds a slot, idle time, remaining time), **Load per host** (idle, loading, prefill and decode as exclusive seconds), **Last interaction round**, and the **Operations** block: maintenance, model policy, calibration, replication, parameters, restart.
+Further down: **Models** (one row per model and node, models that are not loaded are dimmed), **Distribution** (target share against the actual share of thread slots), **Threads** (who holds a slot, idle time, remaining time), **Loads (hosts, API, models)** — three tables: per node (idle, loading, prefill and decode as exclusive seconds), per API token, per model — **Last interaction round**, and the **Operations** block: maintenance, model policy, calibration, replication, parameters, restart.
 
 - The language is chosen in the header. The choice is stored in `localStorage['ripple_lang']`; 16 catalogs ship with the package.
 - The operator panels need the admin key. Enter it on the key page, `http://<host>:8010/keys`; it stays in that tab (`sessionStorage`), is sent as a bearer token on each call, never appears in the URL and is never rendered into the page. Without it the panels say so instead of failing.
@@ -606,7 +611,7 @@ Fewer than 16 means a broken wheel — reinstall from a clean checkout.
 | `~/.ripple/maintenance.yaml` | maintenance windows (which node is out, until when) |
 | `~/.ripple/models.yaml` | model policy: `(node, model)` switched off or hidden |
 | `~/.ripple/calibration.yaml` | calibration samples for cold-load estimates |
-| `~/.ripple/curve.json` | the measured decode curve: per node, model and concurrency level the rate, its sample count, when it was measured, and whether it came from live traffic or a sweep (`source`, `live` or `calibration`) |
+| `~/.ripple/curve.json` | the measured decode curve: per node, model and concurrency level the rate, its sample count, when it was measured, and whether it came from live traffic or a sweep (`source`, `live` or `calibration`); an optional cold-start seed and the history of what was measured, never a condition for a move (#218) |
 | `~/.ripple/host_stats.json` | per-node counters (idle, loading, prefill, decode) |
 | `~/.ripple/runtime.yaml` | the runtime overlay: nodes added or disabled at the page, and the routing policy set there |
 | `~/Library/Logs/ripple.log` | the log, rotating 10 MB × 5 |

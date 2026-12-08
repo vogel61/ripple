@@ -540,17 +540,17 @@ def test_free_port_is_ok(stub_factory, tmp_path, capsys) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Rebinding without a prefill rate (issue #81)
+# Rebinding without a configured prefill rate (issue #81, #218)
 # ---------------------------------------------------------------------------
-def test_a_node_without_pp_tps_warns_that_rebind_cannot_fire(
+def test_a_fleet_without_pp_tps_is_ok_and_names_the_probe(
         stub_factory, tmp_path, capsys) -> None:
-    """`default_pp_tps: 0` means *not measured*, so no move can be priced.
+    """No configured rate is an inventory line, not a warning (issue #218).
 
-    `plan_rebind` skips every destination it cannot price, so with this
-    configuration rebinding is on and can never fire — silently, which is the
-    failure the issue names. Two nodes (one node is `SKIP`: a move needs a
-    destination, issue #176), one warning, and the warning says which field has
-    to change.
+    `default_pp_tps: 0` means *not measured*, and the fleet now probes the
+    first move's destination (512 prompt tokens, `max_tokens: 1`, ~2 s) and
+    says `measuring` until the number arrives — so rebinding does fire, and
+    the line has to say that instead of telling the operator to set a field.
+    Two nodes (one node is `SKIP`: a move needs a destination, issue #176).
     """
     m5, m3 = stub_factory(), stub_factory()
     config = write_config(tmp_path, [
@@ -560,16 +560,14 @@ def test_a_node_without_pp_tps_warns_that_rebind_cannot_fire(
     code = run_doctor(config, dead_url())
     out = capsys.readouterr().out
 
-    assert code == 0, out                 # a warning, not a broken install
-    warned = [line for line in out.splitlines()
-              if line.startswith("WARN ") and "rebind" in line]
-    assert len(warned) == 1, out          # exactly one warning, not one per node
-    line = warned[0]
-    assert line.split()[1] == "rebind", line
-    assert "rebind is on, but no destination has a prefill rate" in line
-    assert "it cannot fire" in line
-    assert "hosts[].pp_tps" in line
-    assert "placement.rebind.default_pp_tps" in line
+    assert code == 0, out
+    assert not [line for line in out.splitlines()
+                if line.startswith("WARN ") and "rebind" in line], out
+    line = line_for(out, "rebind")
+    assert line.startswith("OK"), line
+    assert "no node has a configured prefill rate" in line
+    assert "probes one (~2 s)" in line
+    assert "measuring" in line
 
 
 def test_a_measured_pp_tps_silences_the_rebind_warning(stub_factory, tmp_path,
@@ -633,7 +631,7 @@ def test_one_priced_destination_is_enough(stub_factory, tmp_path, capsys) -> Non
                 if line.startswith("WARN ") and "rebind" in line], out
     line = line_for(out, "rebind")
     assert line.startswith("OK"), line
-    # the node that can never be a destination is named, not hidden
+    # the node without a rate is named, not hidden — and it is probed, not dropped
     assert "M5 can be priced" in line and "M3 has no prefill rate" in line
 
 
@@ -661,13 +659,13 @@ def curve_config(tmp_path: Path, m5, m3, **kw) -> Path:
         host_entry("M3", m3.url, node_id=m3.state.node_id, models=["m1"])], **kw)
 
 
-def test_a_fresh_install_warns_that_no_level_is_measured(stub_factory, tmp_path,
+def test_a_fresh_install_reports_zero_levels_and_stays_ok(stub_factory, tmp_path,
                                                          capsys) -> None:
-    """Rebinding is on, the curve is empty: the feature is on and dead.
+    """Rebinding is on and the curve is empty: a number, not a warning (#218).
 
-    `_delta_total` answers `no_curve` at every level, so no thread ever moves
-    and nothing raises. The warning is intended on a fresh install — it is the
-    one line that says how to make the optimizer work.
+    A missing level is no longer a finding — `_curve_rate` interpolates,
+    saturates and clamps from whatever exists, and an empty curve is priced by
+    the ring as traffic arrives. So doctor reports the count and moves on.
     """
     m5, m3 = stub_factory(), stub_factory()
     config = curve_config(tmp_path, m5, m3)
@@ -675,17 +673,16 @@ def test_a_fresh_install_warns_that_no_level_is_measured(stub_factory, tmp_path,
     code = run_doctor(config, dead_url())
     out = capsys.readouterr().out
 
-    assert code == 0, out                       # a warning, not a broken install
+    assert code == 0, out
     line = line_for(out, "curve")
-    assert line.startswith("WARN"), line
-    assert "M5 is missing levels 1-4 of 4 for m1" in line, line
-    assert "ripple calibrate --curve" in line, line
+    assert line.startswith("OK"), line
+    assert "0 measured level" in line, line
+    assert "ripple calibrate --curve" not in line, "no advice a decision needs"
 
 
-def test_the_curve_warning_carries_the_missing_map(stub_factory, tmp_path,
-                                                   capsys) -> None:
-    """The detail is machine-readable: which host lacks which level of which
-    model, so a script does not have to parse the sentence."""
+def test_the_curve_detail_carries_the_inventory(stub_factory, tmp_path,
+                                                capsys) -> None:
+    """The detail is machine-readable: the levels per host and model, no gate."""
     m5, m3 = stub_factory(), stub_factory()
     config = curve_config(tmp_path, m5, m3)
 
@@ -693,15 +690,14 @@ def test_the_curve_warning_carries_the_missing_map(stub_factory, tmp_path,
     payload = json.loads(capsys.readouterr().out)
 
     check = next(c for c in payload["checks"] if c["check"] == "curve")
-    assert check["status"] == "WARN", check
-    assert check["detail"]["missing"] == {
-        "M5": {"m1": [1, 2, 3, 4]},
-        "M3": {"m1": [1, 2, 3, 4]}}
-    assert check["detail"]["ready"] == "none"
+    assert check["status"] == "OK", check
+    assert check["detail"]["levels"] == 0
+    assert check["detail"]["by_host"] == {"M5": {"m1": []}, "M3": {"m1": []}}
+    assert "file_error" not in check["detail"]
 
 
-def test_a_measured_curve_is_ok(stub_factory, tmp_path, capsys) -> None:
-    """Every level the fleet needs is on disk: nothing to fix, so `OK`."""
+def test_a_measured_curve_is_ok_with_its_level_count(stub_factory, tmp_path, capsys) -> None:
+    """Eight levels on disk: OK, and the line says how many."""
     m5, m3 = stub_factory(), stub_factory()
     config = curve_config(tmp_path, m5, m3)
     store = CurveStore(tmp_path / "curve.json")
@@ -716,12 +712,15 @@ def test_a_measured_curve_is_ok(stub_factory, tmp_path, capsys) -> None:
     assert code == 0, out
     line = line_for(out, "curve")
     assert line.startswith("OK"), line
-    assert "a move can be priced" in line
+    assert "8 measured level" in line, line
 
 
-def test_a_partly_measured_fleet_warns_with_the_highest_missing_level(
-        stub_factory, tmp_path, capsys) -> None:
-    """One host has 1-2 of 4: `partial`, and the sentence names level 4."""
+def test_a_partly_measured_fleet_is_still_ok(stub_factory, tmp_path, capsys) -> None:
+    """M5 has 1-2 of 4 and M3 all four: six levels, and no warning.
+
+    The levels M5 lacks are interpolated or saturated — that is the contract,
+    not a state to fix.
+    """
     m5, m3 = stub_factory(), stub_factory()
     config = curve_config(tmp_path, m5, m3)
     store = CurveStore(tmp_path / "curve.json")
@@ -735,8 +734,22 @@ def test_a_partly_measured_fleet_warns_with_the_highest_missing_level(
     out = capsys.readouterr().out
 
     line = line_for(out, "curve")
-    assert line.startswith("WARN"), line
-    assert "M5 is missing levels 3-4 of 4 for m1" in line, line
+    assert line.startswith("OK"), line
+    assert "6 measured level" in line, line
+
+
+def test_a_damaged_curve_file_is_the_one_warning(stub_factory, tmp_path, capsys) -> None:
+    """A file that cannot be read costs every node its seed — that is a finding."""
+    m5, m3 = stub_factory(), stub_factory()
+    config = curve_config(tmp_path, m5, m3)
+    (tmp_path / "curve.json").write_text("{ not json", encoding="utf-8")
+
+    run_doctor(config, dead_url(), "--json")
+    payload = json.loads(capsys.readouterr().out)
+
+    check = next(c for c in payload["checks"] if c["check"] == "curve")
+    assert check["status"] == "WARN", check
+    assert "curve.json" in check["detail"]["file_error"]
 
 
 def test_the_curve_check_skips_when_rebinding_is_off(stub_factory, tmp_path,
@@ -784,7 +797,7 @@ def test_the_curve_check_skips_when_no_model_is_declared_on_two_nodes(
 
     line = line_for(out, "curve")
     assert line.startswith("SKIP"), line
-    assert "two hosts" in line
+    assert "two enabled nodes" in line
 
 
 # ---------------------------------------------------------------------------

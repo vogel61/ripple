@@ -271,144 +271,45 @@ class CurveStore:
         return True
 
 
-def curve_readiness(fleet: Any, cfg: Any, registry: Any) -> dict[str, Any]:
-    """Is the fleet's curve complete enough that a move can be *priced*?
+def seed_report(fleet: Any, cfg: Any) -> dict[str, Any]:
+    """What the curve store holds, per enabled host and model — nothing more.
 
-    The question `/healthz` (wave 3) shows as a banner and `ripple doctor`
-    reports as a check. Both read this one answer, so the page and the terminal
-    can never disagree about whether the optimizer is dead.
+    Issue #218 removed the readiness gate: a decision may not depend on a number
+    it can neither derive from what it measured nor obtain by measuring, so a
+    missing level is no longer a finding — `placement._curve_rate` interpolates,
+    saturates or clamps, and `no_curve` is left for an **empty** curve only.
+    What is left worth reporting is the inventory:
 
-    **The contract** (fixed here, not in the callers):
+        {"levels": {host: {model: [1, 2, 3, 4]}}, "file_error": str | None}
 
-    * **Candidate hosts for a model** are the hosts with `cfg.enabled`,
-      `host.in_pool`, `host.identity_ok`, `host.model_available(model)` and the
-      model resident (`host.models[model].loaded`). A model with fewer than two
-      candidates needs no curve — there is nothing to move to.
-    * **Required levels** are the floor `{1 … cfg.placement.curve.levels}` on
-      every candidate host, plus what the pairs that can occur demand *right
-      now*: for each candidate source host with `n = registry.slots(name,
-      model) >= 1` that host needs `{n}` and `{n − 1}` when `n > 1`; for each
-      other candidate host with `m` streams it needs `{m + 1}` and `{m}` when
-      `m > 0`. That is exactly `placement._delta_total`'s requirement — a move
-      is priced at `rate_h(n)`, `rate_h(n − 1)`, `rate_h(m)` and
-      `rate_h(m + 1)`, so a fleet that satisfies this contract cannot answer
-      `no_curve` for a pair that can actually occur.
-    * `missing[host][model]` is the sorted list of required levels the **merged**
-      curve (`host.curve(model=model)`, ring over store) does not have. Only
-      non-empty entries appear.
-    * `ready` is `"none"` when no candidate host has any level at all for any
-      multi-host model, `"ready"` when nothing is missing, and `"partial"`
-      otherwise.
-    * `enabled` is `placement.rebind.enabled` **and** at least one model with two
-      or more candidate hosts. When it is false, `ready` is `"none"` and the
-      reason says so — the page suppresses the banner on `enabled: false`
-      because a fleet that cannot move has nothing to calibrate.
+    * `levels` — one entry per **enabled** host, and per model that host holds
+      resident and offers (a utility model carries no thread and no decode
+      curve, so it is not listed; a model that is not loaded has no live point
+      either). The list is the levels the **merged** curve has — ring over
+      store — sorted, and may be empty: a fresh install measures as it serves.
+    * `file_error` — the store's own sentence when `curve.json` could not be
+      read. That is the one thing here an operator has to act on, and it is why
+      `ripple doctor` warns on it and on nothing else.
 
-    `reason` is one English sentence naming the first host and model that miss
-    something, the highest missing level, and the fix; it stays under 140
-    characters so a banner and a doctor line can print it whole.
-
-    Pure read: nothing is written, nothing is logged, and the answer is cheap
-    enough for the 2 s `/healthz` poll — one `curve()` per (host, model) pair
-    that is a candidate, and only while rebinding is on.
+    No `ready`, no `missing`, no `enabled`, no advice: an informational answer
+    cannot be mistaken for a gate. Pure read, cheap enough for the 2 s
+    `/healthz` poll — one `curve()` per (host, model) pair.
     """
-    levels = max(1, int(cfg.placement.curve.levels))
-    floor = set(range(1, levels + 1))
-    rebind_on = bool(cfg.placement.rebind.enabled)
-
-    # Candidates per model: a host only counts when a request could be sent
-    # there *and* the weights are already resident (a cold load never pays).
-    candidates: dict[str, list[Any]] = {}
-    for host in fleet.hosts:
-        if not (host.cfg.enabled and host.in_pool and host.identity_ok):
+    levels: dict[str, dict[str, list[int]]] = {}
+    for host in getattr(fleet, "hosts", []):
+        if not getattr(host.cfg, "enabled", True):
             continue
-        for model, info in host.models.items():
+        per_model: dict[str, list[int]] = {}
+        for model, info in getattr(host, "models", {}).items():
             if not info.loaded or not host.model_available(model):
                 continue
             if is_utility_type(host.model_type(model)):
-                # An embedding or a reranker carries no thread and has no decode
-                # curve to price a move with — a request never asks for its
-                # `rate_h(n)`. Demanding one would keep `ready` at `partial`
-                # for ever, which is the silent dead end this issue is about
-                # (issue #210).
                 continue
-            candidates.setdefault(str(model), []).append(host)
-    multi = {model: hosts for model, hosts in candidates.items() if len(hosts) >= 2}
-
-    if not rebind_on:
-        return {"ready": "none", "enabled": False, "missing": {},
-                "reason": ("placement.rebind.enabled is false — rebinding is off, "
-                           "so no curve is needed")}
-    if not multi:
-        return {"ready": "none", "enabled": False, "missing": {},
-                "reason": ("rebinding is on, but no model is resident on two "
-                           "hosts — there is nothing to move")}
-
-    # The floor on every candidate, then the levels the current pairs demand.
-    required: dict[tuple[str, str], set[int]] = {}
-    for model, hosts in multi.items():
-        for host in hosts:
-            required.setdefault((host.cfg.name, model), set(floor))
-        for src in hosts:
-            n = int(registry.slots(src.cfg.name, model))
-            if n < 1:
-                continue
-            need_src = required.setdefault((src.cfg.name, model), set(floor))
-            need_src.add(n)
-            if n > 1:
-                need_src.add(n - 1)
-            for dst in hosts:
-                if dst is src:
-                    continue
-                m = int(registry.slots(dst.cfg.name, model))
-                need_dst = required.setdefault((dst.cfg.name, model), set(floor))
-                need_dst.add(m + 1)
-                if m > 0:
-                    need_dst.add(m)
-
-    by_name = {host.cfg.name: host
-               for hosts in multi.values() for host in hosts}
-    curves: dict[tuple[str, str], set[int]] = {}
-    missing: dict[str, dict[str, list[int]]] = {}
-    for (name, model), need in required.items():
-        have = curves.get((name, model))
-        if have is None:
-            have = {int(level) for level in by_name[name].curve(model=model)}
-            curves[(name, model)] = have
-        gap = sorted(need - have)
-        if gap:
-            missing.setdefault(name, {})[model] = gap
-
-    if not missing:
-        return {"ready": "ready", "enabled": True, "missing": {},
-                "reason": (f"every candidate host has the levels a move needs "
-                           f"for {sorted(multi)[0]} — a move can be priced")}
-
-    # Name the first host in fleet order (stable across two polls), and its
-    # first model by name, so the sentence does not jump between reads.
-    order = [host.cfg.name for host in fleet.hosts]
-    first_host = next((name for name in order if name in missing), None)
-    if first_host is None:                      # pragma: no cover - defensive
-        first_host = sorted(missing)[0]
-    first_model = sorted(missing[first_host])[0]
-    gap = missing[first_host][first_model]
-    if len(gap) > 1 and gap == list(range(gap[0], gap[-1] + 1)):
-        spec = f"{gap[0]}-{gap[-1]}"
-    else:
-        spec = ", ".join(str(level) for level in gap)
-    if gap[-1] <= levels:
-        reason = (f"{first_host} is missing levels {spec} of {levels} for "
-                  f"{first_model}; run `ripple calibrate --curve`")
-    else:
-        # A stream runs above the configured floor; "of 4" would understate
-        # what the pair needs, so the sentence names the level instead.
-        reason = (f"{first_host} is missing levels {spec} for {first_model}; "
-                  f"run `ripple calibrate --curve`")
-    if len(reason) + len(" or raise placement.curve.levels") <= 140:
-        reason += " or raise placement.curve.levels"
-
-    return {"ready": "none" if not any(curves.values()) else "partial",
-            "enabled": True, "missing": missing, "reason": reason}
+            per_model[str(model)] = sorted(int(level) for level in host.curve(model=model))
+        levels[host.cfg.name] = per_model
+    store = getattr(fleet, "curves", None)
+    error = getattr(store, "error", None) if store is not None else None
+    return {"levels": levels, "file_error": error}
 
 
 def _point_from(entry: Any) -> CurvePoint | None:

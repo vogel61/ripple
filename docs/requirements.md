@@ -1034,16 +1034,27 @@ on the target itself, because the reload it needs unloads every model there. The
 will be no fourth exception of this kind: anything beyond these three is a
 different tool, not this dashboard.
 
-**Amendment, issue #83:** the fleet card carries a **tachograph** — two lines over a
-configurable window (default 15 min): total throughput `n · rate(n)` solid,
-throughput per thread `rate(n)` dashed, distinguishable by dash pattern alone. The
-data comes from a bounded in-memory ring of 5-second buckets per (host, model), one
-hour deep, cleared on restart; `/healthz` serves the window as `hosts[].series`, one
-entry per model with `bucket_s`, `window_s`, `n`, `total` and `per_thread`. A bucket
-without a sample is `null` and the line breaks there — never interpolated. A bucket
-with `n = 0` carries **no** rate: nothing was running, so there is no per-thread rate
-to report. The series is the curve the optimizer (#80) reads; it is not persisted,
-and it adds **no** exception to the read-only rule above.
+**Amendment, issue #83:** the fleet card carries a **tachograph** — one line over a
+configurable window (default 15 min): the node's throughput, the sum over every model
+the node ran in the bucket. The per-model `n · rate(n)` is computed once in
+`ripple/stats.py`, and the sum over those totals once in `node_series`; the page adds
+nothing. The data comes from a bounded in-memory ring of 5-second buckets per (host,
+model), one hour deep, cleared on restart; `/healthz` serves the window as
+`hosts[].series`, one entry per model with `bucket_s`, `window_s`, `n`, `total` and
+`per_thread`, and the aggregate as `hosts[].series_node` with `bucket_s`, `window_s`,
+`models`, `bucket`, `n`, `total`, `partial`, `unrated_n`, `age_s` and `rate_age_s`. A
+bucket without a sample is `null` and the line breaks there — never interpolated. A
+bucket with `n = 0` carries **no** rate: nothing was running, so there is no rate to
+report. **The card shows one rate**: the node total, with the age of the measurement
+behind it and a state word — held when the rate was carried over a running generation,
+partial when a model ran that has no rate, and *working, rate unknown* when the node
+is working and no rate exists at all. There is **no per-request rate at node level**:
+`total / n` across models averages the speed of a 400 GB model with the speed of a 9B
+and describes neither. The per-request rate is served per model, read from the same
+bucket as that model's total, on the distribution tab. `hosts[].series` stays per
+model because `rate_h(n)` prices moves from it. The series is the curve the optimizer
+(#80) reads; it is not persisted, and it adds **no** exception to the read-only rule
+above.
 
 **Acceptance:** Page loads in under 200 ms, works with the network cable to the internet
 pulled, and the model table matches

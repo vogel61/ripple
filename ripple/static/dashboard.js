@@ -133,6 +133,12 @@ function fillShell() {
   for (const el of shellNodes('data-i18n')) el.textContent = t(el.getAttribute('data-i18n'));
   for (const el of shellNodes('data-i18n-html')) el.innerHTML = t(el.getAttribute('data-i18n-html'));
   for (const el of shellNodes('data-i18n-aria')) el.setAttribute('aria-label', t(el.getAttribute('data-i18n-aria')));
+  /* Der Glossar-Knopf trägt die gewählte Sprache in den `href` (#226): die
+     Seite wird vom Server gerendert und kann `localStorage['ripple_lang']`
+     nicht sehen, `?lang=` ist der einzige Weg, ihr die Sprache zu sagen. Die
+     Shell behält `/glossary` als Ziel, damit der Link ohne Skript aufgeht. */
+  const gloss = $('glossLink');
+  if (gloss && gloss.setAttribute) gloss.setAttribute('href', '/glossary?lang=' + lang);
   if (document.documentElement && document.documentElement.setAttribute) {
     document.documentElement.setAttribute('lang', lang);
   }
@@ -440,7 +446,6 @@ const SRC = {
   slots:        '/healthz → hosts[].thread_slots',
   max_threads:  '/healthz → hosts[].max_threads',
   target_share: '/healthz → hosts[].target_share',
-  relative_load: '/healthz → hosts[].relative_load',
   rtt:          '/healthz → hosts[].rtt_ms',
   tps:          '/healthz → hosts[].metrics[<model>].tg_tps, /config → hosts[].tg_tps',
   samples:      '/healthz → hosts[].metrics[<model>].tg_samples',
@@ -458,8 +463,8 @@ const SRC = {
   tps_m:        '/healthz → models[].hosts[].tg_tps',
   tps_cap:      '/config → hosts[].tg_tps (AS-6 calibration, a property of the machine)',
   share_t:      '/healthz → threads.target_share',
-  share_a:      '/healthz → threads.actual_share',
-  delta:        'computed from threads.actual_share − target_share',
+  share_a:      '/healthz → threads.model_share',
+  delta:        'computed from threads.model_share − target_share',
   slots_total:  '/healthz → threads.registry, hosts[].max_threads',
   k_req:        '/stats → requests_total',
   k_ok:         '/stats → requests_ok',
@@ -507,7 +512,7 @@ const SRC = {
   restart_supervised: '/healthz → restart.supervised, restart.supervisor',
   restart_inflight: '/healthz → restart.inflight (sum of hosts[].inflight), restart.hosts',
   restart_delay: '/healthz → restart.delay_seconds',
-  /* 2.1 Auslastung je Host (issue #33). Die Zustände sind gemessen: ein Aufruf
+  /* 2.1 Last (Knoten, API, Modelle) (#33). Die Zustände sind gemessen: ein Aufruf
      von /admin/api/activity je Knoten und Probe-Takt, jeder Takt genau ein
      Zustand. Die Arbeit kommt aus dem `usage` der Antwort, `client` aus RIPPLEs
      eigener Uhr. */
@@ -529,6 +534,15 @@ const SRC = {
   load_no_usage: '/healthz → load.total.requests_without_usage',
   load_cross:   "GET /admin/api/usage?range=today per node → totals (the node's own SQLite)",
   load_by_token: '/healthz → load.keys[] and load.keys_total (the client-key name, never the token)',
+  /* 2.1 trägt seit #240 drei Tabellen: je Knoten, je API-Schlüssel, je Modell.
+     Jede nennt ihre Quelle in der Unterzeile — die Modelltabelle summiert zwei
+     Zähler je Knoten und liest die Rate aus demselben Bucket wie die
+     Verteilung. */
+  load_by_host: '/healthz → load.hosts[] and load.total (oMLX usage, summed per node)',
+  load_by_model: '/healthz → hosts[].requests_by_model, hosts[].work_by_model; the rate: hosts[].series[].total',
+  load_tokens: '/healthz → hosts[].tokens_by_model (the `total_tokens` the node reported, summed)',
+  load_requests_model: '/healthz → hosts[].requests_by_model (the served window, summed over the nodes)',
+  load_tok_s: '/healthz → hosts[].series[].total (one 5 s bucket, summed over the nodes)',
   /* 7 Knoten (issue #71). Jede Zahl der Vorschau kommt aus der Antwort des
      Trockenlaufs, der dieselben zwei Aufrufe macht wie das Hinzufügen —
      deshalb steht dort der Endpunkt und nicht oMLX: was die Seite zeigt, ist
@@ -920,15 +934,9 @@ function renderBanners(h) {
   const out = [];
   if (!caps.eviction_guard) out.push(t('banner.no_guard'));
   if (!caps.identity) out.push(t('banner.no_identity'));
-  /* #210: a fleet can be healthy and still unable to move a thread — every
-     number on the page is fine, all traffic sits on one node, and the reason
-     lives in the log. The banner is that reason on the page. `enabled: false`
-     is a choice, and `ready: 'ready'` is the working state: neither gets a
-     banner, because neither has anything to explain. */
-  const mig = h.migration;
-  if (mig && mig.enabled && mig.ready !== 'ready') {
-    out.push(t('banner.migration', {reason: mig.reason}));
-  }
+  /* #218: the readiness banner is gone. A move is priced from the levels the
+     fleet has or takes, so an incomplete curve is not a finding and there is
+     nothing for the operator to fix — `h.migration` is not read any more. */
   for (const w of (h.warnings || [])) out.push(w);
   return out.map(b => '<div class="banner">' + esc(b) + '</div>').join('');
 }
@@ -1005,39 +1013,60 @@ function hostSeries(x) {
 
 /* Die zwei Reihen eines Eintrags, auf eine Länge gebracht. Keine Arithmetik:
    `total` und `per_thread` sind, was der Vertrag liefert; ein fehlender oder
-   unbrauchbarer Wert wird `null` — und `null` heißt „hier ist keine Probe“. */
+   unbrauchbarer Wert wird `null` — und `null` heißt „hier ist keine Probe“.
+   `held` ist keine dritte Reihe, sondern eine Marke auf `total` (issue #219):
+   ein Punkt, dessen Rate aus der letzten Messung gehalten wurde, weil ein Strom
+   noch läuft. Er ist gezeichnet, aber nicht hier gemessen — der Readout sagt
+   das mit `~`, die Zelle mit einem Wort. */
 function seriesRows(entry) {
   const e = entry || {};
   const total = Array.isArray(e.total) ? e.total : [];
   const per = Array.isArray(e.per_thread) ? e.per_thread : [];
+  const counts = Array.isArray(e.n) ? e.n : [];
+  const mark = Array.isArray(e.held) ? e.held : [];
   const len = Math.max(total.length, per.length);
   const at = (arr, i) => (isNum(arr[i]) ? arr[i] : null);
   return {
     total: Array.from({length: len}, (_, i) => at(total, i)),
     per_thread: Array.from({length: len}, (_, i) => at(per, i)),
+    /* Issue #227: `n` is the divisor of `per_thread` — the number of streams in
+       this bucket (`derive_total`: `total = n · per_thread`). It is read here
+       and nowhere recomputed, so the tooltip names the same factor the service
+       divided by. */
+    n: Array.from({length: len}, (_, i) => at(counts, i)),
+    held: Array.from({length: len}, (_, i) => mark[i] === true),
   };
 }
 
-/* Die zwei Raten der Kurve als Zahl (#145) — aus **demselben** Eintrag, den
-   `sparkline()` zeichnet, und aus **demselben Bucket**. Die zwei Zellen der
-   Karte und die zwei Linien können damit nicht auseinanderlaufen; das war der
-   Grund, sie nicht aus `metrics` (Modellrate) zu bauen.
+/* The node's throughput, as the payload serves it (#237). One number for the
+   whole node: `series_node.total` is the sum over every model the node ran in
+   the bucket. The per-request rate is **not** here — `total / n` across models
+   averages a 400 GB DeepSeek with a 9B Qwen and describes neither, so it lives
+   in the distribution where the model has a name.
 
-   Der Bucket ist der letzte mit einer `total`-Probe, und beide Reihen werden
-   dort gelesen. `lastNum()` je Reihe war der naheliegende Weg und der falsche:
-   im Leerlauf steht `total` auf 0,0, während `per_thread` in diesem Bucket
-   `null` ist — die Zellen zeigten dann „0,0" neben „23,9" aus einem 20 s alten
-   Bucket, und die Karte widersprach sich selbst. `null` heißt: keine Probe,
-   nicht 0. */
+   The bucket is `series_node.bucket`: the newest bucket that carries **any**
+   sample. Never a backward scan for the newest numeric total — that skips a
+   bucket in which the node demonstrably worked and no rate exists, and the
+   card would print an older number (or "no measurement since the restart" on a
+   node whose only traffic is a first generation). A `null` total in that
+   bucket is the state, not a hole to look past.
+
+   `age_s` is the age of the newest sample of any kind (the age of a `0.0`
+   total, which is a measurement of "nothing ran"); `rate_age_s` is the age of
+   the rate behind a positive total, measured, not ticked. Both come from the
+   one digest the row was built with. */
 function liveRates(x) {
-  const entry = hostSeries(x);
-  if (!entry) return null;
-  const rows = seriesRows(entry);
-  let i = rows.total.length - 1;
-  while (i >= 0 && !isNum(rows.total[i])) i--;
+  const node = x && x.series_node;
+  if (!node || !Array.isArray(node.total)) return null;
+  const i = isNum(node.bucket) ? node.bucket : -1;
   if (i < 0) return null;
-  return {total: rows.total[i], per_thread: rows.per_thread[i],
-          window: entry.window_s, model: entry.model, bucket: i};
+  /* A missing array and a `null` at that index are the same answer here: no
+     value in this bucket. `0` is a value (`n = 0`, `total = 0.0`). */
+  const at = arr => (Array.isArray(arr) && isNum(arr[i]) ? arr[i] : null);
+  return {total: at(node.total), n: at(node.n), unrated_n: at(node.unrated_n),
+          partial: Array.isArray(node.partial) ? node.partial[i] === true : false,
+          bucket: i, age_s: node.age_s, rate_age_s: node.rate_age_s,
+          window: node.window_s, models: node.models};
 }
 
 /* One row as a path. A `null` is not a sample — but not every `null` is a gap:
@@ -1090,14 +1119,21 @@ function seriesPath(values, x, y) {
    number was not measured at this x position. A longer run is a probe that did
    not happen: there the line tears, so `—`. At the edge of the row (before the
    first or after the last sample) no segment is drawn — no number there either,
-   instead of inventing one. */
-function seriesValueAt(rows, index, hold) {
+   instead of inventing one.
+
+   A measured bucket can still be `held` (issue #219): `total` carries the last
+   measured rate while one long stream runs, and the payload's `held[i]` says so.
+   The number is there — the line draws it — and the mark says it was carried
+   over, which is exactly what `~` already means. */
+function seriesValueAt(rows, index, hold, flags) {
   const list = Array.isArray(rows) ? rows : [];
   const i = Number(index);
   if (!isFinite(i) || i < 0 || i !== Math.floor(i) || i >= list.length) {
     return {value: null, held: false};
   }
-  if (isNum(list[i])) return {value: list[i], held: false};
+  if (isNum(list[i])) {
+    return {value: list[i], held: !!(Array.isArray(flags) && flags[i] === true)};
+  }
   const bridge = isNum(hold) && hold >= 0 ? Math.floor(hold) : SPARK_HOLD;
   /* Der ganze Lauf um diesen Bucket, nicht nur die Nachbarn: erst seine Länge
      entscheidet, ob der Stift oben bleibt oder absetzt. */
@@ -1142,12 +1178,23 @@ function seriesDots(values, x, y) {
   return d;
 }
 
-/* Geometrie: eine gemeinsame lineare Skala von 0 bis zum höchsten Wert des
-   Fensters (beide Reihen), y nach oben. `max` geht mit zurück, damit ein Test
-   die gezeichneten Punkte gegen die Zahlen des Vertrags rechnen kann. */
+/* Geometrie: eine lineare Skala von 0 bis zum höchsten Wert des Fensters, y
+   nach oben. **Eine** Reihe seit #237 — die Karte zeichnet die Summe des
+   Knotens (`series_node.total`), nicht mehr zwei Raten eines Modells. `max`
+   geht mit zurück, damit ein Test die gezeichneten Punkte gegen die Zahlen des
+   Vertrags rechnen kann. */
 function seriesGeom(entry) {
   const rows = seriesRows(entry);
-  const nums = rows.total.concat(rows.per_thread).filter(isNum);
+  /* Issue #237: the node aggregate has no `held` array — `partial` carries both
+     causes (a rate carried over, and a model that ran without one). For the
+     readout they mean the same thing, and it is what `held` meant before: this
+     point is not a clean measurement of this bucket. The mark travels with the
+     number, so the glossary's `~` stays true. */
+  if (Array.isArray(entry && entry.partial)) {
+    rows.held = Array.from({length: rows.total.length},
+                           (_, i) => entry.partial[i] === true);
+  }
+  const nums = rows.total.filter(isNum);
   const max = nums.length ? Math.max.apply(null, nums) : 0;
   const span = Math.max(1, rows.total.length - 1);
   const base = SPARK_H - SPARK_FLOOR;
@@ -1158,11 +1205,7 @@ function seriesGeom(entry) {
   const x = i => sparkX(i, span);
   return {
     total: seriesPath(rows.total, x, scale),
-    per_thread: seriesPath(rows.per_thread, x, scale),
-    dots: {
-      total: seriesDots(rows.total, x, scale),
-      per_thread: seriesDots(rows.per_thread, x, scale),
-    },
+    dots: seriesDots(rows.total, x, scale),
     /* `span` geht mit zurück: der Zeiger rechnet seinen Bucket aus genau dieser
        Zahl (Anzahl Buckets − 1) und nicht aus der Kartenbreite. `hold` ebenso:
        der Readout brückt mit derselben Konstante, mit der der Pfad zeichnet. */
@@ -1220,16 +1263,18 @@ function sparkIndex(clientX, rect, span) {
    readings in one column, and with `tabular-nums` the header does not shift by
    four digits when the pointer crosses a gap. A run of three or more empty
    buckets (a lost tick, an absent node) stays `—` — exactly where the line
-   tears. `0` would never do: it would be the clock as a result. */
-const sparkValue = (rows, i, hold) => {
-  const v = seriesValueAt(rows, i, hold);
+   tears. `0` would never do: it would be the clock as a result. A held rate
+   (issue #219) carries the same `~`: the number is real, the measurement behind
+   it is older than the bucket. */
+const sparkValue = (rows, i, hold, flags) => {
+  const v = seriesValueAt(rows, i, hold, flags);
   return isNum(v.value) ? (v.held ? '~' : '') + nf(v.value, 1) : '—';
 };
 
 function sparkReadout(g, i) {
   const hold = g && isNum(g.hold) ? g.hold : SPARK_HOLD;
-  return {total: sparkValue(g && g.rows.total, i, hold),
-          per_thread: sparkValue(g && g.rows.per_thread, i, hold)};
+  const flags = g && g.rows ? g.rows.held : null;
+  return {total: sparkValue(g && g.rows.total, i, hold, flags)};
 }
 
 /* Nach einer Zustandsänderung wird die Flotte neu gezeichnet: `apply()`
@@ -1278,49 +1323,57 @@ document.addEventListener('pointermove', sparkMove);
 document.addEventListener('pointerout', ev => { if (!ev.relatedTarget) sparkHoverClear(); });
 window.addEventListener('blur', sparkHoverClear);
 
-/* Der Block: eine Kopfzeile (Einheit links, die zwei Linien in der Mitte, das
-   Fenster rechts) und die Zeichnung darunter — 14 px Kopf + 34 px Fläche.
+/* Der Block: eine Kopfzeile (Einheit links, die Linie in der Mitte, das Fenster
+   rechts) und die Zeichnung darunter — 14 px Kopf + 46 px Fläche.
 
    Der Rahmen steht **immer** (issue #96). Vorher kam für einen Knoten ohne
    `series` ein leerer String zurück: nach einem Neustart verschwand der Block
    und die Karte wurde kürzer — „solche Dynamik ist nicht gut für das GUI". Ein
    Knoten mit 0, mit 1 und mit 200 Proben hat jetzt dieselbe Geometrie; was
-   fehlt, ist Tinte, nicht Höhe. Steht keine Probe im Fenster, sagt das eine
-   Zeile in der Fläche — in der Sprache der Seite, aus dem Katalog. Die Zeile
-   ist absolut positioniert und kann die Höhe deshalb nicht bewegen; sie liegt
-   über der 34-px-Fläche, deren unterer Rand 6 px über dem Blockende sitzt
-   (`.spark{padding:0 0 6px}`). */
+   fehlt, ist Tinte, nicht Höhe.
+
+   Seit #237 zeichnet der Block **eine** Linie: die Summe des Knotens aus
+   `series_node.total`. Ein Bucket ohne Rate ist eine Lücke, keine Marke — der
+   Block ist `role="img"` mit einem `aria-label` und trägt keinen Tooltip, eine
+   Zustandsmarke wäre dort unerklärt; der Zustand gehört in die Zelle darüber.
+   Was der Block sagen muss, ist der Unterschied zwischen „nichts gemessen" und
+   „gemessen, aber keine Rate": ein Knoten, der arbeitet und noch keine Rate
+   hat, ist nicht leer. Deshalb `fleet.series_no_rate`, sobald das Fenster
+   Proben trägt und keine numerische Summe; `fleet.series_empty` bleibt für ein
+   wirklich leeres Fenster. Dieselbe Wahl trifft das `aria-label`. */
 function sparkline(x) {
-  const entry = hostSeries(x);
-  const g = entry ? seriesGeom(entry) : null;
+  const node = x && x.series_node;
+  const g = node && Array.isArray(node.total) ? seriesGeom(node) : null;
   const drawn = !!(g && g.points);
-  const win = windowLabel(entry ? entry.window_s : null);
-  const empty = t('fleet.series_empty');
-  /* Dieselben zwei Zahlen wie die Zellen darüber, aus demselben Bucket (#145):
-     der Vorleser soll nicht hören, was die Karte nicht zeigt. */
-  const rates = liveRates(x);
+  const win = windowLabel(node ? node.window_s : null);
+  /* „Proben, aber keine Rate": irgendein Bucket hat ein numerisches `n`, und
+     keiner eine numerische Summe. Nur dann ist `series_no_rate` die Wahrheit. */
+  const sampled = !!(g && g.rows.n.some(isNum));
+  const empty = t(sampled && !drawn ? 'fleet.series_no_rate' : 'fleet.series_empty');
+  /* Eine Zahl, ein Zustandswort, ein Alter — dieselben Worte wie in der Zelle
+     (#237): der Vorleser soll nicht hören, was die Karte nicht zeigt. */
+  const state = rateState(x);
   const shown = v => (isNum(v) ? nf(v, 1) : '—');
   const aria = drawn
-    ? x.name + ': ' + t('fleet.series_total') + ' ' + shown(rates && rates.total) +
-      ' tok/s · ' + t('fleet.series_per_thread') + ' ' + shown(rates && rates.per_thread) +
-      ' tok/s · ' + win
+    ? x.name + ': ' + t('fleet.series_total') + ' ' + shown(state.live && state.live.total) +
+      ' tok/s · ' + state.sub + ' · ' + win
     : x.name + ': ' + empty;
-  /* Steht der Zeiger auf dieser Karte? Dann tragen die zwei Legendenmarken die
-     Zahl ihres Buckets, und in der Fläche steht das Fadenkreuz. Ohne Probe im
-     Block gibt es nichts zu zeigen — dann bleibt die Legende, wie sie ist. */
+  /* Steht der Zeiger auf dieser Karte? Dann trägt die Legendenmarke die Zahl
+     ihres Buckets, und in der Fläche steht das Fadenkreuz. Ohne Probe im Block
+     gibt es nichts zu zeigen — dann bleibt die Legende, wie sie ist. */
   const at = drawn && sparkHover && sparkHover.key === x.name ? sparkHover.i : null;
   const ro = at === null ? null : sparkReadout(g, at);
-  const line = (cls, d) => d
-    ? '<path class="spark-line ' + cls + '" d="' + d + '" vector-effect="non-scaling-stroke"></path>'
+  const line = d => d
+    ? '<path class="spark-line total" d="' + d + '" vector-effect="non-scaling-stroke"></path>'
     : '';
-  const dot = (cls, d) => d
-    ? '<path class="spark-dot ' + cls + '" d="' + d + '" fill="none" stroke-width="5"' +
+  const dot = d => d
+    ? '<path class="spark-dot total" d="' + d + '" fill="none" stroke-width="5"' +
       ' stroke-linecap="round" vector-effect="non-scaling-stroke"' +
-      ' style="stroke:' + (cls === 'total' ? 'var(--load)' : 'var(--fg-3)') + '"></path>'
+      ' style="stroke:var(--load)"></path>'
     : '';
-  /* Die Marke behält ihr Muster (durchgezogen/gestrichelt) und bekommt die Zahl
-     daneben; die Wörter sind dieselben wie ohne Zeiger, damit der Kopf beim
-     Hovern nicht umbricht. `tabular-nums` hält die Breite beim Wandern ruhig. */
+  /* Die Marke behält ihr Muster und bekommt die Zahl daneben; das Wort ist
+     dasselbe wie ohne Zeiger, damit der Kopf beim Hovern nicht umbricht.
+     `tabular-nums` hält die Breite beim Wandern ruhig. */
   const key = (cls, label, v) =>
     '<span class="spark-key"><span class="sw ' + cls + '"></span>' + esc(label) +
     (v === null ? '' : '<b class="spark-v">' + esc(v) + '</b>') + '</span>';
@@ -1333,13 +1386,11 @@ function sparkline(x) {
           <span class="spark-unit">tok/s</span>
           <span class="spark-leg">
             ${key('solid', t('fleet.series_total'), ro ? ro.total : null)}
-            ${key('dash', t('fleet.series_per_thread'), ro ? ro.per_thread : null)}
           </span>
           <span class="spark-win">${esc(win)}</span>
         </div>
         <svg class="spark-plot" viewBox="0 0 ${SPARK_W} ${SPARK_H}" preserveAspectRatio="none" data-span="${g ? g.span : 1}" aria-hidden="true" focusable="false">${drawn
-          ? line('total', g.total) + line('per_thread', g.per_thread) +
-            dot('total', g.dots.total) + dot('per_thread', g.dots.per_thread) + cross
+          ? line(g.total) + dot(g.dots) + cross
           : ''}</svg>${drawn ? '' : `
         <span class="spark-empty" style="position:absolute;left:0;right:0;bottom:0;height:${SPARK_H}px;display:flex;align-items:center;justify-content:center;font-size:var(--t-xs);color:var(--fg-3);pointer-events:none">${esc(empty)}</span>`}
       </div>`;
@@ -1461,21 +1512,29 @@ function lockedOn(h, name) {
   return out.sort();
 }
 
-/* Die Reihenfolge der Gründe ist die des Endpunkts (job → thread → lock): der
+/* Die Reihenfolge der Gründe ist die des Endpunkts (job → Anfrage → lock): der
    Tooltip nennt den Grund, der zuerst absagen würde, damit die Seite nie eine
-   andere Ursache verspricht als die Antwort nennt. `force=1` übergeht den
-   Thread, nie den Lock — das ist der Unterschied zwischen „warten" und
-   „entsperren", und er steht in beiden Tooltips. */
+   andere Ursache verspricht als die Antwort nennt. `force=1` übergeht die
+   laufende Anfrage, nie den Lock — das ist der Unterschied zwischen „warten"
+   und „entsperren", und er steht in beiden Tooltips.
+
+   Gezählt wird `inflight`, nicht `thread_slots` (issue #220): eine *gebundene*
+   Konversation ist keine laufende Arbeit. Sie hält ihren Slot für die TTL, ihre
+   Antwort ist längst gesendet, und ein Ladevorgang kostet ihr nur den
+   Prefix-Cache, den sie beim nächsten Zug ohnehin neu aufbaut. Auf `thread_slots`
+   blieb der Knopf auf einer ruhenden Flotte dauerhaft aus (gemessen: beide
+   Knoten `thread_slots 1`, `inflight 0`, Thread untätig) — der Betreiber konnte
+   einen Knoten nicht kalibrieren, auf dem nichts läuft. */
 function calButton(x, h) {
   const locked = lockedOn(h, x.name);
-  const held = (x.thread_slots || 0) > 0;
+  const running = (x.inflight || 0) > 0;
   const busy = !!calibBusy[x.name];
   const why = busy ? t('fleet.cal_busy')
-            : held ? t('fleet.cal_held')
+            : running ? t('fleet.cal_held')
             : locked.length ? t('fleet.cal_locked', {models: locked.join(', ')})
                             : t('fleet.cal_ready');
   return `<button class="btn" data-node="${esc(x.name)}" onclick="calibrate('${esc(x.name)}')"` +
-         `${busy || held || locked.length ? ' disabled' : ''} title="${esc(why)}">` +
+         `${busy || running || locked.length ? ' disabled' : ''} title="${esc(why)}">` +
          `${esc(t('fleet.calibrate'))}</button>`;
 }
 
@@ -1590,27 +1649,19 @@ function maintControl(x, keyed) {
       </div>`;
 }
 
-/* Die relative Last neben dem Gewicht (issue #80, Variante 3). Das Gewicht ist
-   die Absicht des Optimierers, die Last die Wirklichkeit: `1 − aktuelle Rate /
-   Einzelstrom-Rate`, also der Anteil der Einzelstrom-Rate, der gerade verloren
-   geht. Sie steht in derselben Unterzeile wie das Gewicht, weil die Karte bei
-   1440 px keinen Platz für eine weitere Zeile hat (der Fahrtenschreiber hat ihn
-   verbraucht) — die Zahl steht neben der Zahl, auf die sie sich bezieht.
-   Hier steht nur die Zahl: in einer Viertel-Karte sind zwei Wörter in jeder
-   Sprache zu breit (griechisch 171 px bei 150 px Platz). Das Wort trägt der
-   Tooltip der Zelle (`metric(['slots', …, 'relative_load'])` nennt beide), die
-   Erklärung `tip.relative_load`. Die zwei Prozentzahlen sind damit nicht
-   selbsterklärend — der Tooltip ist der Ort, an dem das Wort steht.
-   `null` heißt **nicht gemessen**, nicht 0: eine fehlende Messung ist keine
-   Aussage über die Maschine, eine 0 wäre eine. Der Tooltip geht über denselben
-   Layer wie jeder andere (`data-tip`), nicht über `title` — ein natives Title
-   neben dem Layer wären zwei Kästen. */
-function relLoad(x) {
-  if (!isNum(x.relative_load))
-    return '<span class="rel none" data-tip="' + esc(t('fleet.not_measured') + '  ' +
-      t('common.source') + ': ' + SRC.relative_load) + '">—</span>';
-  const v = nf(clamp(x.relative_load, 0, 1) * 100, 0);
-  return '<span class="rel">' + esc(t('fleet.relative_load', {v: v})) + '</span>';
+/* The load sentence of the slots cell (#224). `relative_load` is the share of
+   the node's own single-stream rate that is lost right now: 1 − current rate /
+   single-stream rate. 0 % means it still runs at its solo speed; a missing
+   value is **not measured**, not 0 — a missing measurement is no statement
+   about the machine, a 0 would be one. The number used to sit in the
+   sub-label beside the target share, where two different quantities (`Ziel
+   60 %`, a routing target, and `16 %`, a current loss) read as
+   target-versus-actual of one quantity. The cell keeps one figure — slots held
+   / slots allowed — and this sentence carries the load together with what it
+   means, so the number is explained where it is read. */
+function slotLoad(x) {
+  if (!isNum(x.relative_load)) return t('fleet.slots_load_none');
+  return t('fleet.slots_load', {v: nf(clamp(x.relative_load, 0, 1) * 100, 0)});
 }
 
 /* Das Alter der Messung in der Einheit, in der man es liest (issue #80). Rohe
@@ -1670,23 +1721,92 @@ const routableNow = r => !!r && (r.phase === 'pp' || (r.routable !== undefined
   : r.dispatch !== false && r.loaded === true));
 
 /* The measured curve of one node (#210): the concurrency levels it has a decode
-   rate for. A contiguous run reads as a range (`1–4`), a gap as a list
-   (`1, 3`), and an empty list as the dash every empty cell uses — "no level" is
-   not a zero. Sorted and deduplicated here because the cell is a summary: the
+   rate for. A run of three or more levels reads as a range (`1–5`), a run of one
+   or two stays as numbers (`1, 3`), and an empty list as the dash every empty
+   cell uses — "no level" is not a zero. Three, not two: `3–4` is no shorter than
+   `3, 4` and reads as a value range, which is the mistake #222 fixed once
+   already. Sorted and deduplicated here because the cell is a summary: the
    payload already promises a sorted list, and a cell that repeated a level
    would read as a second measurement. */
 function curveLevels(levels) {
   const v = Array.from(new Set((levels || []).filter(isNum))).sort((a, b) => a - b);
   if (!v.length) return '—';
-  return v[v.length - 1] - v[0] === v.length - 1
-    ? v[0] + '–' + v[v.length - 1]
-    : v.join(', ');
+  const parts = [];
+  let start = v[0];
+  let prev = v[0];
+  for (let i = 1; i <= v.length; i += 1) {
+    const cur = v[i];
+    if (i < v.length && cur === prev + 1) { prev = cur; continue; }
+    /* more than two in a row — a two-level run would gain nothing */
+    parts.push(prev - start >= 2 ? start + '–' + prev
+      : (start === prev ? String(start) : start + ', ' + prev));
+    start = cur;
+    prev = cur;
+  }
+  return parts.join(', ');
+}
+
+/* Does this node have a measured curve at all? The levels outlive a restart,
+   the series ring does not, so the two cells below answer different questions
+   (#223): with a curve but no series, "no measurement" would read as a property
+   of the node instead of "nothing since the process started". */
+function hasCurve(x) {
+  return Array.isArray(x && x.curve_levels) && x.curve_levels.length > 0;
+}
+
+/* The one rate of the card (#237): the number, one word that says what it is,
+   and its age. Five states, and the word follows the number — never the other
+   way round, so a dash is never dressed up as a measurement.
+
+   | total  | n    | word                                   |
+   |--------|------|----------------------------------------|
+   | null   | null | `series_since_restart` / `series_empty` |
+   | null   | > 0  | `rate_busy_unknown`                     |
+   | number | —    | `rate_unrated` when `unrated_n > 0`     |
+   | number | —    | `rate_held` when `partial` and no unrated |
+   | number | —    | none — the age is the whole sub-line    |
+
+   The age is `ageText()`, the page's one formatter: `now` up to five seconds,
+   then s/min/h/d. A raw `{s} s` entry would put `vor 720 s` under a rate that
+   is twelve minutes old. `rate_age_s` belongs to a positive total (the age of
+   the measurement behind it), `age_s` to `0.0` (the age of the sample that
+   says "nothing ran"). A `null` age drops the age and keeps the word. */
+function rateState(x) {
+  const live = liveRates(x);
+  const rated = !!(live && isNum(live.total));
+  const kind = !rated
+    ? (live && isNum(live.n) && live.n > 0 ? 'busy' : 'empty')
+    : (isNum(live.unrated_n) && live.unrated_n > 0 ? 'unrated'
+      : (live.partial ? 'held' : 'plain'));
+  const word = kind === 'empty'
+    ? (hasCurve(x) ? t('fleet.series_since_restart') : t('fleet.series_empty'))
+    : kind === 'busy' ? t('fleet.rate_busy_unknown')
+      : kind === 'unrated' ? t('fleet.rate_unrated')
+        : kind === 'held' ? t('fleet.rate_held') : '';
+  const sec = !rated ? null : (live.total > 0 ? live.rate_age_s : live.age_s);
+  const age = isNum(sec) ? ageText(sec) : null;
+  /* A word and an age, or one of them; a state with neither still says
+     something, and `ageText(null)` is `fleet.no_sample`. */
+  const sub = [word, age].filter(Boolean).join(' · ') || ageText(null);
+  return {live: live, rated: rated, kind: kind, word: word, age: age, sub: sub};
+}
+
+/* The age of the curve (#223): `hosts[].curve_measured_at` is the newest
+   `measured_at` among the levels in force, ISO 8601, `null` when there is no
+   curve. `pageNow()` is the clock the page counts against, so a browser with a
+   skewed clock still reads the age right. `null` — no curve, or a level the
+   store has not stamped yet — leaves the sub-line empty; `—` already says why. */
+function curveAgeOf(x) {
+  const at = x && x.curve_measured_at;
+  if (typeof at !== 'string' || !at) return null;
+  const parsed = Date.parse(at);
+  if (!isFinite(parsed)) return null;
+  return Math.max(0, pageNow() - parsed / 1000);
 }
 
 function renderFleet(h) {
   const keyed = !!adminKey();
   return (h.hosts || []).map(x => {
-    const live = liveRates(x);
     const cache = cacheOf(x);
     const split = threadSplit(h, x.name);
     const loaded = (x.models_loaded || []).length;
@@ -1699,36 +1819,31 @@ function renderFleet(h) {
       ? '<span class="site-warn">⚠ ' + esc(t('fleet.site_mismatch',
           {declared: x.site, derived: x.site_derived || '?'})) + '</span>'
       : '';
-    /* Die zwei Raten des Fahrtenschreibers als Zellen (#145): links pro Thread,
-       rechts die Summe. Beide kommen aus `liveRates()` — derselbe Eintrag, den
-       `sparkline()` zeichnet, damit Zelle und Linie nie zwei Zahlen nennen.
-       Der Tip nennt die Rechnung aus vorhandenen Wörtern (`total ÷ inflight`,
-       `Σ per thread`) statt aus einem neuen Katalogsatz; `flip` öffnet ihn nach
-       links, weil die zwei Zellen am rechten Kartenrand stehen. */
-    const rateCell = which => {
-      const v = live ? live[which] : null;
-      /* Zwei feste Ids statt einer zusammengesetzten Kennung: der i18n-Scan
-         liest Literale, ein Präfix sähe wie ein fehlender Katalogeintrag aus. */
-      const lbl = which === 'total' ? t('fleet.series_total') : t('fleet.series_per_thread');
-      const formula = which === 'total'
-        ? 'Σ ' + t('fleet.series_per_thread')
-        : t('fleet.series_total') + ' ÷ ' + t('fleet.inflight');
-      const tip = lbl + ' = ' + formula + '  ' +
-        t('common.source') + ': /healthz → hosts[].series[].' + which;
-      /* #150: hier stand `windowLabel(entry.window_s)` — „15 min" unter einem
-         Wert, der der **letzte** Bucket ist (`liveRates` nimmt den letzten
-         nicht-leeren Punkt). Das las sich als Viertelstundenmittel, das
-         nirgends gerechnet wird. Das Fenster gehört an die Linie, wo es steht
-         (`spark-win`); die Zelle sagt jetzt, was der Wert ist: der aktuelle. */
-      return '<div class="metric tip cell flip rate rate-' + (which === 'total' ? 't' : 'p') +
-        '" data-tip="' + esc(tip) + '">' +
-        '<div class="metric-lbl">' + esc(lbl) + '</div>' +
-        '<div class="metric-val num">' +
-          (isNum(v) ? nf(v, 1) + '<span class="den"> tok/s</span>' : '—') + '</div>' +
-        '<div class="metric-sub">' +
-          esc(live ? t('fleet.rate_now') : t('fleet.series_empty')) + '</div>' +
-        '</div>';
-    };
+    /* Die eine Rate der Karte (#237): die Summe des Knotens, ihr Alter und ein
+       Wort, das sagt, was die Zahl ist. Die Rate je Anfrage ist von der Karte
+       verschwunden — `total / n` über Modelle hinweg mittelt ein DeepSeek mit
+       einem Qwen und beschreibt keins von beiden; sie steht in der Verteilung,
+       wo das Modell einen Namen hat. `flip` öffnet den Tip nach links, weil die
+       Zelle am rechten Kartenrand steht. */
+    const state = rateState(x);
+    /* Der Zustand trägt seinen eigenen Satz; `n` steht **nur** im Tip („eine
+       dritte Nebenläufigkeitszahl neben `inflight` und `Thread-Slots` wäre die
+       Verwirrung, nicht das Heilmittel"), und das Alter steht dort, wo es
+       gelesen wird — in der Unterzeile. */
+    const why = state.kind === 'busy' ? t('fleet.rate_busy_unknown_tip')
+      : state.kind === 'unrated' ? t('fleet.rate_unrated_tip')
+        : state.kind === 'held' ? t('fleet.rate_held_tip') : '';
+    const when = state.age && isNum(state.live && state.live.n)
+      ? t('fleet.rate_when', {age: state.age, n: nf(state.live.n, 1)}) : '';
+    const rateTip = [why, when,
+      t('common.source') + ': /healthz → hosts[].series_node'].filter(Boolean).join('\n');
+    const rateCell = '<div class="metric tip cell flip rate rate-t"' +
+      ' data-tip="' + esc(rateTip) + '">' +
+      '<div class="metric-lbl">' + esc(t('fleet.series_total')) + '</div>' +
+      '<div class="metric-val num">' +
+        (state.rated ? nf(state.live.total, 1) + '<span class="den"> tok/s</span>' : '—') + '</div>' +
+      '<div class="metric-sub">' + esc(state.sub) + '</div>' +
+      '</div>';
     const metric = (keys, label, value, sub, flip, more, cls) =>
       cell(keys, '<div class="metric-lbl">' + label + '</div>' +
                  '<div class="metric-val num">' + value + '</div>' +
@@ -1755,6 +1870,16 @@ function renderFleet(h) {
        One figure in the cell, the sentence in the tooltip — same rule as every
        other cell here. */
     const levels = Array.isArray(x.curve_levels) ? x.curve_levels : [];
+    /* How old the levels are (#223). The cell said `1–4 parallel` and left the
+       sub-line empty while the two rate cells next to it said "no measurement";
+       the age is what turns the two into one state: the levels are a
+       measurement from before the restart, the series is the one since it. No
+       curve and no stamp leave the line empty — the value is `—` and
+       `fleet.no_sample` says the rest. */
+    const curveAge = curveAgeOf(x);
+    const curveSub = isNum(curveAge)
+      ? esc(t('fleet.curve_measured', {age: ageText(curveAge)}))
+      : '';
     /* `world_size` stays null until oMLX starts the deployment (the plan's
        "cluster, not loaded yet"), and the declared member list is the count
        then: "one model across — machines" would read as a defect instead of
@@ -1815,23 +1940,36 @@ function renderFleet(h) {
         ${metric(['inflight', 'max_inflight', 'spill'], esc(t('fleet.inflight')),
                  nf(x.inflight) + '<span class="den"> / ' + nf(x.max_inflight) + '</span>',
                  esc(t('fleet.spill_from', {v: nf(x.spill_threshold)})))}
-        ${metric(['slots', 'max_threads', 'target_share', 'relative_load'], esc(t('fleet.slots')),
+        ${metric(['slots', 'max_threads', 'target_share'], esc(t('fleet.slots')),
                  nf(x.thread_slots) + '<span class="den"> / ' + nf(x.max_threads) + '</span>',
-                 esc(t('fleet.target', {v: nf((x.target_share || 0) * 100, 0)})) + ' · ' + relLoad(x),
+                 esc(t('fleet.target', {v: nf((x.target_share || 0) * 100, 0)})),
                  false,
-                 /* The split lives in the tooltip (#93): the cell is one figure
-                    (slots used / slots available) in a 150 px box, and a second
-                    number there breaks the layout in half the languages. */
-                 t('fleet.slots_split', {active: nf(split.active), idle: nf(split.idle),
-                                         silent: nf(split.silent)}))}
+                 /* The cell's own sentence (#224), after the glossary: what the
+                    cell is, what the target means, and the current load with
+                    its meaning. The target share and the relative load are two
+                    different quantities — putting both in the sub-label made
+                    them read as target-versus-actual of one. The split stays
+                    the last line (#93): the cell is one figure in a 150 px box,
+                    and a second number there breaks the layout in half the
+                    languages. */
+                 t('fleet.slots_what', {used: nf(x.thread_slots), max: nf(x.max_threads),
+                                        target: nf((x.target_share || 0) * 100, 0)}) +
+                 '\n' + slotLoad(x) +
+                 '\n' + t('fleet.slots_split', {active: nf(split.active), idle: nf(split.idle),
+                                                silent: nf(split.silent)}))}
         ${metric(['curve_levels'], esc(t('fleet.curve')),
-                 esc(curveLevels(levels)),
-                 levels.length ? '' : esc(t('fleet.no_sample')))}
+                 /* #222: `1–4` alone read as a value range ("the curve lies
+                    between 1 and 4") instead of as the levels measured. The
+                    unit says which — the same `.den` span `tok/s` and `×2`
+                    already carry. */
+                 esc(curveLevels(levels)) + (levels.length
+                   ? '<span class="den"> ' + esc(t('fleet.curve_unit')) + '</span>'
+                   : ''),
+                 levels.length ? curveSub : esc(t('fleet.no_sample')))}
         ${metric(['rtt'], 'RTT',
                  nf(x.rtt_ms, 1) + '<span class="den"> ms</span>',
                  esc(t('fleet.probe', {host: x.name})), true)}
-        ${rateCell('per_thread')}
-        ${rateCell('total')}
+        ${rateCell}
         ${metric(['cache'], esc(t('fleet.cache')),
                  cache ? nf(cache.tokens) +
                    (cache.prompt === null ? '' : '<span class="den"> / ' + nf(cache.prompt) + '</span>')
@@ -2377,6 +2515,31 @@ function distNote(key, work, wantWork) {
    DOM-Stub rendert den Block einzeln) — die Regel selbst bleibt in `distKey`. */
 let distConfig = null;
 
+/* The two rates of one (host, model) pair, from **one** bucket (#237): the
+   newest bucket in which this model's entry on this host carries a `total`.
+   Reading each column from its own last-numeric bucket recreates the defect
+   the one-bucket rule was introduced for — `0.0` beside `23.9` out of a 20 s
+   old bucket, on one row.
+
+   `hostSeries()` is not the source here: it resolves the **card's** model (the
+   one with the most samples), and a model block knows its own id. Three
+   answers, and the row says which: no entry at all, an entry with samples but
+   no rate anywhere in the window, or the two numbers. `per_thread === null`
+   renders `—`, never `0`. */
+function modelRates(host, model) {
+  const list = host && Array.isArray(host.series) ? host.series : [];
+  const entry = list.filter(e => e && e.model === model)[0] || null;
+  if (!entry) return null;
+  const total = Array.isArray(entry.total) ? entry.total : [];
+  const per = Array.isArray(entry.per_thread) ? entry.per_thread : [];
+  const mark = Array.isArray(entry.held) ? entry.held : [];
+  let i = total.length - 1;
+  while (i >= 0 && !isNum(total[i])) i--;
+  if (i < 0) return {total: null, per_thread: null, held: false, bucket: -1};
+  return {total: total[i], per_thread: isNum(per[i]) ? per[i] : null,
+          held: mark[i] === true, bucket: i};
+}
+
 function renderDist(h, s, c) {
   const cfg = c || distConfig;
   const th = h.threads || {};
@@ -2430,7 +2593,64 @@ function renderDist(h, s, c) {
     return '<div class="dist-block dist-note dist-solo">' + esc(t('dist.empty')) + '</div>';
   }
 
-  return withWork.map(m => {
+  /* Die Flotte als **eigener Block** über den Modellen (#238, umgebaut am
+     08.12.2026). Vorher stand hier ein Satz mit zwei Prozentpaaren in fester
+     Reihenfolge — `Ist 66,7 % / 33,3 %` — ohne einen einzigen Knotennamen. Bei
+     zwei Knoten errät man die Zuordnung, bei fünf nicht; und die Klammer
+     „3 von 40 Slots" davor ließ das Ziel wie eine Slot-Rechnung aussehen, obwohl
+     es `host.weight / total_weight` ist und mit den Slots nichts zu tun hat.
+     Jetzt trägt sie dasselbe Raster wie jeder Modellblock: eine Zeile je Knoten,
+     jede Zahl unter ihrer Beschriftung, in derselben Schriftgröße — die Zahl, die
+     die Platzierung steuert, ist keine Fußnote. */
+  const fleetBlock = (() => {
+    const hosts = h.hosts || [];
+    const act = th.actual_share || {};
+    const tgt = th.target_share || {};
+    const fleetTip = t('dist.fleet_tip') + '  ' + t('common.source') +
+      ': /healthz → threads.actual_share, threads.target_share';
+    const noRate = t('dist.fleet_no_rate') + '  ' + t('common.source') +
+      ': /healthz → threads.actual_share, threads.target_share';
+    const rows = hosts.map(x => {
+      const a = act[x.name], tShare = tgt[x.name] ?? 0;
+      const hasA = isNum(a);
+      const reqs = (h.models || []).reduce((acc, m) => acc + reqOf(m, x.name), 0);
+      const track = hasA
+        ? `<span class="dtrack">${hostStripe(x)}<i class="a" style="width:${(a * 100).toFixed(1)}%"></i><i class="tk" style="left:${(tShare * 100).toFixed(1)}%"></i></span>`
+        : '<span class="dist-why">' + esc(t('dist.no_warm_thread')) + '</span>';
+      const d = a - tShare;      // Bruch wie in den Modellzeilen, `signed` rechnet in Prozent
+      return `
+        <div class="dist-row tip" data-tip="${esc(fleetTip)}">
+          <span class="dist-host" title="${esc(x.name)}">${esc(x.name)}</span>
+          ${track}
+          <span class="dval num tip drate" data-tip="${esc(noRate)}">—</span>
+          <span class="dval num tip drate" data-tip="${esc(noRate)}">—</span>
+          <span class="dval num tip dreq" data-tip="${esc(t('dist.requests_tip') + '  ' + t('common.source') + ': /stats → by_host[].requests')}">${nf(reqs)}</span>
+          <span class="dval plain">${T('share_t', pct(tShare), true)}</span>
+          <span class="dval">${hasA ? pct(a) : '—'}</span>
+          <span class="dval">${hasA ? `<span class="delta ${Math.abs(d) > 0.1 ? 'off' : 'on'}">${signed(d)}</span>` : '—'}</span>
+        </div>`;
+    }).join('');
+    return `
+      <div class="dist-block dist-fleet" data-key="__fleet">
+        <div class="dist-head">
+          <span class="dist-name tip" data-tip="${esc(fleetTip)}">${esc(t('sec.fleet'))}</span>
+          <span class="dist-count">${T('slots_total', esc(t('dist.slots', {a: nf(total), b: nf(slotsTotal)})))}</span>
+        </div>
+        <div class="dist-cols" aria-hidden="true">
+          <span class="dc"><b>${esc(t('dist.th_node'))}</b><span class="key">${esc(t('dist.th_node_sub'))}</span></span>
+          <span class="dc"><b>${esc(t('dist.th_share'))}</b><span class="key">${esc(t('dist.th_share_sub'))}</span></span>
+          <span class="dc num tip drate" data-tip="${esc(noRate)}"><b>${esc(t('dist.th_rate'))}</b></span>
+          <span class="dc num drate"><b>${esc(t('fleet.series_per_thread'))}</b><span class="key">÷ n</span></span>
+          <span class="dc num tip" data-tip="${esc(t('dist.requests_tip') + '  ' + t('common.source') + ': /stats → by_host[].requests')}"><b>${esc(t('dist.th_req'))}</b><span class="key">${esc(t('dist.th_req_sub', {n: nf(win)}))}</span></span>
+          <span class="dc num"><b>${esc(t('dist.th_target'))}</b><span class="key">${esc(t('dist.th_target_sub'))}</span></span>
+          <span class="dc num"><b>${esc(t('dist.th_actual'))}</b><span class="key">%</span></span>
+          <span class="dc num"><b>${esc(t('dist.th_delta'))}</b><span class="key">${esc(t('dist.th_delta_sub'))}</span></span>
+        </div>
+        ${rows}
+      </div>`;
+  })();
+
+  return fleetBlock + withWork.map(m => {
     const threadsHere = m.hosts.reduce((a, x) => a + (x.threads || 0), 0);
     /* Welche Währung dieser Block spricht (D5/D5b) und, für `requests`, der
        Nenner: alle Anfragen dieses Modells im Fenster über die Knoten; für
@@ -2453,7 +2673,15 @@ function renderDist(h, s, c) {
         (x.threads || 0) > 0 || reqOf(m, x.host) > 0)
       .sort((a, b) => (order.get(a.host) ?? 9) - (order.get(b.host) ?? 9)).map(x => {
       const tShare = (th.target_share || {})[x.host] ?? 0;
-      const aShare = (th.actual_share || {})[x.host] ?? 0;
+      /* Der Ist-Anteil dieses **Modells** (#238). Der Slot gehört dem Knoten,
+         aber die Frage des Blocks ist, wie dieses Modell verteilt ist — vorher
+         stand hier der Anteil der ganzen Flotte, und ein Modell mit 2:0 las
+         50:50, sobald die Flotte zufällig 20:20 stand. `model_share` rechnet mit
+         demselben Decay wie die Platzierung; `actual_share` bleibt der Rückfall
+         für einen älteren Payload. */
+      const perModel = (th.model_share || {})[m.id] || {};
+      const aShare = isNum(perModel[x.host]) ? perModel[x.host]
+        : ((th.actual_share || {})[x.host] ?? 0);
       const reqs = reqOf(m, x.host);
       const work = workOf(m, x.host);
       /* Der Ist-Anteil kommt aus der Währung des Blocks: bei `slots` aus dem
@@ -2507,14 +2735,52 @@ function renderDist(h, s, c) {
         ? `<span class="delta ${Math.abs(d) > 0.1 ? 'off' : 'on'}"
             data-tip="${esc(deltaTip)}">${signed(d)}</span>`
         : '—';
+      /* Die zwei Raten dieses Modells auf diesem Knoten (#237), aus **einem**
+         Bucket: die Summe aus `total`, die Rate je Anfrage aus `per_thread`
+         desselben Index. Ein fehlender Eintrag und ein Fenster ohne Rate sind
+         zwei verschiedene Antworten, und der Tip nennt die richtige; `—` ist
+         keine 0. Die Marke `~` reist mit der Zahl — eine Zeile hat keine
+         Unterzeile, also trägt der Tip den Grund (gehalten, geschätzt). */
+      const rates = modelRates(byName.get(x.host), m.id);
+      const rateWhy = !rates ? t('fleet.no_sample')
+        : !isNum(rates.total) ? t('fleet.series_no_rate') : '';
+      const srcRate = t('common.source') + ': /healthz → hosts[].series[].';
+      const rateTxt = rates && isNum(rates.total)
+        ? (rates.held ? '~' : '') + nf(rates.total, 1) : '—';
+      const perTxt = rates && isNum(rates.per_thread)
+        ? (rates.held ? '~' : '') + nf(rates.per_thread, 1) : '—';
+      const rateTip = [rateWhy, t('dist.th_rate_sub'),
+        srcRate + 'total'].filter(Boolean).join('\n');
+      const perTip = [rateWhy,
+        t('fleet.series_per_thread') + ' = ' + t('fleet.series_total') + ' ÷ n',
+        srcRate + 'per_thread, n = hosts[].series[].n'].filter(Boolean).join('\n');
+      /* Die Zeile trägt beide Zahlen auch dann, wenn die zwei Spalten unter
+         700 px ausgeblendet sind: dort ist kein Platz für sie, aber der Hinweis
+         ist keiner. */
+      const rowTip = [rateWhy || (t('fleet.series_total') + ' ' + rateTxt + ' tok/s · ' +
+          t('fleet.series_per_thread') + ' ' + perTxt),
+        srcRate + 'total, per_thread'].join('\n');
+      /* Unter 820 px sind die zwei Rate-Spalten ausgeblendet (#237) — sechs Spuren
+         passen, acht nicht. Ein Tooltip ist dort aber keine Auskunft: man muss auf
+         eine Stelle tippen, die keinen eigenen Tip hat, und die versteckten Zellen
+         sind mit `display:none` gar nicht mehr zu treffen (am Telefon gemessen,
+         08.12.2026: 24 von 24 Raten-Zellen unsichtbar, der Zeilen-Tip nur über die
+         Knoten-Zelle erreichbar). Die zwei Zahlen bekommen deshalb eine eigene
+         Zeile unter der Modellzeile: im DOM immer vorhanden, bei breitem Fenster
+         `display:none`, wo die Spalten stehen. */
+      const rateLine = rateWhy || (t('fleet.series_total') + ' ' + rateTxt +
+        ' tok/s · ' + t('fleet.series_per_thread') + ' ' + perTxt);
       return `
-        <div class="dist-row">
+        <div class="dist-row tip" data-tip="${esc(rowTip)}">
           <span class="dist-host" title="${esc(x.host)}">${esc(x.host)}</span>
           ${track}
-          <span class="dval num tip" data-tip="${esc(reqTip)}">${nf(reqs)}</span>
+          <span class="dval num tip drate" data-tip="${esc(rateTip)}">${rateTxt}</span>
+          <span class="dval num tip drate" data-tip="${esc(perTip)}">${perTxt}</span>
+          <span class="dval num tip dreq" data-tip="${esc(reqTip)}">${nf(reqs)}</span>
           <span class="dval plain">${T('share_t', pct(tShare), true)}</span>
           <span class="dval">${actual}</span>
           <span class="dval">${delta}</span>
+          <span class="drate-line">${esc(rateLine)}</span>
         </div>`;
     }).join('');
 
@@ -2537,8 +2803,10 @@ function renderDist(h, s, c) {
           <span class="dc"><b>${esc(t(key === 'requests' ? 'dist.th_share_requests'
                                             : key === 'work' ? 'dist.th_share_work'
                                                              : 'dist.th_share'))}</b><span class="key">${esc(t('dist.th_share_sub'))}</span></span>
+          <span class="dc num tip drate" data-tip="${esc(t('dist.th_rate_sub') + '  ' + t('common.source') + ': /healthz → hosts[].series[].total')}"><b>${esc(t('dist.th_rate'))}</b></span>
+          <span class="dc num drate"><b>${esc(t('fleet.series_per_thread'))}</b><span class="key">÷ n</span></span>
           <span class="dc num tip" data-tip="${esc(reqTip)}"><b>${esc(t('dist.th_req'))}</b><span class="key">${esc(t('dist.th_req_sub', {n: nf(win)}))}</span></span>
-          <span class="dc num"><b>${esc(t('dist.th_target'))}</b><span class="key">%</span></span>
+          <span class="dc num"><b>${esc(t('dist.th_target'))}</b><span class="key">${esc(t('dist.th_target_sub'))}</span></span>
           <span class="dc num"><b>${esc(t('dist.th_actual'))}</b><span class="key">%</span></span>
           <span class="dc num"><b>${esc(t('dist.th_delta'))}</b><span class="key">${esc(t('dist.th_delta_sub'))}</span></span>
         </div>
@@ -2693,9 +2961,10 @@ async function threadDelete(btn) {
 
 const repaintThreads = () => { if (last) apply('threads', renderThreads(last.h)); };
 
-/* ── 2.1 Auslastung je Host (issue #33) ───────────────────────────────────── */
+/* ── 2.1 Last (Knoten, API, Modelle) (#33, #208, #240) ───────────────────── */
 /* Was die Knoten getan haben, seit RIPPLE läuft — nicht was RIPPLE ihnen
-   geschickt hat. Zwei kompakte Tabellen übereinander:
+   geschickt hat. Drei kompakte Tabellen untereinander, und die Sektion heißt
+   seit #240 nach allen drei:
 
    (a) Zeit: fünf *exklusive* Zustände je Knoten. Jeder Probe-Takt (10 s) wird
        genau einem zugeordnet, also addieren sie sich auf das abgetastete
@@ -2707,6 +2976,9 @@ const repaintThreads = () => { if (last) apply('threads', renderThreads(last.h))
        bis zum letzten Byte. Die beiden stehen nebeneinander und nicht
        untereinander, weil sie verschiedene Dinge messen: was der Client gewartet
        hat, ist nicht die Zeit, die der Knoten gearbeitet hat.
+   (c) Je Aufrufer (#208) und je Modell (#240): dieselben Zähler über dieselbe
+       Antwort, nur anders geschnitten — jede Antwort hat einen Autor und ein
+       Modell. Kein Balken in beiden: die Zeit ist eine des Knotens.
 
    Darunter die eigene Zählung der Knoten (SQLite, `range=today`) als
    Gegenprobe: die Lücke zur RIPPLE-Zählung ist der Verkehr, der an RIPPLE
@@ -2900,8 +3172,12 @@ function renderLoad(h) {
      Die erste Kopfzelle ist ein Parameter, seit es zwei Arbeitstabellen gibt
      (#208): die Knotentabelle nennt den Knoten, die Schlüsseltabelle den
      Schlüssel. Dieselben 96 px in beiden, damit die drei Zahlenspalten
-     untereinander stehen und nicht um 4 px gegeneinander verrutschen. */
-  const head = (labelId, cells) => '<thead><tr><th style="width:96px"><span class="th-main">' +
+     untereinander stehen und nicht um 4 px gegeneinander verrutschen. Seit
+     #240 ist auch die Breite ein Parameter: die Modelltabelle nennt ein
+     Modell (`DeepSeek-V4.1-Flash-1017-oQ4e-mtp`), und 96 px sind die Breite
+     eines Knotennamens, nicht die einer Modell-id. */
+  const head = (labelId, cells, width) => '<thead><tr><th style="width:' +
+    (width || '96px') + '"><span class="th-main">' +
     esc(t(labelId)) + '</span></th>' + cells + '</tr></thead>';
   /* Kopfzelle: Kürzel oben, Einheit darunter (#37). Die Einheiten sind Symbole
      (`s`, `Tok`) wie `h`/`min` in `loadDur` — sie werden nicht übersetzt.
@@ -2969,22 +3245,162 @@ function renderLoad(h) {
   const keyRows = keys.map(row => workRow(row, 'key',
     row.name === null ? t('load.no_key') : row.name,
     row.name === null ? 'nokey' : row.name, false)).join('');
-  /* Die Beschriftung trägt den Tooltip mit der Quelle: `keys` ist eine zweite
-     Zahlengruppe über derselben Antwort, und „woher kommt das?" ist bei einer
-     Tabelle ohne Balken die erste Frage. Sie sitzt auf `.dist-note`, der
-     Kleinschrift, die der Block schon für die Gegenprobe benutzt — eine eigene
-     Klasse gäbe es nur mit einer zweiten Regel im Style Sheet, und die
-     Kleinschrift dieses Blocks ist bereits benannt. `load-tokens` ist der
-     Anker für die Messungen: zwei Tabellen derselben Bauform in einem Block
-     lassen sich sonst nur über die Reihenfolge unterscheiden. */
+  /* Die Unterzeile einer Tabelle (#240): seit die Sektion drei Tabellen trägt,
+     ist keine von ihnen mehr der Titel der Sektion — jede nennt in einer Zeile,
+     was sie zeigt. Sie sitzt auf `.dist-note`, der Kleinschrift, die der Block
+     schon für die Gegenprobe benutzt — eine eigene Klasse gäbe es nur mit einer
+     zweiten Regel im Style Sheet, und die Kleinschrift dieses Blocks ist bereits
+     benannt. Der Tooltip trägt die Quelle: bei einer Tabelle ohne Balken ist
+     „woher kommt das?" die erste Frage, und `load-tokens`/`load-models` sind
+     die Anker für die Messungen — drei Tabellen derselben Bauform in einem
+     Block lassen sich sonst nur über die Reihenfolge unterscheiden. */
+  const note = (id, tipKey, more) => '<div class="dist-note tip" data-tip="' +
+    esc(tipText(tipKey)) + '">' + esc(t(id)) + (more ? ' · ' + more : '') + '</div>';
   const keyTable = keys.length
-    ? '<div class="dist-note tip" data-tip="' + esc(tipText('load_by_token')) + '">' +
-      esc(t('load.by_token')) + '</div>' +
+    ? note('load.by_token', 'load_by_token') +
       '<table class="load-work load-tokens">' +
       head('load.th_token',
            LOAD_WORK.map(col => th(col.id, LOAD_UNIT[col.unit], col.tip)).join('')) +
       '<tbody>' + keyRows +
       workRow(ld.keys_total || {}, 'key', t('load.total'), 'total', true) +
+      '</tbody></table>'
+    : '';
+
+  /* ── Die dritte Tabelle: die Last je Modell (#240) ────────────────────────
+     Der Betreiber hat für 2.1 nach einer Last-Statistik je Modell gefragt. Die
+     Zahlen dafür liegen im Payload und werden hier nur summiert:
+     `hosts[].requests_by_model` und `hosts[].work_by_model` über dasselbe
+     Fenster wie die zwei Tabellen darüber, die Rate aus `hosts[].series[]` —
+     denselben Buckets, die die Verteilung liest.
+
+     Was es **nicht** gibt und was deshalb nicht in der Tabelle steht: PTK und
+     CTK getrennt je Modell. `_work_by_model` (`proxy.py`) summiert die vom
+     Knoten gemeldete `total_tokens`; wie viel davon Prompt und wie viel
+     Completion war, weiß niemand je Modell. Die Spalte heißt deshalb `Tokens`
+     und nicht zwei Spalten, die es nur je Knoten gibt — eine Aufteilung wäre
+     eine erfundene Zahl. Aus demselben Grund steht hier kein Balken: Leerlauf,
+     Laden, Prefill und Decode sind Zustände eines **Knotens** über die Zeit
+     (siehe die Schlüsseltabelle oben), und eine Aufteilung von Knoten-Zeit auf
+     ein Modell gäbe es nur als Schätzung. Die Rate ist die einzige
+     Zeitaussage, die je Modell gemessen wird; sie steht als Zahl da, und die
+     Unterzeile nennt das Alter ihres Buckets.
+
+     Summe über die Knoten statt einer Zeile je (Modell, Knoten): die Frage des
+     Blocks ist, welches Modell die Last trägt, und ein Modell läuft auf beiden
+     Knoten — zwei Zeilen je Modell wären zwei halbe Antworten. Die Buckets
+     sind absolut zeitgeschnitten (`stats.bucket_index`), also liegt Index i auf
+     jedem Knoten im selben 5-s-Fenster: die Rate ist die Summe **eines**
+     Buckets über die Knoten, keine Summe über verschiedene Zeitpunkte. Ein
+     Modell ohne Anfragen im Fenster bekommt keine Zeile — abwesend, nicht 0,
+     dieselbe Regel wie in der Verteilung. */
+  const fleetHosts = (h && h.hosts) || [];
+  const seriesOf = host => (Array.isArray(host && host.series) ? host.series : []);
+  const entryOf = (host, model) =>
+    seriesOf(host).filter(e => e && e.model === model)[0] || null;
+  /* Ein Bucket für die ganze Spalte, nicht je Zeile der neueste eigene: zwei
+     Zahlen aus zwei Buckets nebeneinander wären zwei Zeitpunkte in einer
+     Spalte. `bucket` ist der neueste Index, den irgendein Modell auf irgendeinem
+     Knoten mit einer Rate trägt; die Zeilen darunter lesen denselben Index. */
+  let buckets = 0, bucket = -1, bucketS = 0;
+  fleetHosts.forEach(host => seriesOf(host).forEach(entry => {
+    const totals = Array.isArray(entry.total) ? entry.total : [];
+    if (totals.length > buckets) buckets = totals.length;
+    if (!bucketS) bucketS = Number(entry.bucket_s || 0);
+    for (let i = totals.length - 1; i >= 0; i--) {
+      if (isNum(totals[i])) { if (i > bucket) bucket = i; break; }
+    }
+  }));
+  const byModel = new Map();
+  const modelRow = id => {
+    let row = byModel.get(id);
+    if (!row) {
+      row = {id: id, requests: 0, tokens: 0, counted: false,
+             rate: 0, rated: false, held: false};
+      byModel.set(id, row);
+    }
+    return row;
+  };
+  fleetHosts.forEach(host => {
+    const reqs = (host && host.requests_by_model) || {};
+    Object.keys(reqs).forEach(id => {
+      const n = Number(reqs[id] || 0);
+      if (!(n > 0)) return;                  // abwesend, nicht 0
+      modelRow(id).requests += n;
+    });
+  });
+  /* `tokens_by_model`, nicht `work_by_model`: die Arbeitsreihe zählt nur
+     Embedding und Rerank (das ist ihr Zweck im Arbeitsanteil), die Lasttabelle
+     listet die Chat-Modelle und stand deshalb bei jedem von ihnen auf `—`. */
+  fleetHosts.forEach(host => {
+    const tokens = (host && host.tokens_by_model) || {};
+    Object.keys(tokens).forEach(id => {
+      if (!byModel.has(id)) return;          // nur Modelle mit Anfragen im Fenster
+      const row = byModel.get(id);
+      row.tokens += Number(tokens[id] || 0);
+      row.counted = true;                    // ein Knoten hat Tokens gemeldet
+    });
+  });
+  if (bucket >= 0) {
+    byModel.forEach(row => fleetHosts.forEach(host => {
+      const entry = entryOf(host, row.id);
+      if (!entry) return;
+      const totals = Array.isArray(entry.total) ? entry.total : [];
+      if (isNum(totals[bucket])) { row.rate += Number(totals[bucket]); row.rated = true; }
+      const marks = Array.isArray(entry.held) ? entry.held : [];
+      if (marks[bucket] === true) row.held = true;
+    }));
+  }
+  /* Alter des Buckets, aus dem die Rate stammt: der neueste Index ist der
+     laufende Bucket, jeder Schritt nach links einer mehr. Ohne Rate gibt es
+     kein Alter und keine Zahl im Text. */
+  const rateAge = bucket >= 0 && buckets > bucket
+    ? (buckets - 1 - bucket) * (bucketS || 5) : null;
+  const modelRows = Array.from(byModel.values()).sort((a, b) =>
+    (b.tokens - a.tokens) || (b.requests - a.requests) ||
+    (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const modelRate = row => !row.rated ? '—'
+    : (row.held ? '~' : '') + nf(row.rate, 1);
+  const modelCells = row =>
+    '<td class="num">' + T('load_requests_model', loadValue(row.requests, 'n')) + '</td>' +
+    '<td class="num">' + T('load_tokens', row.counted ? loadValue(row.tokens, 'mtok') : '—') +
+    '</td>' +
+    '<td class="num">' + T('load_tok_s', modelRate(row)) + '</td>';
+  /* Die Summenzeile: RQ und Tokens sind Summen der Zeilen (wie `keys_total`
+     über der Schlüsseltabelle). Die Rate ist es nur, wenn jede Zeile eine hat;
+     fehlt einem Modell die Rate, obwohl es lief, ist die Summe eine untere
+     Schranke und trägt `≥` — dieselbe Auszeichnung wie `~` für eine
+     übernommene Rate, und beide stehen im Tooltip der Spalte. */
+  const modelTotal = modelRows.reduce((a, row) => ({
+    requests: a.requests + row.requests,
+    tokens: a.tokens + (row.counted ? row.tokens : 0),
+    counted: a.counted || row.counted,
+    rate: a.rate + (row.rated ? row.rate : 0),
+    rated: a.rated || row.rated,
+    held: a.held || row.held,
+    lower: a.lower || !row.rated,
+  }), {requests: 0, tokens: 0, counted: false, rate: 0, rated: false,
+       held: false, lower: false});
+  const modelTable = modelRows.length
+    ? note('load.by_model', 'load_by_model',
+           rateAge === null ? '' : esc(t('load.bucket_age', {t: loadDur(rateAge)}))) +
+      '<table class="load-work load-models">' +
+      head('load.th_model', [
+        th('load.requests', LOAD_UNIT.n, 'load_requests_model'),
+        th('load.tokens', LOAD_UNIT.mtok, 'load_tokens'),
+        th('dist.th_rate', '', 'load_tok_s'),
+      ].join(''), '200px') +
+      '<tbody>' + modelRows.map(row =>
+        '<tr data-key="model-' + esc(row.id) + '"><td title="' + esc(row.id) + '">' +
+        esc(row.id) + '</td>' + modelCells(row) + '</tr>').join('') +
+      '<tr class="group-start" data-key="model-total"><td>' + esc(t('load.total')) +
+      '</td><td class="num">' + T('load_requests_model', loadValue(modelTotal.requests, 'n')) +
+      '</td><td class="num">' +
+      T('load_tokens', modelTotal.counted ? loadValue(modelTotal.tokens, 'mtok') : '—') +
+      '</td><td class="num">' +
+      T('load_tok_s', !modelTotal.rated ? '—'
+        : (modelTotal.lower ? '≥' : '') + (modelTotal.held ? '~' : '') +
+          nf(modelTotal.rate, 1)) +
+      '</td></tr>' +
       '</tbody></table>'
     : '';
 
@@ -3012,9 +3428,13 @@ function renderLoad(h) {
       '   ·   ' + esc(t('load.total')) + ' ' + triple(cross.total || {}) + '</div>'
     : '';
 
-  /* Zwei Spalten (#40): der Balken braucht die Breite, die Arbeitstabelle nicht.
-     Untereinander war der Block 1400 px breit für drei Zahlen je Knoten; auf
-     schmalen Fenstern (≤ 900 px) steht beides wieder untereinander. */
+  /* Der Balken über die volle Breite, die drei Tabellen als **Reihe von
+     Gleichrangigen** darunter (#240, umgebaut 08.12.2026). Vorher standen sie
+     gestapelt in einer schmalen rechten Spalte neben einem 135 px hohen Balken:
+     links 590 px Nichts, rechts 723 px Tabelle. Die drei Tabellen schneiden
+     dieselbe Last auf drei Arten — Knoten, Schlüssel, Modell —, also stehen sie
+     nebeneinander und nicht hintereinander; der Balken ist eine Zeitreihe und
+     will die Breite, die ihm die Spalte vorher wegnahm. */
   return `
     <div class="load-split">
       <div class="load-main">
@@ -3022,11 +3442,15 @@ function renderLoad(h) {
         <div class="load-legendrow">${loadLegend()}${idleToggle}</div>
       </div>
       <div class="load-side">
-        <table class="load-work">
-          ${head('dist.th_node', LOAD_WORK.map(col => th(col.id, LOAD_UNIT[col.unit], col.tip)).join(''))}
-          <tbody>${workRows}</tbody>
-        </table>
-        ${keyTable}
+        <div class="load-tbl">
+          ${note('load.by_host', 'load_by_host')}
+          <table class="load-work">
+            ${head('dist.th_node', LOAD_WORK.map(col => th(col.id, LOAD_UNIT[col.unit], col.tip)).join(''))}
+            <tbody>${workRows}</tbody>
+          </table>
+        </div>
+        ${keyTable ? '<div class="load-tbl">' + keyTable + '</div>' : ''}
+        ${modelTable ? '<div class="load-tbl">' + modelTable + '</div>' : ''}
       </div>
     </div>
     <div class="log-foot">
@@ -3834,10 +4258,23 @@ async function calibrate(name) {
   }
   const models = (plan && plan.models) || [];
   const evicts = (plan && plan.evicts) || [];
+  /* Die gebundenen Konversationen, deren Prefix-Cache der Ladevorgang kostet
+     (issue #220): der GET nennt sie unter `threads`, gelesen aus derselben
+     Registry, aus der auch die Absage des Endpunkts kommt. Sie sind der Preis,
+     den die Kalibrierung zahlt, ohne dass der Knoten beschäftigt ist — ohne
+     diese Zeile entscheidet der Betreiber über einen Preis, den ihm niemand
+     genannt hat. */
+  const bound = (cur && cur.threads) || [];
+  const heldNames = bound.map(th => th.key).join(', ');
+  const heldLine = bound.length === 1
+    ? t('calib.confirm_held_one', {list: heldNames})
+    : bound.length ? t('calib.confirm_held_many', {n: nf(bound.length), list: heldNames})
+                   : '';
   const what = models.length ? t('calib.confirm_loads', {list: models.join(', ')}) : '';
   const risk = evicts.length ? t('calib.confirm_evicts', {list: evicts.join(', ')})
                              : t('calib.confirm_nothing');
-  const msg = t('calib.confirm', {node: name, what: what, risk: risk, now: now});
+  const msg = t('calib.confirm', {node: name, what: what, risk: risk,
+                                  held: heldLine, now: now});
   if (!window.confirm(msg)) return;
 
   // 3. start the job
@@ -5490,15 +5927,18 @@ globalThis.RIPPLE = {
      den eine Karte zeichnet — die Tests rechnen die gezeichneten Punkte gegen
      die Zahlen des Vertrags, statt ein Bild zu beurteilen. */
   sparkline, hostSeries, seriesRows, seriesPath, seriesDots, seriesGeom, windowLabel,
-  seriesValueAt,
+  seriesValueAt, liveRates,
+  /* Die eine Rate der Karte (#237): ihr Zustand (Zahl, Wort, Alter) und die
+     zwei Raten einer Verteilungszeile aus einem Bucket. */
+  rateState, modelRates,
   /* Der Zeiger auf der Kurve (#102): der Index aus einer Zeigerposition, der
      Readout eines Buckets und der Zustand, den ein Patch mitnehmen muss. */
   sparkIndex, sparkReadout, sparkValue, sparkX, sparkHoverSet, sparkHoverClear, sparkMove,
   get sparkHover() { return sparkHover; },
   SPARK_W, SPARK_H, SPARK_PAD, SPARK_FLOOR, SPARK_HOLD,
-  /* Die relative Last (#80): die eine Zelle, die Gewicht und Last nebeneinander
-     setzt — der Test rendert sie gegen einen Payload mit und ohne Messung. */
-  relLoad,
+  /* The slots cell's load sentence (#224): the cell renders it against a
+     payload with and without a measurement. */
+  slotLoad,
   maintControl, maintenance, maintenanceClear, maintLine,
   policyControl, modelPolicy, policyLine, policyPath,
   lockButton, lockTip, lockPath, lockLine, modelLock, lockWarn,

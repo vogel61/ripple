@@ -65,12 +65,10 @@ CIDR_A = "192.0.2.0/24"
 CIDR_B = "172.16.60.0/24"
 
 #: What a healthy start must not write into its log. The first entry is the
-#: sentence `admin_key_gap` logs (issue #159); the second is
-#: `config.REBIND_NO_PREFILL_RATE`; the rest are the per-host and per-request
-#: failures an install that lost its keys produces.
+#: sentence `admin_key_gap` logs (issue #159); the rest are the per-host and
+#: per-request failures an install that lost its keys produces.
 FORBIDDEN_IN_LOG = (
     "host_stats: no admin key",
-    "no destination has a prefill rate",
     "models_unreadable",
     "admin_denied",
     "auth_denied",
@@ -445,11 +443,10 @@ def test_the_install_path_stop_init_start(tmp_path, capsys, monkeypatch):
         # to load silently; the start-up log has to name the field and the
         # variable instead of leaving the operator with an unexplained "".
         started["sites"][0]["name"] = "${RIPPLE_SMOKE_SITE_NAME}"
-        # A node whose cold prefill rate was measured. Without it `placement.
-        # rebind` is on with nothing to price a move against and the #81 finding
-        # ("no destination has a prefill rate") is logged on every fresh start —
-        # by design, and not the install's fault. With it, that line's absence
-        # is a statement about this install and not about the default.
+        # A node whose cold prefill rate was measured, so the rebind inventory
+        # names a priced destination. Since #218 a fleet without one is no
+        # warning either — the first move probes it — but this install is the
+        # ordinary priced case.
         started["hosts"][0]["pp_tps"] = 1200.0
         config.write_text(yaml.safe_dump(started, sort_keys=False,
                                          allow_unicode=True), encoding="utf-8")

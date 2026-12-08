@@ -9,6 +9,14 @@ binary. Whatever looks wrong in the PDF is a bug in this file or in
 
 What it does, in order:
 
+0. **Write §10 of the manual from `docs/glossary.json`** (issue #226). The
+   glossary has two readers — this PDF and the page at `/glossary` — and two
+   hand-kept copies drift within a release. So the entries live in the JSON,
+   `/glossary` renders them, and this tool generates the section's paragraphs
+   before pandoc runs. The heading and the intro line stay in the manual: they
+   are prose about the chapter, not a term. The Markdown pandoc reads is a copy
+   in the scratch directory; the file in `docs/` is not rewritten, so a build
+   never leaves `git status` dirty.
 1. **Read the manual and check its pictures.** Every `![…](images/x.png)` in
    `docs/manual-en.md` must exist under `docs/`. A missing file is a dead link in
    the PDF, and a dead link in a printed manual is a blank rectangle nobody can
@@ -47,19 +55,29 @@ from __future__ import annotations
 
 import argparse
 import base64
+import json
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 DOCS = REPO / "docs"
 SOURCE = DOCS / "manual-en.md"
+GLOSSARY = DOCS / "glossary.json"
 STYLESHEET = Path(__file__).resolve().parent / "pdf" / "manual.css"
 DEFAULT_OUT = REPO / "dist" / "ripple-manual-en.pdf"
+
+# §10's shape: the heading and the intro paragraph are the manual's, the entries
+# between them are the JSON's. Both markers are asserted, so a renamed chapter
+# stops the build instead of printing a glossary twice or not at all.
+GLOSSARY_HEADING = "## 10. Glossary"
+GLOSSARY_END = "\n---\n"            # the rule before "*Sources for this manual*"
+PROSE_WIDTH = 78                    # the manual's own wrap, kept for a readable diff
 
 # The title the PDF carries in its metadata and in Chrome's own header. It is the
 # manual's first line, repeated here because a PDF's document title is not read
@@ -141,18 +159,85 @@ def check_images(markdown: str) -> list[Path]:
     return [DOCS / ref for ref in refs]
 
 
+# ── §10: the glossary, from the JSON (issue #226) ────────────────────────────
+
+def glossary_entries(path: Path = GLOSSARY) -> list[dict]:
+    """The entries as `ripple/glossary_page.py` reads them, in the manual's order."""
+    entries = json.loads(path.read_text(encoding="utf-8"))
+    for entry in entries:
+        for key in ("term", "body", "see"):
+            if key not in entry:
+                raise SystemExit("%s: entry without %r: %r" % (path.name, key, entry))
+    return entries
+
+
+def glossary_markdown(entries: list[dict] | None = None) -> str:
+    """§10's entries as the manual writes them: one bold term, then its prose.
+
+    Wrapped at the manual's own 78 columns, so a regenerated section is the same
+    text the file already holds — a reflow would bury the content of the diff.
+    The `see` list is the page's, not the manual's: the prose already names the
+    neighbouring entries in its own words ("see **Slot**"), and a second,
+    mechanical list under every paragraph would be noise on paper.
+
+    `break_on_hyphens=False` because the comparison in
+    `tests/test_glossary.py` is word for word: a break inside `re-homed` leaves
+    `re- homed` in the normalised text and the generated section no longer
+    matches the JSON it came from (issue #228).
+    """
+    entries = glossary_entries() if entries is None else entries
+    block = "\n\n".join(textwrap.fill("**%s.** %s" % (entry["term"], entry["body"]),
+                                      width=PROSE_WIDTH, break_on_hyphens=False)
+                        for entry in entries)
+    assert block.strip(), ("%s produced an empty §10 — the glossary would vanish "
+                           "from the manual" % GLOSSARY.name)
+    return block
+
+
+def splice_glossary(markdown: str, entries: list[dict] | None = None) -> str:
+    """The manual with §10's entries replaced by the generated block.
+
+    Only the entries are replaced: the heading and the intro paragraph above
+    them, and the rule below them, are the manual's own prose and stay. A
+    heading that is gone or a section without its closing rule stops the build —
+    guessing where a section ends is how half a chapter gets deleted.
+    """
+    head, sep, tail = markdown.partition(GLOSSARY_HEADING)
+    if not sep:
+        raise SystemExit("%s has no %r heading — the glossary has nowhere to go"
+                         % (SOURCE.name, GLOSSARY_HEADING))
+    end = tail.find(GLOSSARY_END)
+    if end < 0:
+        raise SystemExit("§10 of %s does not end with a rule before the sources"
+                         % SOURCE.name)
+    section, rest = tail[:end], tail[end:]
+    intro: list[str] = []
+    for paragraph in section.split("\n\n"):
+        if paragraph.lstrip().startswith("**"):     # the first entry
+            break
+        intro.append(paragraph)
+    kept = "\n\n".join(intro).rstrip("\n")
+    return "%s%s%s\n\n%s\n%s" % (head, sep, kept, glossary_markdown(entries), rest)
+
+
 # ── markdown → one self-contained HTML file ──────────────────────────────────
 
-def build_html(pandoc: str, html_out: Path, *, timeout: int = 120) -> str:
-    """Run pandoc over the manual and return the HTML it wrote.
+def build_html(pandoc: str, html_out: Path, *, timeout: int = 120,
+               source: Path = SOURCE) -> str:
+    """Run pandoc over `source` and return the HTML it wrote.
 
     `--embed-resources` needs `--standalone`, so the file is a whole document;
     `--metadata pagetitle` sets `<title>` without making pandoc emit a title block
     (the manual already starts with its own `# RIPPLE — Operator's Manual`, and
     the template would print the heading twice).
+
+    `source` is the manual by default; a build passes the scratch copy that
+    `splice_glossary()` produced (#226), so the JSON reaches the PDF without the
+    file in `docs/` being rewritten. `--resource-path` stays `docs/`, which is
+    where the pictures are relative to the Markdown either way.
     """
     command = [
-        pandoc, str(SOURCE),
+        pandoc, str(source),
         "--from", "markdown+smart",
         "--to", "html5",
         "--standalone",
@@ -326,7 +411,12 @@ def main(argv: list[str] | None = None) -> int:
     try:
         html_path = args.html or (scratch / "manual.html")
         html_path.parent.mkdir(parents=True, exist_ok=True)
-        build_html(pandoc, html_path)
+        # §10 is generated from `docs/glossary.json` into a scratch copy (#226):
+        # the manual on disk is not touched, and the PDF still carries the same
+        # entries `/glossary` serves.
+        source_md = scratch / "manual.md"
+        source_md.write_text(splice_glossary(markdown), encoding="utf-8")
+        build_html(pandoc, html_path, source=source_md)
         render_pdf(html_path, args.out, chrome=args.chrome, scratch=scratch,
                    version=_version())
     finally:

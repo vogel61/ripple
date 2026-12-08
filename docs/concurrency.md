@@ -191,11 +191,15 @@ unique text per request so no prefix cache could answer:
 
 The M3 is 4–7× slower at prefill and only 1.4× slower at decode. Consequences:
 
-1. `hosts[].pp_tps` is now configuration, because a rebind has to price its
-   prefill (see `placement.rebind`).
+1. `hosts[].pp_tps` prices a rebind's prefill (see `placement.rebind`), but it is
+   only the first of three sources: since #218 the price falls back to the node's
+   own last cold prompt and then to a 512-token background probe, and the
+   decision says `measuring` for the one turn that takes. A configured rate is
+   still worth having — it prices the first move from the first request.
 2. `tg_tps` in `/healthz` was wrong before: it divided completion tokens by the
    whole request duration, so a long prompt made the M5 look like 15.3 tok/s. It
-   is now corrected by `prompt_tokens / pp_tps` and smoothed exponentially
+   is now corrected by `prompt_tokens / pp_tps` — the node's cold-prefill rate,
+   configured or measured — and smoothed exponentially
    (`tg_samples`), so it matches the decode measurement.
 3. Open: for prompt-heavy agent work (long tool outputs, big contexts) 3:2
    understates the difference. A workload-dependent weight — short contexts to

@@ -17,7 +17,7 @@ import httpx
 import pytest
 
 from ripple.config import DiscoveryConfig
-from ripple.hosts import HostRuntime, SeriesRing
+from ripple.hosts import PHASE_PP, HostRuntime, SeriesRing
 from ripple.stats import BUCKET_SECONDS, SERIES_BUCKETS, SERIES_WINDOW_SECONDS
 
 from tests.support import host_config, host_row, make_config, stub_model_loaded
@@ -51,6 +51,37 @@ def test_a_later_bucket_is_a_new_point_oldest_first():
     assert entry["n"] == [1, 2]
     assert entry["per_thread"] == [30.0, 20.0]
     assert entry["total"] == [30.0, 40.0]
+
+
+def test_the_ring_keeps_the_newest_sample_time():
+    """`last_at` is the ring's one clock: the newest *kept* sample (issue #237).
+
+    The aggregate's `age_s` is read from it, so it has to be the newest sample of
+    any kind — a `0` sample included, because "nothing ran" is a measurement.
+    A sample dropped for an NTP step back must not move it, and `window_of()`
+    has to name the window `digest()` actually reports, empty ring included.
+    """
+    ring = SeriesRing()
+    assert ring.last_at is None
+    assert ring.window_of() == SERIES_WINDOW_SECONDS
+
+    ring.add("m1", 1, 30.0, now=1000.0)
+    assert ring.last_at == 1000.0
+    ring.add("m1", 1, 30.0, now=1002.0)          # same bucket: still a sample
+    assert ring.last_at == 1002.0
+    ring.add("m2", 0, None, now=1010.0)          # idle model, newer sample
+    assert ring.last_at == 1010.0
+
+    ring.add("m1", 5, 30.0, now=990.0)           # clock stepped back: dropped
+    assert ring.last_at == 1010.0
+    # The dropped sample did not fold into m1's bucket 200 either: m1 has no
+    # bucket inside this 5 s window at all.
+    assert [e["model"] for e in ring.digest(5, now=1010.0)] == ["m2"]
+
+    entry = ring.digest(window_s=5, now=1010.0)[0]
+    assert ring.window_of(5) == entry["window_s"] == BUCKET_SECONDS
+    assert ring.window_of(100_000) == SERIES_BUCKETS * BUCKET_SECONDS
+    assert ring.window_of() == SERIES_WINDOW_SECONDS
 
 
 # ---------------------------------------------------------------------------
@@ -109,8 +140,13 @@ async def test_an_instance_with_no_samples_serves_an_empty_list_not_null():
     """A restart clears the ring — and that reads as \"no history\", not as a gap."""
     async with httpx.AsyncClient() as client:
         host = _host(client)
-        assert host.series() == []
+        entries, node = host.series_bundle()
+        assert entries == []
         assert host.series_ring.digest() == []
+        # The empty ring has a window too, and no bucket to point at.
+        assert node["models"] == 0
+        assert node["bucket"] is None
+        assert node["window_s"] == SERIES_WINDOW_SECONDS
 
 
 # ---------------------------------------------------------------------------
@@ -143,6 +179,87 @@ async def test_the_host_samples_every_tick_but_only_what_has_a_rate():
         # (30 + 40) / 2. The idle bucket above contributed none.
         assert entry["per_thread"] == [None, 35.0]
         assert entry["total"] == [0.0, 35.0]             # 0, 1 × 35
+
+
+async def test_the_sampler_records_a_model_that_is_only_in_phases():
+    """A first request has streams and no `metrics` key — and is not invisible.
+
+    `metrics` only gets a key in `record_rate`, i.e. after oMLX reported a
+    decode rate. The sampler must still see the model, with `rate=None`: the
+    bucket then says `n > 0, total = None` ("working, rate unknown") instead of
+    the node reading `0.0 tok/s` beside `inflight 1`.
+    """
+    async with httpx.AsyncClient() as client:
+        host = _host(client)
+        assert host.metrics == {}
+
+        host.begin_phase("m1")                           # dispatch, no rate yet
+        host.note_first_token("m1")
+        assert "m1" in host.phases and "m1" not in host.metrics
+
+        host._sample_series(now=1000.0)
+        series = host.series_ring.digest(5, now=1000.0)
+        assert [entry["model"] for entry in series] == ["m1"]
+        entry = series[0]
+        assert entry["n"] == [1]                         # it ran
+        assert entry["total"] == [None]                  # with no rate to report
+        assert entry["per_thread"] == [None]
+        assert entry["held"] == [False]
+
+
+async def test_an_embedding_request_never_enters_the_series():
+    """Utility work is not a chat thread, by either of the two predicates.
+
+    The dispatcher classifies by path **or** by a host's model type, so a model
+    the node types `embedding` must be filtered on the type, and an embeddings
+    call to a model whose type is empty must be filtered on the note the
+    dispatch site leaves. Neither source alone covers both.
+    """
+    async with httpx.AsyncClient() as client:
+        host = _host(client)
+        host.listed_types["embed"] = "embedding"         # the node's own word
+        host.begin_phase("embed")
+        host.note_first_token("embed")
+        host._sample_series(now=1000.0)
+        assert host.series_ring.digest(5, now=1000.0) == []
+
+        host.note_utility("ingest")                      # typed "" — path only
+        assert host.is_utility_model("ingest")
+        host.begin_phase("ingest")
+        host._sample_series(now=1000.0)
+        assert host.series_ring.digest(5, now=1000.0) == []
+
+        # The filter is not a blanket: an ordinary chat model still samples.
+        host.begin_phase("m1")
+        host.note_first_token("m1")
+        host._sample_series(now=1000.0)
+        assert [entry["model"] for entry in host.series_ring.digest(5, now=1000.0)] == ["m1"]
+
+
+async def test_a_failed_first_request_stops_reading_as_work():
+    """The `_seen` path: an abort leaves a model that must be sampled at 0.
+
+    A first request that dies before a rate exists leaves `phases` (`end_phase`
+    pops it) and was never in `metrics`. Without `_seen` the last bucket would
+    stay `n > 0, total = None` for the whole window and the card would say the
+    node is working while it is idle. `n = 0` is the measurement that ends it.
+    """
+    async with httpx.AsyncClient() as client:
+        host = _host(client)
+        host.begin_phase("m1")
+        host._sample_series(now=1000.0)
+        assert host.series_ring.digest(5, now=1000.0)[0]["total"] == [None]
+
+        host.end_phase("m1", PHASE_PP)                   # the request went away
+        assert "m1" not in host.phases
+        assert "m1" not in host.metrics
+        host._sample_series(now=1005.0)
+
+        entry = host.series_ring.digest(10, now=1005.0)[0]
+        assert entry["model"] == "m1"
+        assert entry["n"] == [1, 0]                      # then, and now
+        assert entry["total"] == [None, 0.0]             # unmeasured, then idle
+        assert entry["per_thread"] == [None, None]
 
 
 async def test_a_bucket_with_no_running_stream_never_carries_a_rate():
@@ -370,3 +487,114 @@ async def test_healthz_carries_capability_rate_and_relative_load(
     # `/admin/nodes` shares `_node_row()` — those answers must not grow with it.
     assert "capability_rate" not in harness.ripple._node_row(host)
     assert "relative_load" not in harness.ripple._node_row(host)
+
+
+# ---------------------------------------------------------------------------
+# The seam (issue #237): one digest, one clock, one index axis
+# ---------------------------------------------------------------------------
+async def test_series_and_series_node_share_one_index_axis_in_one_payload(
+        stub_factory, ripple_factory):
+    """`series_node` indexes the very arrays it is served beside.
+
+    `SeriesRing.digest()` reads the clock itself, so two calls in one request can
+    land in different buckets and put `series_node["bucket"]` one index off the
+    arrays the card draws its rate from. Both keys come out of one payload here,
+    and the test reads the node's number through the model entries at the
+    node's own `bucket` — which is what the card does.
+    """
+    a = stub_factory(models=[stub_model_loaded("m1")])
+    harness = await ripple_factory(make_config(
+        [host_config("A", a.url, node_id=a.state.node_id, weight=1)],
+        discovery=DiscoveryConfig(interval_seconds=3600)))
+    host = harness.host("A")
+    anchor = _anchor()
+    _seed(host, "m1", [[(1, 30.0)], [(2, 20.0)], [(1, 40.0)]], anchor=anchor)
+    _seed(host, "m2", [[], [(1, 50.0)], [(3, 10.0)]], anchor=anchor)
+
+    row = host_row(await harness.healthz(), "A")
+    series, node = row["series"], row["series_node"]
+    assert [entry["model"] for entry in series] == ["m1", "m2"]
+    assert node["models"] == len(series)
+
+    # One axis: every model's arrays are as long as the node's.
+    width = SERIES_WINDOW_SECONDS // BUCKET_SECONDS
+    for entry in series:
+        assert len(entry["n"]) == len(node["n"]) == width
+    assert (len(node["total"]) == len(node["partial"])
+            == len(node["unrated_n"]) == width)
+
+    # The newest bucket *any* model sampled is the last one, and both are in it.
+    newest = max(index for entry in series for index, value in enumerate(entry["n"])
+                 if value is not None)
+    assert node["bucket"] == newest == width - 1
+    # Read the node's numbers at its own bucket and compare them with the parts
+    # at that same index: 1 stream at 40 tok/s + 3 streams at 10 tok/s.
+    assert node["n"][newest] == sum(entry["n"][newest] for entry in series) == 4
+    assert node["total"][newest] == sum(entry["total"][newest] for entry in series) == 70.0
+    assert node["partial"][newest] is False
+
+
+async def test_the_node_window_is_the_one_the_arrays_cover(stub_factory, ripple_factory):
+    """`?window=100000` must not claim a window the ring cannot hold.
+
+    `digest()` clamps the window to `points · bucket_s` and stamps that value on
+    every entry, so the node object has to state the same clamped number — 3 600
+    s over 720 points — and not the raw request. The empty ring has that window
+    too, from `window_of()` alone.
+    """
+    a = stub_factory(models=[stub_model_loaded("m1")])
+    harness = await ripple_factory(make_config(
+        [host_config("A", a.url, node_id=a.state.node_id, weight=1)],
+        discovery=DiscoveryConfig(interval_seconds=3600)))
+    _seed(harness.host("A"), "m1", [[(1, 30.0)]], anchor=_anchor())
+
+    wide = host_row((await harness.client.get(
+        "/healthz", params={"window": 100_000})).json(), "A")
+    clamped = SERIES_BUCKETS * BUCKET_SECONDS
+    assert wide["series_node"]["window_s"] == clamped != 100_000
+    assert len(wide["series_node"]["n"]) == SERIES_BUCKETS
+    assert wide["series"]
+    for entry in wide["series"]:
+        assert entry["window_s"] == wide["series_node"]["window_s"]
+
+    # No samples: no entry to take the window from, and the aggregate still
+    # states the window it would cover.
+    async with httpx.AsyncClient() as client:
+        fresh = _host(client)
+        entries, node = fresh.series_bundle(100_000)
+        assert entries == []
+        assert node["window_s"] == clamped
+        assert node["n"] == [] and node["bucket"] is None
+
+
+async def test_a_utility_request_never_reaches_the_series(stub_factory, ripple_factory):
+    """An embeddings call is work on the node, but not a chat thread to rate.
+
+    The model is typed `llm` by the stub, so only the dispatch-site note can
+    classify the request: without it the sampler would write an `n = 0` sample
+    for a model the card has no business naming, and the node aggregate would
+    carry a model that never decoded a token.
+    """
+    a = stub_factory(models=[stub_model_loaded("m1")])     # model_type == "llm"
+    harness = await ripple_factory(make_config(
+        [host_config("A", a.url, node_id=a.state.node_id, weight=1)],
+        discovery=DiscoveryConfig(interval_seconds=3600)))
+    host = harness.host("A")
+    assert host.model_type("m1") == "llm"
+
+    resp = await harness.client.post("/v1/embeddings",
+                                     json={"model": "m1", "input": "hello"})
+    assert resp.status_code == 200, resp.text
+    assert resp.headers["x-ripple-reason"] == "utility"
+    assert resp.headers["x-ripple-host"] == "A"
+    # The note landed on the host that served it — that is the whole predicate.
+    assert host.is_utility_model("m1")
+
+    host._sample_series()                    # the tick that would have written it
+
+    row = host_row(await harness.healthz(), "A")
+    assert row["series"] == []               # no entry at all, not an `n = 0` one
+    node = row["series_node"]
+    assert node["models"] == 0
+    assert node["n"] == [] and node["total"] == []
+    assert node["bucket"] is None

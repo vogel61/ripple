@@ -308,6 +308,33 @@ def test_every_catalog_has_the_utility_ids():
             assert cat[key].strip(), (path.name, key)
 
 
+def test_every_catalog_has_the_glossary_ids():
+    """Issue #226: the header's button and the page it opens, in all 16 catalogs.
+
+    `app.glossary` is the button; `glossary.title` and `glossary.note` are the
+    heading and the one explanatory line of `/glossary`. The key-parity test
+    above would catch a missing one *if* `en.json` carries it — this test says
+    the three are a contract of their own, and it names the file that is short
+    rather than printing two sorted lists to diff by eye.
+
+    The label's shape is part of the contract: the language's own word, then
+    `(Glossary)`, so a reader who has just picked their language sees the
+    English word in the same moment. English is the exception — there the word
+    is English.
+    """
+    paths = sorted(I18N.glob("*.json"))
+    assert len(paths) == 16, [path.name for path in paths]
+    for path in paths:
+        catalog = json.loads(path.read_text(encoding="utf-8"))
+        for key in ("app.glossary", "glossary.title", "glossary.note"):
+            assert key in catalog, (path.name, key)
+            assert catalog[key].strip(), (path.name, key)
+        if path.stem == "en":
+            assert catalog["app.glossary"] == "Glossary", path.name
+        else:
+            assert catalog["app.glossary"].endswith(" (Glossary)"), path.name
+
+
 def test_the_utility_type_words_are_translated(en, de):
     """A chip that says `embedding` in German is not a translation.
 
@@ -371,7 +398,10 @@ def test_no_catalog_entry_is_dead_weight(js, page, en):
     # id aus dem Pfad der Zeile (#144). Dass genau die 29 Pfade des Schemas drin
     # stehen und kein erfundener, prüft
     # `test_the_english_parameter_help_is_the_schema_text_word_for_word`.
-    families = ("tip.", "state.", "reason.", "phase.", "params.help.")
+    # `glossary.` gehört der Seite unter `/glossary` (#226): sie wird vom Server
+    # gerendert (`ripple/glossary_page.py`), nicht von `dashboard.js`, also steht
+    # kein Literal in der Skript-Datei, das dieser Test sehen könnte.
+    families = ("tip.", "state.", "reason.", "phase.", "params.help.", "glossary.")
     unused = sorted(k for k in en
                     if k not in quoted and k not in shell
                     and not k.startswith(families))
@@ -579,6 +609,9 @@ if (opts.shell) {
   shellNode('data-i18n-html', 'app.snap_src');
   shellNode('data-i18n-aria', 'lang.label');
   shellNode('data-i18n', 'state.loading');       /* a state sentence, not a shell id */
+  /* The glossary button (#226): a shell node like the others, so a language
+   * switch that leaves it English is visible here. */
+  shellNode('data-i18n', 'app.glossary');
 }
 
 (async () => {
@@ -604,6 +637,7 @@ if (opts.shell) {
       app_snap_src: shell['data-i18n-html'][0].innerHTML,
       lang_aria: shell['data-i18n-aria'][0].getAttribute('aria-label'),
       state_sentence: shell['data-i18n'][2].textContent,
+      glossary: shell['data-i18n'][3].textContent,
     },
     warnings_after_missing: warnings.length,
   };
@@ -620,7 +654,8 @@ if (opts.shell) {
                       t_fleet: api.t('sec.fleet'), nf: api.nf(1234.5, 1),
                       clock: api.clock(new Date(1763000000000)),
                       html_lang: document.documentElement.getAttribute('lang'),
-                      shell_sec_fleet: shell['data-i18n'][0].textContent};
+                      shell_sec_fleet: shell['data-i18n'][0].textContent,
+                      shell_glossary: shell['data-i18n'][3].textContent};
 
   /* A key the German catalog lacks: English is the fallback, once. */
   api.chooseLang('de');

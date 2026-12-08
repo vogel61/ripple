@@ -1,0 +1,182 @@
+{
+  "lang": "hr",
+  "source": "docs/glossary.json",
+  "entries": {
+    "Fleet": {
+      "term": "Flota",
+      "body": "Svi čvorovi koje jedna instanca RIPPLE-a zna, s težinama, lokacijama i stanjem. Jedinica koju prikazuje dashboard i o kojoj razmišlja smještanje."
+    },
+    "Node": {
+      "term": "Čvor",
+      "body": "Jedna instalacija oMLX-a iza RIPPLE-a, prepoznata po stabilnom nazivu i `node_id`, dostupna preko jedne ili više adresa. Čvor je mjesto gdje se model stvarno učitava i gdje tokeni stvarno nastaju."
+    },
+    "Site": {
+      "term": "Lokacija",
+      "body": "Mjesto na kojem čvor stoji, imenovano u `config.yaml` (`sites[].networks`): kartica ga ispisuje uz ulogu, a RIPPLE ga provjerava prema mrežama adrese preko koje stvarno dolazi do stroja — proturječje se pojavljuje kao `declared x, reached in y` i kao jedan redak u `ripple doctor`. Lokacija, ne pravilo usmjeravanja: smještanje je nikad ne čita, pa je čvor na pogrešnoj lokaciji pogrešna oznaka, a ne pogrešna odluka."
+    },
+    "Cluster": {
+      "term": "klaster",
+      "body": "Jedna implementacija oMLX-a koja vrti jedan model na više od jednog stroja: engine je podijeljen na rangove, Macovi ga poslužuju zajedno, a jedan koordinator odgovara dok ga ostali hrane. U RIPPLE-u je klaster **jedan čvor** — jedna kartica, jedan redak modela, jedan kapacitet — deklariran s `cluster: true` i jednom adresom po stroju. Konfiguracija kaže koliko strojeva i kojih; čvor potvrđuje što može: `distributed: true` na modelu i njegov `world_size` (§6.7). Nije ista riječ kao u §9.4, gdje „klaster“ znači nekoliko neovisnih Macova iza jednog RIPPLE-a: to su odvojeni čvorovi s odvojenim modelima, a klasterska implementacija je ono što ih zamjenjuje dok radi."
+    },
+    "Snapshot": {
+      "term": "Snimka",
+      "body": "Trenutak kojem pripadaju brojevi na stranici — riječ i sat u zaglavlju, punjeni iz zadnjeg dohvata `/healthz` i `/stats`. Riječ zvuči zamrznuto, vrijednosti nisu: stranica se nikad ne učitava ponovno, svaku vrijednost zamjenjuje svake dvije sekunde, pa je snimka najnovija, a ne kopija koju možeš držati na mjestu."
+    },
+    "RTT": {
+      "term": "Odziv",
+      "body": "Odziv (round-trip time): koliko je milisekundi sondi trebalo da odgovori, `hosts[].rtt_ms` — poziv `/health` koji RIPPLE čini da odluči je li čvor uopće tamo. To je svojstvo veze i ovog trenutka, ne brzine stroja; čvor dosegnut preko WAN-a pokaže ga ovdje prvi, davno prije nego se o njegovim tokenima išta zna."
+    },
+    "Request": {
+      "term": "Zahtjevi",
+      "body": "Jedan poziv API-ja — jedan prompt, jedan odgovor, jedan redak u tablici povijesti. Tri brojača nose tu riječ i broje različite stvari. `requests total` u traci KPI povećava se na početku handlera, prije nego je odabran ijedan čvor: broji **dolazne** zahtjeve, svaki jednom — zahtjev koji padne na jednom čvoru i ponovi se na drugom broji se jednom, a zahtjev koji nikad nije došao do čvora (503 bez dostupnog hosta) broji se također. `6 requests` u podnožju kartice povećava se unutar pokušaja po čvoru, pa je to broj **pokušaja**: ponovljeni zahtjev broji se dvaput, jednom po čvoru na koji je poslan. `RQ` u knjizi broji pozive koje je čvor **odgovorio**, pribrojane kad se odgovor zabilježi. To nije thread: thread je razgovor, zahtjev je jedan njegov potez, jedan thread nosi stotine zahtjeva, a jednokratni zahtjev ne nosi thread nikakav. `RQ` i `inflight` i dalje odgovaraju na različita pitanja: što je čvor odgovorio od početka svog brojača i što upravo sada radi."
+    },
+    "Token": {
+      "term": "Token",
+      "body": "Jedna jedinica teksta kako je model broji — riječ, dio riječi ili interpunkcijski znak; prompti, odgovori i duljine konteksta broje se u tokenima, nikad u znakovima, a `tok/s` su tokeni u sekundi. To je i riječ za vjerodajnicu koju klijent šalje (`API key`), zato se tablica u knjizi zove *Opterećenje po API tokenu*: ondje znači pozivatelja, ne tekst."
+    },
+    "RQ, PTK, CTK, PP, TG": {
+      "term": "RQ, PTK, CTK, PP, TG",
+      "body": "Kratice nad radom u **Opterećenje po hostu**: `RQ` zahtjevi — broji ih sam RIPPLE, jedan po odgovorenom pozivu — te `PTK` prompt tokeni i `CTK` completion tokeni, koje čvor javlja iz vlastitih brojki o korištenju; oba stupca tokena su u milijunima (`Mtok`). `PP` i `TG` su zamka: u tablici knjige to su **sekunde** — vrijeme koje je čvor proveo u prefillu i generiranju, zbrojeno iz vlastitih `prompt_eval_duration` i `generation_duration` oMLX-a —, dok na kartici ista dva slova ispisuju **brzine** u tok/s (`prefill 812 tok/s · decode 61 tok/s`). Ista slova, dvije veličine; jedinicu nosi zaglavlje stupca, ne slovo. PTK je ono što je čvor pročitao, CTK ono što je napisao."
+    },
+    "Error": {
+      "term": "Greške",
+      "body": "Zahtjev koji se nije vratio kao odgovor. `n errors` na kartici (`hosts[].errors_total`) broji one koje čvor nikad nije odgovorio — bio je ugašen, nedostupan ili je odbio vezu —, dok stupac `errors` u knjizi broji i njih i dodaje svaki odgovor koji je čvor vratio s 4xx ili 5xx, pa se dva broja razlikuju točno za odbijanja koja je čvor sam poslao. Zahtjev koji nikad nije došao do čvora je greška, a ne zahtjev; onaj koji je čvor odgovorio greškom je oboje."
+    },
+    "Thread": {
+      "term": "Threadovi",
+      "body": "Jedan razgovor, jedinica smještanja i prefiks cachea. Thread drži slot na točno jednom čvoru dok se ne preveže, ne izbriše, dok mu TTL ne istekne ili dok ne bude izbačen. Izbačaj je četvrti završetak i jedini koji nitko nije tražio: kad dođe novi razgovor i čvor nema slobodan slot, RIPPLE izbaci neaktivni thread koji je najduže nekorišten da napravi mjesta, brojeno u traci KPI pod `Threads new` kao redak `… evicted` — alternativa je izmjerena prije nego je izbačaj postojao: 24 gotovih threadova, `inflight 0`, i svaki novi razgovor odbijen s `503 no_slot`. Cijena je najviše jedan novi prefill ako se taj razgovor vrati. Prepoznaje se po `X-Session-Id` klijenta (`sid:…`) ili po otisku njegove prve poruke (`fp:…`)."
+    },
+    "Thread hit": {
+      "term": "Pogodak threada",
+      "body": "Zahtjev koji je došao s ID-om sesije koji RIPPLE već zna i našao svoj thread — `Thread hits` u traci KPI, brojeno u trenutku kad se thread nađe. To nije pogodak cachea: ništa se ne provjerava je li prefiks još topao, a thread koji je upravo premješten na drugi čvor ili kojem je čvor odbacio cache i dalje se broji kao pogodak. Visok broj kaže da su razgovori ostali zajedno, ne da je prefill preskočen."
+    },
+    "Slot": {
+      "term": "Slot",
+      "body": "Mjesto koje razgovor drži na jednom čvoru: dok njegov thread ondje drži slot, prefiks cache ostaje valjan i sljedeći zahtjev preskače prefill. Ćelija `thread slots` pokazuje upravo vezane slotove prema slotovima koje čvor smije držati — `3 / 20`, gdje je drugi broj `max_threads`. Slot nije `inflight`: slot drži i neaktivan razgovor, dok mu TTL ne istekne, dok se thread ne preveže ili dok se ne izbriše, a `inflight` broji samo ono što radi u ovoj sekundi. Zato je `3 / 20` uz `inflight 0 / 6` obično stanje — tri razgovora ovdje drže cache, nijedan ne odgovara."
+    },
+    "Slot states (working, idle, silent)": {
+      "term": "Stanja slota (radi, neaktivno, tiho)",
+      "body": "Tri riječi pod ćelijom `thread slots`, koje broje slotove koje čvor drži: *radi* znači da zahtjev tog razgovora upravo traje, *neaktivno* znači da je slot zauzet dok ništa ne radi, a *tiho* znači da ništa nije radilo petnaest minuta (`THREAD_SILENT_SECONDS`, 900 s). Nisu podjela: tihi thread je ujedno neaktivan, pa je `2 working · 5 idle · of those 3 silent` jedna podjela s upozorenjem u sebi, a `of those` u tooltipu čuva treći broj od toga da se čita kao četvrta košara — tihi thread i dalje drži svoj slot i svoj cache dok mu TTL ne istekne ili ga netko ne izbriše, i probuditi ga može samo isti razgovor."
+    },
+    "Inflight": {
+      "term": "inflight",
+      "body": "Zahtjevi koji u ovom trenutku rade na ovom čvoru — lijevi broj ćelije `inflight`, prema `max_inflight` desno. Može biti 0 dok su slotovi vezani (vidi **Slot**) i 0 dok krivulja još pokazuje 1–4 (vidi **Niz**): tekući brojač ne kaže ništa o tome što je čvor radio prije. `max_inflight` je gornja granica istodobnog rada, `spill_threshold` niži broj od kojeg novi rad radije bira drugi čvor."
+    },
+    "Ephemeral": {
+      "term": "Ephemeral",
+      "body": "Kratak jednokratni zahtjev — ispod `affinity.min_prompt_tokens` (8192) ili poslan jednokratnim ključem — koji ne drži thread, slot ni cache: smještanjem bilo gdje ništa se ne gubi, pa odlučuje samo opterećenje (`x-ripple-reason: ephemeral`). Na svom čvoru se još `affinity.ephemeral_window_seconds` (60 s) nakon završetka broji kao opterećenje, da smještanje ne zaboravi nalet kratkih poziva odmah."
+    },
+    "Embedding": {
+      "term": "embedding",
+      "body": "Model koji tekst pretvara u vektor umjesto da odgovara riječima — utility model, pa poziv na njega ne drži thread ni slot i smješta se samo po opterećenju i rezidentnosti, prema utility proračunu čvora. Njegov rad se broji u tokenima, ne u slotovima razgovora, jer nema razgovora koji bi neki držao."
+    },
+    "Reranker": {
+      "term": "reranker",
+      "body": "Model koji ocjenjuje popis dokumenata prema upitu i vraća ih poredane — utility poput embeddinga, bez threada, bez slota, primljen prema `max_inflight_utility`. Pedeset reranka s jednim dokumentom nije pedeset reranka s pedeset dokumenata, zato ga blok Raspodjele mjeri u tokenima kad je udio rada uključen, umjesto da broji pozive."
+    },
+    "Share, target share": {
+      "term": "Udio, ciljni udio",
+      "body": "Udio u thread proračunu flote koji čvor *treba* nositi, izveden iz njegove težine — težine `3` i `2` znače 60 % i 40 % — i ispisan u ćeliji slotova kao `target 60 %`. To je namjera, ne mjerenje. Svojstvo je **čvora**: cilj po modelu ne postoji, pa isto 60/40 stoji u svakom bloku Raspodjele i podnaslov stupca kaže `node weight`. Ono što blok mjeri prema njemu jest vlastiti udio tog modela u njegovim slotovima (`Ist %`, iz `threads.model_share`); podjela same flote — svaki vezani slot na čvoru, koji god model držao — stoji jednom iznad blokova. I to nije `relative load` u istoj ćeliji: cilj je gdje čvor treba biti, relativno opterećenje je što ga promet upravo sada stoji."
+    },
+    "Relative load": {
+      "term": "Relativno opterećenje",
+      "body": "Udio vlastite brzine jednog toka koji čvor upravo gubi — `1 − current rate / solo rate`, ispisan kao postotak u rečenici ćelije slotova, `Load 16 %`. `0 %` znači da još radi svojom brzinom jednog toka, a `—` znači *nije izmjereno*, što nije isto kao 0. To nije ciljni udio: cilj je udio koji čvor treba nositi, relativno opterećenje je brzina koju u ovom trenutku gubi."
+    },
+    "Spill": {
+      "term": "Prelijevanje",
+      "body": "`spill_threshold` — broj zahtjeva u radu od kojeg se čvor smatra punim i novi rad radije bira drugi; tooltip ćelije inflight ga imenuje (`spills from 4`). Namjerno leži ispod `max_inflight`: granica je ono što čvor još može primiti, prag prelijevanja je mjesto gdje ga RIPPLE prestaje puniti."
+    },
+    "Rebind": {
+      "term": "Preveži",
+      "body": "Thread oduzet jednom čvoru i vezan na drugi, brojeno u ćeliji `rebind` trake KPI (`threads_rebound`). Jedan brojač, dva događaja, i oba su prevezivanje: procijenjeni premještaj sweepa, koji izravnava raspodjelu i logira `rebind thread=… src=… dst=…`, i dolazni zahtjev koji se preseli prije otpreme, logiran kao `migrate thread=… from=… to=…` i zabilježen u povijesti s razlogom `moved`. Razlikuje ih tko plaća: sweep premješta neaktivan thread za ravnotežu flote, dolazni potez premješta se sam jer se njegov prefill isplati kroz preostale poteze. Brojač ih ne razlikuje — razlog u povijesti razlikuje."
+    },
+    "Sweep": {
+      "term": "Sweep",
+      "body": "Periodični prolaz iza `placement.optimizer` (issue #80): svakih `interval_seconds` (30 s) pita koji čvor nosi najviše relativno opterećenje i bi li premještaj jednog neaktivnog threada podigao **ukupnu** propusnost flote, i premješta najviše `max_moves_per_hour` (4) threada na sat. To nije odluka o prevezivanju po zahtjevu — sweep pregledava flotu, rebind čuva svaki pojedini premještaj —, ali premještaj sweepa broji se u istoj ćeliji `rebind`. Čvor čija krivulja istodobnosti nikad nije izmjerena preskače se (`no_curve`), pa svježa instalacija ne premješta ništa."
+    },
+    "Curve": {
+      "term": "krivulja",
+      "body": "Brzina decodea koju je čvor izmjerio na razinama istodobnosti za koje ima točku — popis ćelije `curve`, npr. `1–6, 8` na jednom čvoru i `1–5, 7, 8` na drugom, s dobi tog mjerenja pod njim. Razina se broji kad ima barem `CURVE_MIN_BUCKETS` (3) čista intervala od 5 sekundi ili datiranu točku u spremištu krivulja koja preživi ponovno pokretanje; razina koju niz poznaje samo iz zastarjelog EMA ispada (issue #211), jer „preuzeto iz zahtjeva koji je završio prije sat vremena“ nije mjerenje. Kalibracija mjeri šačicu razina, a živi promet dodaje još do `max_inflight`, pa se popis razlikuje po čvoru i po modelu — razina koju nitko nije izmjerio procjenjuje se iz susjeda. Iznad **najviše izmjerene** razine *ukupno* ostaje konstantno, `r(k) = T(k_max)/k` — ne brzina —, a ispod najniže brzina se reže; nigdje ništa ne zasićuje na 4. Kaže kako brzo čvor isporučuje *pri tom opterećenju*, ne koliko je sada opterećen. Smještanje ga čita da odluči isplati li se razgovor premjestiti ovamo, i zapisuje se u `~/.ripple/curve.json`, pa preživi ponovno pokretanje."
+    },
+    "Calibration": {
+      "term": "Kalibracija",
+      "body": "Mjerni prolaz na jednom čvoru, pokrenut njegovim gumbom `Calibrate` ili `ripple calibrate`: *load* polovica učitava modele samog čvora jedan za drugim i mjeri svaki, a *decode* polovica pušta fiksni prompt uz 1, 2, 3 i 4 paralelna zahtjeva i puni krivulju izmjerenim točkama. Ono što load polovica daje jesu **sekunde**: svaki uzorak je veličina u gigabajtima i vrijeme koje je trajala, a učitavanje koje nitko nije izmjerio očitava se s tih točaka po dijelovima linearno između njih — to je preostalo vrijeme na retku učitavanja. Ništa se ne podešava i ništa nije statističko. Memoriju ne kalibrira: nijedan dio prolaza ne mjeri ni ispravlja koliko gigabajta model zauzima, a veličina na kartici dolazi iz vlastitog izvještaja čvora, ne odavde. Treba miran čvor: gumb je isključen dok ondje traje zahtjev, skripta treba `--force` za čvor koji još drži thread, a zaključan rezidentan model odbija load polovicu (sweep ništa ne izbacuje, pa ga to ne zanima)."
+    },
+    "Node total": {
+      "term": "Čvor ukupno",
+      "body": "Propusnost koju kartica flote pokazuje za čvor: zbroj brzina svih modela koje je čvor vrtio u izmjerenom intervalu, `n · rate` po modelu, zbrojeno. Propusnost je po modelima aditivna — dva modela sa 60 i 30 tok/s znače da je stroj proizveo 90 tokena u sekundi —, i to je tvrdnja koju traži pitanje *koliko je ovaj čvor zauzet*. `n` u `n · rate` su tokovi u intervalu, srednja vrijednost njegovih uzoraka, pa može biti razlomljen i usporediv je s `inflight`, a ne istovjetan. Nije mjera opterećenja: token iz modela od 400 GB i token iz modela od 9B nisu ista količina strojnog rada, i kad promet prijeđe s malog na veliki model, zbroj padne dok stroj radi teže. Opterećenje je `inflight` prema granici primanja. Na razini čvora ne postoji pandan po zahtjevu, jer `total / n` preko različitih modela ne opisuje nijedan od njih; brzina po zahtjevu živi u kartici Raspodjela, po modelu. Tri stanja, a `partial` u payloadu vrijedi za posljednja dva: izmjereno; **preuzeto**, zadnja izmjerena brzina preuzeta dok generiranje traje, procjena a ne donja granica; i **nepotpuno** (`unrated_n > 0`), radio je model koji još nema brzinu, pa zbroj pokriva samo ocijenjene modele. Dvije dobi: dob intervala, od zadnjeg uzorka bilo koje vrste, i dob brzine, kad je brzina iza pozitivnog zbroja stvarno izmjerena — može biti stara minutama dok je čvor zauzet. Čvor bez ijednog uzorka kaže `no measurement since the restart`; čvor koji radi bez brzine kaže `working, rate unknown`."
+    },
+    "Series (tachograph)": {
+      "term": "Niz (tahograf)",
+      "body": "Crta pod metrikama kartice: **Čvor ukupno** u intervalima od 5 sekundi preko prozora imenovanog na njegovu desnom rubu (15 minuta), napajana sondom od 10 sekundi i držana u memoriji. Jedna crta, ne dvije — brzina po zahtjevu otišla je iz grafa u karticu Raspodjela, gdje model kojem pripada ima ime. Interval bez brzine je praznina, ne nula: graf nikad ne interpolira. Četiri stanja, četiri izgleda: nema uzorka (nema točke), ništa nije radilo (`0.0`, točka na nuli), radilo je bez brzine (nema točke), izmjereno (točka, označena `~` kad je brzina preuzeta). `hosts[].series` ostaje po modelu — krivulja istodobnosti iz njega procjenjuje premještaje —, dok kartica čita `hosts[].series_node`; ključ `per_thread` unutar zapisa niza je povijesno ime, a drži brzinu po zahtjevu, pa je stranica ne smije zvati po threadu. To nije `inflight`, ćelija pokraj: ona je brojač čvora **sada** i uključuje zahtjeve koji nikad ne daju brzinu, a svaka točka ovdje pripada jednom prošlom intervalu. Nije ni `curve`: niz je živ i počinje prazan s procesom, dok je krivulja mjerenje koje preživi ponovno pokretanje — zato kartica može istodobno pokazivati `1–4 parallel` u `curve`, `no measurement since the restart` pod nizom i `inflight 0` bez vezanog slota."
+    },
+    "Ceiling": {
+      "term": "Strop",
+      "body": "Memorija koju čvor uopće smije koristiti: desni broj retka `41.9 GB of 64.0 GB` iznad trake memorije, kako ga čvor javlja u vlastitom `/health`. Iznad nje se ništa ne učitava. To nije `hard threshold`: strop je apsolutni zid u GB, tvrdi prag je udio u njemu od kojeg zaštita odbija."
+    },
+    "Guard": {
+      "term": "Zaštita",
+      "body": "Odbija li čvor hladno učitavanje koje bi gurnulo memoriju preko tvrdog praga — `Guard on` ili `Guard off` u podnožju kartice. Kad je uključena, takvo se učitavanje odgovara s `507` umjesto izbačajem; kad je isključena, propušta se neprovjereno i o tome što će napraviti mjesta odlučuje vlastiti LRU oMLX-a."
+    },
+    "Hard threshold": {
+      "term": "Tvrdi prag",
+      "body": "Udio stropa od kojeg zaštita odbija učitavanje — `0.95`, tj. 95 %, crtkana oznaka u traci memorije, ispisana kao `limit 95 % (estimated)`. Zaštita ga uspoređuje s *procjenom* (`used_bytes`), ne s mjerenjem, pa se oznaka odnosi na šrafirani procjenski dio trake, a ne na punu ispunu."
+    },
+    "Prefix cache": {
+      "term": "Prefiks cache",
+      "body": "KV stanje prompta jednog razgovora koje čvor zadrži nakon odgovora, da ga sljedeći zahtjev threada ponovno iskoristi umjesto da plati prefill — razlog zašto se thread isplati držati na mjestu. Redak `cache` pokazuje tokene zadnjeg odgovora koji su došli iz njega prema promptu tog zahtjeva (`689 / 694`); `0` znači da je prefiks bio hladan, `—` da čvor nije ništa javio."
+    },
+    "Prefill": {
+      "term": "prefill",
+      "body": "Faza u kojoj čvor čita prompt i gradi KV cache, prije nego se pojavi prvi token. To je skupi dio hladnog početka i razlog zašto se thread isplati držati na mjestu: cachirani prefiks ga preskače."
+    },
+    "Decode": {
+      "term": "decode",
+      "body": "Faza u kojoj čvor proizvodi tokene jedan po jedan — broj `tok/s` na karticama. Prefill i decode dvije su faze za koje treperi točka uz učitani model."
+    },
+    "Ledger": {
+      "term": "Knjiga",
+      "body": "Zapis po čvorovima o tome što je svaki stroj *radio* od zadnjeg reseta: neaktivno, učitavanje, prefill, miješano i decode kao isključive sekunde, plus zahtjevi i tokeni. Pet stanja zbraja se u `sampled_seconds` — vrijeme u kojem je čvor u tom prozoru stvarno promatran, pri čemu se svaki otkucaj od deset sekundi pripisuje stanju viđenom na njegovu početku —, i to je nazivnik svakog postotka u recima opterećenja: udio stanja su njegove sekunde podijeljene s `sampled_seconds`, a ne sa zidnim satom prozora (vidi **Prozor, od**). Živi u `/stats → host_stats` i `/healthz → load`, sprema se u `~/.ripple/host_stats.json` i to je tablica *Opterećenje po hostu* — prva od tri u odjeljku **Opterećenja (hostovi, API, modeli)**. Broji rad čvora, ne odluke RIPPLE-a."
+    },
+    "Uptime": {
+      "term": "Vrijeme rada",
+      "body": "Vrijeme rada procesa RIPPLE od njegovog zadnjeg pokretanja (`uptime_seconds`), ispisano u traci KPI i poništeno samo ponovnim pokretanjem — ne resetom knjige: **Prozor, od** je razdoblje koje knjiga pokriva, a `POST /admin/stats/reset` pomiče taj prozor dok vrijeme rada nastavlja brojiti."
+    },
+    "Window, since": {
+      "term": "Prozor, od",
+      "body": "Razdoblje koje pokrivaju brojevi knjige: `since` je kad je počelo — zadnji reset ili početak procesa ako knjiga nikad nije resetirana —, a duljina ispisana nakon točke je zidni sat do sada (`window_seconds`). Unutar njega `sampled_seconds` je vrijeme u kojem su stanja stvarno promatrana: otkucaj na koji čvor nije odgovorio dodaje se prozoru i nijednom stanju, pa se pet stanja zbraja u `sampled_seconds`, a ne u `window_seconds`."
+    },
+    "Requests in the window": {
+      "term": "Zahtjevi u prozoru",
+      "body": "Stupac `requests` po modelu u bloku Raspodjele — ne ćelija `Requests since start` pokraj, koja je drugi brojač: ona zbraja `by_host[].requests` od početka procesa i samo je ponovno pokretanje poništava. Ovaj stupac: otpreme koje je RIPPLE poslao po čvoru i modelu unutar prozora od **900 sekundi** koji poslužuje i niz (`hosts[].requests_by_model`, `requests_window_seconds`), ne od početka — model koji je prije sat vremena poslužio jedan zahtjev pokazuje 0. Broji što je RIPPLE poslao, pa je ponovni pokušaj druga otprema i broji se opet, i na isti čvor; jedan zahtjev ponovljen na drugom čvoru pojavljuje se pod obama. Kraj mu je uvijek sada, pa broj pada kako promet stari, i to nije `RQ` knjige, koji broji odgovore od zadnjeg reseta."
+    },
+    "Segment": {
+      "term": "Segment",
+      "body": "Jedan odsječak trake opterećenja čvora: širina jednog stanja u tom retku, nacrtana kao njegov udio u uzorkovanom prozoru retka, s trajanjem i postotkom u tooltipu. Stanje s nula sekundi ne dobiva odsječak uopće — vlas kose od ničega izgledala bi kao mjerenje —, pa prazna traka znači da u tom prozoru ništa nije uzorkovano — uz skrivenu neaktivnost, da je cijeli prozor bio neaktivan — a ne niz nula."
+    },
+    "Cross-check": {
+      "term": "Unakrsna provjera",
+      "body": "Druga knjiga pod blokom Opterećenje: `RQ`, `PTK` i `CTK` pročitani iz vlastitog SQLite-a svakog čvora (`GET /admin/api/usage?range=today`), ispisani uz knjigu RIPPLE-a i nikad joj pribrojeni. Tu je za usporedbu, ne za spajanje — razlika je promet koji je prošao pored RIPPLE-a —, i namjerno je neovisna: `POST /admin/stats/reset` nulira knjigu RIPPLE-a, a tablicu čvora ostavlja da broji, pa se odmah nakon reseta njih dvije ne slažu i obje su u pravu."
+    },
+    "Overlay": {
+      "term": "Overlay",
+      "body": "Stanje operatera koje RIPPLE drži *iznad* oMLX-a, a da u njega ne piše: prozori održavanja, politika i zaključavanja modela te sama flota — `~/.ripple/maintenance.yaml`, `models.yaml`, `runtime.yaml`. To je overlay u doslovnom smislu — RIPPLE ga čita prije nego usmjeri, oMLX ga nikad ne vidi —, zato je isključivanje modela, stavljanje čvora u održavanje ili dodavanje stroja uvijek povratno i nikad ne mijenja instalaciju oMLX-a. `config.yaml` je osnova pod njim i u nju se nikad ne piše natrag; čvor u `runtime.yaml` je onaj koji postoji samo ondje, zato se može opet ukloniti i zato ga kartica flote označava `added at the page` (§5.1). Osnova je jedino što se sa stranice ne može poništiti: čvor koji deklarira `config.yaml` odgovara na `DELETE /admin/nodes/{name}` s `409 config_host` i riječima *umjesto toga ga onemogući*, jer klik ne smije moći izbrisati stroj iz datoteke — onemogućen ostaje u datoteci, napušta pool, a odluka preživi ponovno pokretanje."
+    },
+    "API key": {
+      "term": "API ključ",
+      "body": "Bearer token koji pozivatelj predočuje: *klijentski ključ* napravljen na `/keys`, koji otvara `/v1/*`, imenuje pozivatelja u tablici *Opterećenje po API tokenu* knjige i može se ograničiti na popis modela — ili *admin ključ* iz `config.yaml`, koji otvara `/admin/*` i svaku kontrolu za pisanje na dashboardu. Stranica pita za admin ključ jednom i drži ga u kartici; bez njega su kontrole sive i kažu zašto."
+    },
+    "Lock": {
+      "term": "Zaključavanje",
+      "body": "Obećanje rezidentnosti, postavljeno lokotom u kartici Modeli: zaključan model ne izbacuje se da napravi mjesta drugome, a RIPPLE ga prednabavlja čim čvor koji ga navodi bude zdrav. Pripada modelu, ne stroju, i nije polje politike — `disabled` i `hidden` odlučuju usmjerava li se model, lokot odlučuje smiju li se njegove težine iskrcati. Ne miješati s prikvačenim *threadom*, koji je potrošio svoje premještaje i nema veze s memorijom."
+    },
+    "Maintenance": {
+      "term": "Održavanje",
+      "body": "Prozor koji operater proglasi na čvoru: ne prima novi rad, zahtjevi koji već rade završe, a RIPPLE na oMLX-u ne mijenja ništa — prozor živi u `~/.ripple/maintenance.yaml` i preživi ponovno pokretanje RIPPLE-a. Prozor s krajem vraća čvor sam od sebe, prozor bez kraja traje dok se ne završi. Nije isto kao **Drain**: prozor zadržava čvor u floti, a drain je ograničeno čekanje prije nego se čvor ukloni ili onemogući."
+    },
+    "Drain": {
+      "term": "Drain",
+      "body": "Vađenje čvora iz poola *i čekanje*: od prvog trenutka mu se ne otprema novi rad, zahtjevi koje je već prihvatio završe, i tek se onda čvor uklanja (`DELETE /admin/nodes/{name}`) ili zadržava i onemogućuje (`POST /admin/nodes/{name}/disable`). Čekanje je ograničeno s `fleet.drain_seconds` (120 s standardno); kad istekne, ništa se ne uklanja i čvor ostaje onemogućen. Drain je razlika između uklanjanja i reza — zahtjev izvučen čvoru ispod nogu odgovara skraćenim streamom umjesto greškom."
+    }
+  }
+}

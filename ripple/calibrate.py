@@ -1,10 +1,12 @@
-"""`ripple calibrate` — run the calibration the readiness sentence names (#210).
+"""`ripple calibrate` — fill the measured curve early and keep it current (#210).
 
-The dashboard banner and `ripple doctor`'s `curve` check tell the operator to
-run `ripple calibrate --curve`. A sentence that names a command which answers
-"unknown service command" is a false promise, so this module *is* that command:
-a thin, sequential driver over the admin API the dashboard already uses
-(`ripple/calibration_api.py`), never a second calibration engine.
+Since #218 nothing asks the operator to run this: the curve is an optional
+cold-start seed, not a condition for a move. The lookup interpolates between
+measured levels, holds the total constant above the highest and clamps below the
+lowest, so a level the file does not carry is priced rather than refused. The
+command is still the way to replace interpolation with measurement in the first
+minutes, and it is a thin, sequential driver over the admin API the dashboard
+already uses (`ripple/calibration_api.py`), never a second calibration engine.
 
 Why a CLI at all when the dashboard has a button: a sweep takes the node out of
 the pool for minutes and wants a quiet machine. The operator runs it from a

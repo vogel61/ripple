@@ -141,7 +141,16 @@ placement:
     safety_factor: 1.5         # gain must beat cost by this factor
     min_gain_seconds: 2.0      # below this a move is not worth the churn
     assumed_completion_tokens: 400   # when the request carries no max_tokens
-    default_pp_tps: 0          # 0 = only hosts with a measured pp_tps are targets
+    default_pp_tps: 0          # 0 = unset: the ledger's cold measurement is used,
+                               # and if there is none the node is probed (see
+                               # `migrate.probe_cooldown_seconds`)
+  migrate:                     # the arriving turn (issue #95): may *this* turn
+                               # move the thread? Same arithmetic as rebind,
+                               # priced at the moment the prefill is paid
+    probe_cooldown_seconds: 900  # a node with no pp_tps is measured once per
+                               # window: one ~512-token completion, `max_tokens:
+                               # 1`, recorded in the ledger `cold_pp_tps` reads.
+                               # The decision says `measuring` until it lands
   prefill_bias:                # charge a long prompt the extra cold prefill it
                                # would need on a slower host (deficit rule only)
     enabled: true
@@ -170,11 +179,14 @@ placement:
     calibration_file: ~/.ripple/calibration.yaml
     samples: 3                 # sizes per calibration run (2 or 3)
   # The measured concurrency curve (issue #210). The live ring holds one hour of
-  # 5 s buckets in memory; this file is what makes a level survive a restart, so
-  # `placement.decide_migration` has a `rate_h(n)` to price a move with instead
-  # of `no_curve`. Written by RIPPLE itself (atomic, mode 0600), read at start-up.
+  # 5 s buckets in memory; this file is what makes a level survive a restart.
+  # It is a *seed*, not a gate (issue #218): a level that is missing is
+  # interpolated, saturated or clamped from the levels that exist, so no move
+  # waits for a calibration run. Written by RIPPLE itself (atomic, mode 0600),
+  # read at start-up.
   curve_file: ~/.ripple/curve.json
-  curve:                       # what a calibration run measures per node
+  curve:                       # what `ripple calibrate --curve` measures per node
+                               # (optional: the seed improves with live traffic too)
     levels: 4                  # concurrency levels visited, n = 1 … levels
     samples_per_level: 2       # repetitions per level (the point is a mean)
     prompt_tokens: 512         # fixed sizes, so two runs are comparable

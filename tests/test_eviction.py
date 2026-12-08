@@ -235,6 +235,48 @@ async def test_fa19_when_every_slot_is_taken_an_idle_thread_gives_way(
     assert host_row(health, "A")["thread_slots"] + host_row(health, "B")["thread_slots"] == 2
 
 
+async def test_a_full_host_evicts_the_oldest_idle_thread_of_another_model(
+        stub_factory, ripple_factory):
+    """A slot belongs to the **host**, not to the model that holds it.
+
+    Measured live on 2026-12-08: both hosts at 20/20 slots, `inflight 0`, and
+    every DeepSeek request answered `503 no_slot` — because the eviction
+    candidate was filtered by the requested model, and every bound slot was held
+    by a Qwen conversation. The fleet sat idle and refused work for the whole TTL.
+
+    `max_inflight` is the limit on work; `max_threads` is the limit on
+    remembered conversations, and a remembered one yields its slot to any model.
+    """
+    from ripple.config import AffinityConfig  # noqa: PLC0415
+
+    a = stub_factory(models=[stub_model_loaded("small"), stub_model_loaded("big")])
+    harness = await ripple_factory(make_config([
+        host_config("A", a.url, node_id=a.state.node_id, max_threads=2),
+    ], affinity=AffinityConfig(min_prompt_tokens=1)))
+
+    # two finished conversations of the *other* model take both slots
+    for sid in ("s1", "s2"):
+        resp = await harness.ok(chat_body("small", prompt_for(0), turns=2),
+                                headers={"X-Session-Id": sid})
+        assert resp.headers["x-ripple-thread"] == f"sid:{sid}"
+        await asyncio.sleep(0.02)
+    assert await harness.slots() == {"A": 2}
+
+    # a request for the other model is not refused: the older conversation goes
+    third = await harness.ok(chat_body("big", prompt_for(1), turns=2),
+                             headers={"X-Session-Id": "b1"})
+    assert third.headers["x-ripple-reason"] == "slot_evict"
+    stats = await harness.stats()
+    assert stats["threads_evicted"] == 1
+    assert stats["http_503_total"] == 0
+    keys = [row["key"] for row in stats["threads"]]
+    assert "sid:s1" not in keys          # the older one gave way
+    assert "sid:s2" in keys              # the younger one kept its slot
+    assert "sid:b1" in keys              # the request was admitted
+    # still two slots: one gave way, the node did not grow a third
+    assert await harness.slots() == {"A": 2}
+
+
 def test_fa19_a_thread_with_a_request_in_flight_never_gives_up_its_slot():
     """The one thing eviction must never do: pull the slot from under a running
     request, which would cost that request its prefix cache mid-flight."""

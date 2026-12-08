@@ -1,0 +1,182 @@
+{
+  "lang": "it",
+  "source": "docs/glossary.json",
+  "entries": {
+    "Fleet": {
+      "term": "Flotta",
+      "body": "Tutti i nodi che un'istanza RIPPLE conosce, con i loro pesi, le loro sedi e il loro stato. L'unità che la dashboard mostra e l'unità su cui ragiona il placement."
+    },
+    "Node": {
+      "term": "Nodo",
+      "body": "Un'installazione oMLX dietro RIPPLE, identificata da un nome stabile e da un `node_id`, raggiungibile attraverso uno o più indirizzi. Un nodo è dove un modello viene davvero caricato e dove i token vengono davvero prodotti."
+    },
+    "Site": {
+      "term": "Sede",
+      "body": "Il luogo in cui sta un nodo, indicato in `config.yaml` (`sites[].networks`): la scheda lo stampa accanto al ruolo, e RIPPLE lo verifica contro le reti dell'indirizzo con cui raggiunge davvero la macchina — una contraddizione compare come `declared x, reached in y` e come una riga in `ripple doctor`. Una posizione, non una regola di routing: il placement non la legge mai, quindi un nodo nella sede sbagliata è un'etichetta sbagliata, non una decisione sbagliata."
+    },
+    "Cluster": {
+      "term": "Cluster",
+      "body": "Un deployment oMLX che esegue un solo modello su più di una macchina: il motore è diviso in ranghi, i Mac lo servono insieme, e un coordinatore risponde mentre gli altri lo alimentano. In RIPPLE un cluster è **un solo nodo** — una scheda, una riga di modello, una capacità — dichiarato con `cluster: true` e un indirizzo per macchina. La configurazione dice quante macchine e quali; il nodo conferma ciò che può: `distributed: true` sul modello e il suo `world_size` (§6.7). Non è la stessa parola del §9.4, dove «un cluster» significa più Mac indipendenti dietro un solo RIPPLE: quelli sono nodi separati con modelli separati, e un deployment in cluster è ciò che li sostituisce finché è in funzione."
+    },
+    "Snapshot": {
+      "term": "Istantanea",
+      "body": "Il momento a cui appartengono i numeri della pagina — la parola e l'orologio nell'intestazione, riempiti con l'ultimo pull di `/healthz` e `/stats`. La parola suona congelata e i valori non lo sono: la pagina non viene mai ricaricata, sostituisce ogni valore ogni due secondi, quindi un'istantanea è la più recente e non una copia che si può tenere ferma."
+    },
+    "RTT": {
+      "term": "Andata e ritorno",
+      "body": "Tempo di andata e ritorno: quanti millisecondi ha impiegato una sonda a rispondere, `hosts[].rtt_ms` — la chiamata `/health` che RIPPLE fa per decidere se il nodo c'è. È una proprietà del collegamento e di questo momento, non della velocità della macchina; un nodo raggiunto via WAN lo mostra qui per primo, molto prima che si sappia qualcosa dei suoi token."
+    },
+    "Request": {
+      "term": "Richiesta",
+      "body": "Una chiamata all'API — un prompt, una risposta, una riga nella tabella della cronologia. Tre contatori portano la parola e contano cose diverse. `requests total` nella fascia dei KPI è incrementato all'inizio dell'handler, prima che venga scelto un nodo: conta le richieste **in arrivo**, una volta ciascuna — una richiesta che fallisce su un nodo e viene ritentata su un secondo conta una volta sola, e una richiesta che non ha raggiunto nessun nodo (un 503 senza host disponibile) conta comunque. `6 requests` nel piè di pagina di una scheda è incrementato dentro il tentativo per nodo, quindi è un conteggio di **tentativi**: una richiesta ritentata conta due volte, una per ogni nodo a cui è stata inviata. `RQ` nel registro conta le chiamate a cui un nodo ha **risposto**, aggiunte quando la risposta viene registrata. Non è un thread: un thread è la conversazione, una richiesta è un suo turno, un thread porta centinaia di richieste, e una richiesta una tantum non porta alcun thread. `RQ` e `inflight` rispondono comunque a domande diverse: cosa ha risposto il nodo da quando il suo contatore è partito, e cosa sta girando adesso."
+    },
+    "Token": {
+      "term": "Token",
+      "body": "Un'unità di testo come la conta il modello — una parola, un pezzo di parola o un segno di punteggiatura; prompt, risposte e lunghezze di contesto si contano in token, mai in caratteri, e `tok/s` sono token al secondo. È anche la parola per la credenziale che un client invia (`API key`), ed è per questo che la tabella del registro si chiama *Carico per token API*: lì indica il chiamante, non il testo."
+    },
+    "RQ, PTK, CTK, PP, TG": {
+      "term": "RQ, PTK, CTK, PP, TG",
+      "body": "Le abbreviazioni sopra il lavoro in **Carico per host**: `RQ` richieste — contate da RIPPLE stesso, una per chiamata risposta — e `PTK` token di prompt e `CTK` token di completamento, che il nodo riporta dalle proprie cifre di usage; le due colonne dei token sono in milioni (`Mtok`). `PP` e `TG` sono la trappola: nella tabella del registro sono **secondi** — il tempo che il nodo ha passato in prefill e in generazione, sommati dai `prompt_eval_duration` e `generation_duration` di oMLX — mentre sulla scheda le stesse due lettere stampano le **velocità** in tok/s (`prefill 812 tok/s · decode 61 tok/s`). Stesse lettere, due grandezze; l'intestazione della colonna porta l'unità, non la lettera. PTK è ciò che il nodo ha letto, CTK ciò che ha scritto."
+    },
+    "Error": {
+      "term": "Errore",
+      "body": "Una richiesta che non è tornata come risposta. Il `n errors` della scheda (`hosts[].errors_total`) conta quelle a cui il nodo non ha mai risposto — era spento, irraggiungibile o ha rifiutato la connessione — mentre la colonna `errors` del registro conta anche quelle e aggiunge ogni risposta che il nodo ha restituito con un 4xx o 5xx, quindi i due numeri differiscono dei rifiuti che il nodo stesso ha inviato. Una richiesta che non ha mai raggiunto il nodo è un errore e non una richiesta; una a cui il nodo ha risposto con un errore è entrambe."
+    },
+    "Thread": {
+      "term": "Thread",
+      "body": "Una conversazione, l'unità del placement e della cache di prefisso. Un thread tiene uno slot su esattamente un nodo finché non viene spostato, eliminato, il suo TTL scade o viene espulso. L'espulsione è il quarto finale e l'unico che nessuno ha chiesto: quando arriva una nuova conversazione e il nodo non ha slot liberi, RIPPLE scarta il thread inattivo usato meno di recente per fare posto, contato nella fascia dei KPI sotto `Threads new`, come la riga `… evicted` — l'alternativa era stata misurata prima che l'espulsione esistesse: 24 thread finiti, `inflight 0`, e ogni nuova conversazione rifiutata con `503 no_slot`. Il costo è al massimo un nuovo prefill se quella conversazione torna. Identificato dall'`X-Session-Id` del client (`sid:…`) o da un'impronta del suo primo messaggio (`fp:…`)."
+    },
+    "Thread hit": {
+      "term": "Thread riutilizzato",
+      "body": "Una richiesta arrivata con un id di sessione che RIPPLE conosce già e che ha trovato il suo thread — `Thread hits` nella fascia dei KPI, contato nel momento in cui il thread viene trovato. Non è un cache hit: non si verifica se il prefisso è ancora caldo, e un thread appena spostato su un altro nodo, o la cui cache il nodo ha scartato, conta comunque come hit. Un numero alto dice che le conversazioni sono rimaste insieme, non che il prefill è stato saltato."
+    },
+    "Slot": {
+      "term": "Slot",
+      "body": "Il posto che una conversazione conserva su un nodo: finché il suo thread vi tiene uno slot, la cache di prefisso resta valida e la richiesta successiva salta il prefill. La cella `thread slots` sono gli slot vincolati adesso rispetto agli slot che il nodo può tenere — `3 / 20`, dove il secondo numero è `max_threads`. Uno slot non è `inflight`: uno slot è tenuto anche da una conversazione inattiva, finché il suo TTL non scade, il thread non viene spostato o non viene eliminato, mentre `inflight` conta solo ciò che sta girando in questo secondo. Quindi `3 / 20` accanto a `inflight 0 / 6` è uno stato ordinario — tre conversazioni tengono qui le loro cache, nessuna delle tre sta rispondendo."
+    },
+    "Slot states (working, idle, silent)": {
+      "term": "Stati dello slot (in corso, inattivo, silenzioso)",
+      "body": "Le tre parole sotto la cella `thread slots`, che contano gli slot tenuti da un nodo: *in corso* significa che una richiesta di quella conversazione sta girando adesso, *inattivo* che lo slot è tenuto mentre non gira nulla, e *silenzioso* che non gira nulla da quindici minuti (`THREAD_SILENT_SECONDS`, 900 s). Non sono una partizione: un thread silenzioso è anche inattivo, quindi `2 working · 5 idle · of those 3 silent` è una sola ripartizione con un avviso dentro, e l'`of those` del tooltip è ciò che impedisce di leggere il terzo numero come un quarto gruppo — un thread silenzioso tiene ancora il suo slot e la sua cache finché il TTL non scade o qualcuno non lo elimina, e solo la stessa conversazione può risvegliarlo."
+    },
+    "Inflight": {
+      "term": "Inflight",
+      "body": "Le richieste in esecuzione su questo nodo in questo momento — il numero a sinistra della cella `inflight`, contro `max_inflight` a destra. Può essere 0 mentre gli slot sono vincolati (vedi **Slot**) e 0 mentre la curva mostra ancora 1–4 (vedi **Serie**): un conteggio corrente non dice nulla su ciò che il nodo ha fatto prima. `max_inflight` è il tetto del lavoro simultaneo, `spill_threshold` il numero più basso a partire dal quale il nuovo lavoro preferisce un altro nodo."
+    },
+    "Ephemeral": {
+      "term": "Effimero",
+      "body": "Una richiesta breve e una tantum — sotto `affinity.min_prompt_tokens` (8192) o inviata con una chiave one-shot — che non tiene né thread né slot né cache: non si perde nulla a collocarla ovunque, quindi decide il solo carico (`x-ripple-reason: ephemeral`). Continua comunque a contare come carico sul suo nodo per `affinity.ephemeral_window_seconds` (60 s) dopo che è finita, così una raffica di chiamate brevi non viene subito dimenticata dal placement."
+    },
+    "Embedding": {
+      "term": "Embedding",
+      "body": "Un modello che trasforma il testo in un vettore invece di rispondere a parole — un modello utility, quindi una chiamata a esso non tiene né thread né slot ed è collocata dal solo carico e dalla residenza, contro il budget utility del nodo. Il suo lavoro si conta in token, non in slot di conversazione, perché non c'è una conversazione che ne tenga uno."
+    },
+    "Reranker": {
+      "term": "Reranker",
+      "body": "Un modello che assegna un punteggio a un elenco di documenti rispetto a una query e li restituisce in ordine — utility come un embedding, nessun thread, nessuno slot, ammesso contro `max_inflight_utility`. Cinquanta rerank su un documento non sono cinquanta rerank su cinquanta documenti, ed è per questo che il blocco Distribuzione lo misura in token quando la quota di lavoro è attiva invece di contare le chiamate."
+    },
+    "Share, target share": {
+      "term": "Quota, quota obiettivo",
+      "body": "La parte del budget di thread della flotta che un nodo *dovrebbe* portare, derivata dal suo peso — i pesi `3` e `2` significano 60 % e 40 % — e stampata nella cella degli slot come `target 60 %`. È un'intenzione, non una misura. È una proprietà del **nodo**: non esiste un obiettivo per modello, quindi lo stesso 60/40 vale in ogni blocco della Distribuzione e la sottoetichetta della colonna dice `node weight`. Ciò che un blocco misura rispetto a esso è la quota di slot di quel modello stesso (`Ist %`, da `threads.model_share`); la ripartizione della flotta — ogni slot vincolato sul nodo, qualunque modello contenga — sta una volta sola sopra i blocchi. E non è il `relative load` nella stessa cella: l'obiettivo è dove il nodo dovrebbe essere, il carico relativo è ciò che il traffico gli costa adesso."
+    },
+    "Relative load": {
+      "term": "Carico relativo",
+      "body": "La parte della propria velocità a flusso singolo che un nodo sta perdendo adesso — `1 − current rate / solo rate`, stampata come percentuale nella frase della cella degli slot, `Load 16 %`. `0 %` significa che va ancora alla sua velocità da solo, e un `—` significa *non misurato*, che non è lo stesso di 0. Non è la quota obiettivo: l'obiettivo è la quota che il nodo dovrebbe portare, il carico relativo è la velocità che sta perdendo in questo momento."
+    },
+    "Spill": {
+      "term": "Spill",
+      "body": "`spill_threshold` — il numero di richieste in corso a partire dal quale un nodo conta come pieno e il nuovo lavoro preferisce l'altro; il tooltip della cella inflight lo nomina (`spills from 4`). Sta sotto `max_inflight` di proposito: il tetto è ciò che il nodo può ancora prendere, la soglia di spill è dove RIPPLE smette di riempirlo."
+    },
+    "Rebind": {
+      "term": "Rebind",
+      "body": "Un thread preso da un nodo e vincolato a un altro, contato nella cella `rebind` della fascia dei KPI (`threads_rebound`). Un contatore, due eventi, ed entrambi sono rebind: lo spostamento a prezzo dello sweep, che livella la distribuzione e scrive nel log `rebind thread=… src=… dst=…`, e una richiesta in arrivo che viene ricollocata prima dell'invio, registrata come `migrate thread=… from=… to=…` e annotata nella cronologia con motivo `moved`. A separarli è chi paga: lo sweep sposta un thread inattivo per l'equilibrio della flotta, il turno in arrivo sposta se stesso perché il prefill si ripaga nei turni che restano. Il contatore non li distingue — il motivo nella cronologia sì."
+    },
+    "Sweep": {
+      "term": "Sweep",
+      "body": "Il passaggio periodico dietro `placement.optimizer` (issue #80): ogni `interval_seconds` (30 s) chiede quale nodo porta il carico relativo più alto e se spostare un thread inattivo alzerebbe il throughput **totale** della flotta, e sposta al massimo `max_moves_per_hour` (4) thread all'ora. Non è la decisione di rebind per richiesta — lo sweep scansiona la flotta, il rebind sorveglia ogni singolo spostamento — ma uno spostamento fatto dallo sweep è contato nella stessa cella `rebind`. Un nodo la cui curva di concorrenza non è mai stata misurata viene saltato (`no_curve`), quindi un'installazione nuova non sposta nulla."
+    },
+    "Curve": {
+      "term": "Curva",
+      "body": "La velocità di decode che un nodo ha misurato ai livelli di concorrenza per cui ha un punto — l'elenco della cella `curve`, per esempio `1–6, 8` su un nodo e `1–5, 7, 8` su un altro, con sotto l'età di quella misura. Un livello conta quando ha almeno `CURVE_MIN_BUCKETS` (3) intervalli puliti da 5 secondi o un punto datato nell'archivio delle curve che sopravvive a un riavvio; un livello che la serie conosce solo da un EMA obsoleto viene scartato (issue #211), perché «trascinato da una richiesta finita un'ora fa» non è una misura. La calibrazione misura una manciata di livelli e il traffico reale ne aggiunge altri fino a `max_inflight`, quindi l'elenco varia da nodo a nodo e da modello a modello — un livello che nessuno ha misurato è stimato dai vicini. Sopra il livello **più alto misurato** il *totale* resta costante, `r(k) = T(k_max)/k` — non la velocità — e sotto il più basso la velocità viene limitata; nulla, da nessuna parte, satura a 4. Dice quanto velocemente il nodo consegna *a quel carico*, non quanto è carico adesso. Il placement lo legge per decidere se spostare qui una conversazione conviene, ed è scritto in `~/.ripple/curve.json`, così sopravvive a un riavvio."
+    },
+    "Calibration": {
+      "term": "Calibrazione",
+      "body": "Una sessione di misura su un nodo, avviata con il suo pulsante `Calibrate` o con `ripple calibrate`: la metà *load* carica uno dopo l'altro i modelli del nodo e cronometra ciascuno, e la metà *decode* trasmette un prompt fisso a 1, 2, 3 e 4 richieste parallele e riempie la curva di punti misurati. Ciò che la metà load produce sono **secondi**: ogni campione è una dimensione in gigabyte e il tempo che ha impiegato, e un caricamento che nessuno ha misurato si legge da quei punti per interpolazione lineare a tratti fra essi — ed è il tempo rimanente su una riga di caricamento. Nulla viene messo a punto e nulla è statistico. Non calibra la memoria: nessuna parte della sessione misura o corregge quanti gigabyte occupi un modello, e la dimensione sulla scheda viene dal rapporto del nodo stesso, non da qui. Richiede che il nodo sia quieto: il pulsante è spento mentre vi gira una richiesta, uno script ha bisogno di `--force` per un nodo che tiene ancora un thread, e un modello bloccato e residente rifiuta la metà load (lo sweep non espelle nulla, quindi non gli importa)."
+    },
+    "Node total": {
+      "term": "Totale nodo",
+      "body": "Il throughput che la scheda della flotta mostra per un nodo: la somma delle velocità di ogni modello che il nodo ha eseguito nell'intervallo misurato, `n · rate` per modello, sommati. Il throughput è additivo fra i modelli — due modelli che decodificano a 60 e 30 tok/s significano che la macchina ha prodotto 90 token al secondo — ed è l'affermazione che chiede *quanto è occupato questo nodo*. L'`n` in `n · rate` sono i flussi nell'intervallo, una media sui suoi campioni, quindi può essere frazionario ed è confrontabile con `inflight` più che identico a esso. Non è una misura del carico: un token di un modello da 400 GB e un token di uno da 9B non sono la stessa quantità di lavoro della macchina, e quando il traffico passa dal modello piccolo a quello grande la somma scende mentre la macchina lavora di più. Il carico è `inflight` contro il limite di ammissione. Non esiste un corrispettivo per richiesta a livello di nodo, perché `total / n` su modelli diversi non descrive nessuno di essi; la velocità per richiesta vive nella scheda della distribuzione, per modello. Tre stati, e `partial` nel payload è vero per gli ultimi due: misurato; **trattenuto**, l'ultima velocità misurata trascinata mentre una generazione è in corso, una stima e non un limite inferiore; e **incompleto** (`unrated_n > 0`), un modello ha girato senza avere ancora una velocità, quindi la somma copre solo i modelli con velocità. Due età: l'età dell'intervallo, dall'ultimo campione di qualunque tipo, e l'età della velocità, quando la velocità dietro un totale positivo è stata davvero misurata — può avere minuti mentre il nodo è occupato. Un nodo senza alcun campione dice `no measurement since the restart`; un nodo che lavora senza velocità dice `working, rate unknown`."
+    },
+    "Series (tachograph)": {
+      "term": "Serie (tachigrafo)",
+      "body": "La linea sotto le metriche di una scheda: il **Totale nodo** in intervalli da 5 secondi sulla finestra indicata al suo bordo destro (15 minuti), alimentata dalla sonda da 10 secondi e tenuta in memoria. Una linea, non due — la velocità per richiesta ha lasciato il grafico per la scheda della distribuzione, dove il modello a cui appartiene ha un nome. Un intervallo senza velocità è un vuoto, non uno zero: il grafico non interpola mai. Quattro stati, quattro aspetti: nessun campione (nessun punto), non ha girato nulla (`0.0`, un punto a zero), ha girato senza velocità (nessun punto), misurato (un punto, marcato `~` quando la velocità era trattenuta). `hosts[].series` resta per modello — la curva di concorrenza prezza gli spostamenti da lì — mentre la scheda legge `hosts[].series_node`; la chiave `per_thread` dentro una voce di serie è una denominazione storica, e ciò che contiene è una velocità per richiesta, quindi la pagina non deve chiamarla per thread. Non è `inflight`, la cella accanto: quella è il conteggio del nodo **adesso** e include richieste che non producono mai una velocità, mentre ogni punto qui appartiene a un intervallo passato. Non è nemmeno la `curve`: la serie è viva e parte vuota con il processo, mentre la curva è una misura che sopravvive a un riavvio — ed è per questo che una scheda può mostrare `1–4 parallel` in `curve`, `no measurement since the restart` sotto la serie e `inflight 0` senza slot vincolati nello stesso momento."
+    },
+    "Ceiling": {
+      "term": "Tetto",
+      "body": "La memoria che un nodo può usare in tutto: il numero a destra della riga `41.9 GB of 64.0 GB` sopra la barra della memoria, come il nodo lo riporta nel proprio `/health`. Oltre esso non si carica nulla. Non è la `hard threshold`: il tetto è il muro assoluto in GB, la soglia rigida è la quota di esso a partire dalla quale la guardia rifiuta."
+    },
+    "Guard": {
+      "term": "Guardia",
+      "body": "Se il nodo rifiuta un caricamento a freddo che spingerebbe la memoria oltre la soglia rigida — `Guard on` o `Guard off` nel piè di pagina della scheda. Accesa, un tale caricamento riceve `507` invece di un'espulsione; spenta, viene lasciato passare senza controllo e l'LRU di oMLX decide cosa fare posto."
+    },
+    "Hard threshold": {
+      "term": "Soglia rigida",
+      "body": "La quota del tetto a partire dalla quale la guardia rifiuta un caricamento — `0.95`, cioè 95 %, il marcatore tratteggiato nella barra della memoria, stampato come `limit 95 % (estimated)`. La guardia la confronta con la *stima* (`used_bytes`), non con la misura, quindi il marcatore vale per il tratto tratteggiato della stima nella barra e non per il riempimento pieno."
+    },
+    "Prefix cache": {
+      "term": "Cache di prefisso",
+      "body": "Lo stato KV del prompt di una conversazione che un nodo conserva dopo aver risposto, così la richiesta successiva del thread lo riusa invece di pagare di nuovo il prefill — il motivo per cui vale la pena tenere un thread sul posto. La riga `cache` mostra i token dell'ultima risposta che sono venuti da essa rispetto al prompt di quella richiesta (`689 / 694`); `0` significa che il prefisso era freddo, `—` che il nodo non ha riportato nulla."
+    },
+    "Prefill": {
+      "term": "Prefill",
+      "body": "La fase in cui il nodo legge il prompt e costruisce la cache KV, prima che compaia il primo token. È la parte costosa di un avvio a freddo, e il motivo per cui vale la pena tenere un thread sul posto: un prefisso in cache la salta."
+    },
+    "Decode": {
+      "term": "Decode",
+      "body": "La fase in cui il nodo produce i token uno alla volta — il numero `tok/s` sulle schede. Prefill e decode sono le due fasi per cui lampeggia il pallino accanto a un modello caricato."
+    },
+    "Ledger": {
+      "term": "Registro",
+      "body": "Il resoconto per nodo di ciò che ogni macchina *ha fatto* dall'ultimo azzeramento: inattivo, caricamento, prefill, misto e decode come secondi esclusivi, più richieste e token. I cinque stati sommano a `sampled_seconds` — il tempo in cui il nodo è stato davvero osservato in quella finestra, ogni tick da dieci secondi addebitato allo stato visto al suo inizio — e questo è il denominatore di ogni percentuale nelle righe di carico: la quota di uno stato sono i suoi secondi divisi per `sampled_seconds`, non per l'orologio da parete della finestra (vedi **Finestra, da**). Vive in `/stats → host_stats` e `/healthz → load`, è persistito in `~/.ripple/host_stats.json`, ed è la tabella *Carico per host* — la prima delle tre nella sezione **Carichi (host, API, modelli)**. Conta il lavoro del nodo, non le decisioni di RIPPLE."
+    },
+    "Uptime": {
+      "term": "Uptime",
+      "body": "Il tempo di esecuzione del processo RIPPLE dal suo ultimo avvio (`uptime_seconds`), stampato nella fascia dei KPI e azzerato solo da un riavvio — non da un azzeramento del registro: **Finestra, da** è il tratto che il registro copre, e `POST /admin/stats/reset` sposta quella finestra mentre l'uptime continua a contare."
+    },
+    "Window, since": {
+      "term": "Finestra, da",
+      "body": "Il tratto di tempo che i numeri del registro coprono: `since` è quando è iniziato — l'ultimo azzeramento, o l'avvio del processo se il registro non è mai stato azzerato — e la durata stampata dopo il punto è l'orologio da parete fino ad adesso (`window_seconds`). Al suo interno, `sampled_seconds` è il tempo in cui gli stati sono stati davvero osservati: un tick a cui il nodo non ha risposto si aggiunge alla finestra e a nessuno stato, quindi i cinque stati sommano a `sampled_seconds` e non a `window_seconds`."
+    },
+    "Requests in the window": {
+      "term": "Richieste nella finestra",
+      "body": "La colonna `requests` per modello del blocco Distribuzione — non la cella `Requests since start` accanto, che è un altro contatore: quella somma `by_host[].requests` da quando il processo è partito e solo un riavvio la azzera. Questa colonna: gli invii che RIPPLE ha mandato per nodo e modello dentro la finestra di **900 secondi** che serve anche la serie (`hosts[].requests_by_model`, `requests_window_seconds`), non dall'avvio — un modello che ha servito una richiesta un'ora fa mostra 0. Conta ciò che RIPPLE ha inviato, quindi un nuovo tentativo è un secondo invio e conta di nuovo, anche verso lo stesso nodo; una richiesta ritentata sull'altro nodo compare sotto entrambi. La sua fine è sempre adesso, quindi il numero scende man mano che il traffico invecchia, e non è l'`RQ` del registro, che conta le risposte dall'ultimo azzeramento."
+    },
+    "Segment": {
+      "term": "Segmento",
+      "body": "Un tratto della barra di carico di un nodo: la larghezza di un singolo stato in quella riga, disegnata come la sua quota della finestra campionata della riga, con durata e percentuale nel tooltip. Uno stato con zero secondi non riceve alcun segmento — un filo di nulla sembrerebbe una misura — quindi una barra vuota significa che in quella finestra non è stato campionato nulla — con l'inattivo nascosto, che l'intera finestra era inattiva — e non una riga di zeri."
+    },
+    "Cross-check": {
+      "term": "Controprova",
+      "body": "Il secondo libro sotto il blocco del carico: `RQ`, `PTK` e `CTK` letti dallo SQLite di ogni nodo (`GET /admin/api/usage?range=today`), stampati accanto al registro di RIPPLE e mai sommati ad esso. È lì per essere confrontato, non fuso — il divario è il traffico passato accanto a RIPPLE — ed è deliberatamente indipendente: `POST /admin/stats/reset` azzera il registro di RIPPLE e lascia che la tabella del nodo continui a contare, quindi subito dopo un azzeramento i due non concordano ed entrambi hanno ragione."
+    },
+    "Overlay": {
+      "term": "Overlay",
+      "body": "Lo stato dell'operatore che RIPPLE tiene *sopra* oMLX senza scrivervi dentro: finestre di manutenzione, policy dei modelli e blocchi, e la flotta stessa — `~/.ripple/maintenance.yaml`, `models.yaml`, `runtime.yaml`. È un overlay in senso letterale — RIPPLE lo legge prima di instradare, oMLX non lo vede mai — ed è per questo che spegnere un modello, mettere un nodo in manutenzione o aggiungere una macchina è sempre reversibile e non cambia mai l'installazione di oMLX. `config.yaml` è la base sotto di esso e non vi si scrive mai; un nodo in `runtime.yaml` è uno che esiste solo lì, ed è per questo che può essere rimosso di nuovo e che la scheda della flotta lo marca `added at the page` (§5.1). La base è l'unica cosa che non si può annullare dalla pagina: un nodo che `config.yaml` dichiara risponde a `DELETE /admin/nodes/{name}` con `409 config_host` e le parole *disattivalo invece*, perché un clic non deve poter cancellare una macchina dal file — disattivato, resta nel file, esce dal pool, e la decisione sopravvive a un riavvio."
+    },
+    "API key": {
+      "term": "Chiave API",
+      "body": "Il token bearer che un chiamante presenta: una *chiave di client* creata su `/keys`, che apre `/v1/*`, nomina il chiamante nella tabella *Carico per token API* del registro e può essere limitata a un elenco di modelli — oppure la *chiave di amministrazione* da `config.yaml`, che apre `/admin/*` e ogni comando di scrittura della dashboard. La pagina chiede la chiave di amministrazione una volta e la tiene nella scheda; senza, i comandi sono in grigio e dicono perché."
+    },
+    "Lock": {
+      "term": "Blocco",
+      "body": "Una promessa di residenza, impostata con il lucchetto nella scheda Modelli: un modello bloccato non viene espulso per fare posto a un altro, e RIPPLE lo precarica appena un nodo che lo elenca è sano. Appartiene al modello, non a una macchina, e non è il campo della policy — `disabled` e `hidden` decidono se un modello viene instradato, il blocco decide se i suoi pesi possono essere scaricati. Da non confondere con un *thread* fissato, che ha esaurito i suoi spostamenti e non ha nulla a che fare con la memoria."
+    },
+    "Maintenance": {
+      "term": "Manutenzione",
+      "body": "Una finestra che l'operatore dichiara su un nodo: non prende nuovo lavoro, le richieste già in corso finiscono, e RIPPLE non cambia nulla su oMLX — la finestra vive in `~/.ripple/maintenance.yaml` e sopravvive a un riavvio di RIPPLE. Una finestra con una fine restituisce il nodo da sola, una senza fine corre finché non viene terminata. Non è lo stesso di **Drain**: una finestra tiene il nodo nella flotta, un drain è l'attesa limitata prima che un nodo venga rimosso o disattivato."
+    },
+    "Drain": {
+      "term": "Drain",
+      "body": "Togliere un nodo dal pool *e aspettare*: dal primo momento non gli viene inviato nuovo lavoro, le richieste che ha già accettato finiscono, e solo allora il nodo viene rimosso (`DELETE /admin/nodes/{name}`) oppure tenuto e disattivato (`POST /admin/nodes/{name}/disable`). L'attesa è limitata da `fleet.drain_seconds` (120 s per impostazione predefinita); quando scade non viene rimosso nulla e il nodo resta disattivato. Il drain è la differenza fra una rimozione e un taglio — una richiesta strappata sotto un nodo risponde con un flusso troncato invece che con un errore."
+    }
+  }
+}

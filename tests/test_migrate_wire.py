@@ -19,12 +19,15 @@ from __future__ import annotations
 import logging
 import time
 
+import httpx
+
 from ripple.config import MigrateConfig, PlacementConfig, RebindConfig
 from ripple.placement import MigrationDecision
 from ripple.proxy import _migration_note
 
 from tests.support import (chat_body, host_config, make_config, prompt_for,
                            stub_model_loaded)
+from tests.test_placement import M3_CURVE, M5_CURVE, seed_curve
 
 
 def request_lines(caplog) -> list[str]:
@@ -52,11 +55,13 @@ async def _two_hosts(stub_factory, ripple_factory, *, enabled: bool, **placement
 
 async def test_an_unpriceable_fleet_keeps_todays_reason_and_says_why(
         stub_factory, ripple_factory, caplog):
-    """`no_curve` is not a reason about the turn, so `thread` stays — the note tells.
+    """`measuring` is not a reason about the turn, so `thread` stays — the note tells.
 
     This fleet has no measured curve and no `pp_tps`, so the calculus cannot run
-    at all. The dispatch still went to the bound thread's host, `reason=thread`
-    is still true, and the `decision=` note on the same line names the obstacle —
+    yet. Issue #218: that is no longer a dead end — the chain asks the node to
+    measure its own cold prefill rate and the decision says `measuring` while it
+    runs. The dispatch still went to the bound thread's host, `reason=thread` is
+    still true, and the `decision=` note on the same line names the obstacle —
     an operator reads *why* without the routing reason becoming a verdict the
     decision never reached.
     """
@@ -75,7 +80,8 @@ async def test_an_unpriceable_fleet_keeps_todays_reason_and_says_why(
     line = request_lines(caplog)[-1]
     assert f"host={bound}" in line
     assert "reason=thread" in line
-    assert "decision='migrate no_curve" in line, line
+    assert "decision='migrate measuring" in line, line
+    assert "no pp_tps" in line, line
 
 
 def _seed_curve(host, model: str, rate: float, *, now: float) -> None:
@@ -167,9 +173,15 @@ async def test_cold_pp_tps_refuses_a_cache_hit(stub_factory, ripple_factory):
     assert harness.ripple.cold_pp_tps("B") is None
 
 
-async def test_the_view_charges_the_measured_rate_when_there_is_one(
+async def test_the_chain_is_configured_then_measured_then_probed(
         stub_factory, ripple_factory):
-    """`migration_view` is `fleet_view` plus the measured cold prefill rate."""
+    """`hosts[].pp_tps` → the ledger's cold measurement → a probe (issue #218).
+
+    The configured number is the operator's answer and wins; without one the
+    node's own cold request is the price; without either the view carries 0 and
+    a probe is scheduled — the decision then says `measuring` and the next scan
+    has a number. A probe is asked for once per `(host, model)` per cooldown.
+    """
     harness, _a, _b = await _two_hosts(stub_factory, ripple_factory, enabled=True,
                                        pp_tps=3680.0)
     before = harness.ripple.migration_view("m1")
@@ -179,11 +191,160 @@ async def test_the_view_charges_the_measured_rate_when_there_is_one(
         "prompt_tokens": 700, "cached_tokens": 0,
         "prompt_tokens_per_second": 1254.0})
     after = harness.ripple.migration_view("m1")
-    assert after.hosts["A"].pp_tps == 1254.0, "the measurement wins"
-    assert after.hosts["B"].pp_tps == 3680.0, "B was never measured cold"
+    assert after.hosts["A"].pp_tps == 3680.0, "the configured rate wins over the ledger"
     # The band's samples travel with the view, unchanged.
     harness.ripple._delta_history.extend([1.0, 2.0, 3.0])
     assert harness.ripple.migration_view("m1").delta_history == (1.0, 2.0, 3.0)
+
+
+async def test_without_a_configured_rate_the_ledger_answers(
+        stub_factory, ripple_factory):
+    harness, _a, _b = await _two_hosts(stub_factory, ripple_factory, enabled=True)
+    harness.ripple.usage.record(host="A", usage={
+        "prompt_tokens": 700, "cached_tokens": 0,
+        "prompt_tokens_per_second": 1254.0})
+
+    view = harness.ripple.migration_view("m1")
+
+    assert view.hosts["A"].pp_tps == 1254.0, "the cold measurement is the price"
+    assert view.hosts["B"].pp_tps == 0.0, "B has neither a config nor a measurement"
+
+
+async def test_a_node_without_a_price_is_probed_once_per_cooldown(
+        stub_factory, ripple_factory):
+    """The chain ends in a measurement: B is asked, and not asked again.
+
+    Both nodes carry a curve — a node that has served anything has one, and a
+    probe is only worth a request when the prefill price is the *last* number
+    missing (see `test_a_node_without_a_curve_is_not_probed`).
+    """
+    harness, a, b = await _two_hosts(stub_factory, ripple_factory, enabled=True)
+    seed_curve(harness.host("A"), M5_CURVE)
+    seed_curve(harness.host("B"), M3_CURVE)
+    ripple = harness.ripple
+
+    ripple.migration_view("m1")
+    assert ("B", "m1") in ripple._pp_probes, "a host with no price is probed"
+    assert ("A", "m1") in ripple._pp_probes
+
+    first = dict(ripple._pp_probes)
+    ripple.migration_view("m1")
+    assert ripple._pp_probes == first, "inside the cooldown nothing is probed again"
+
+    # The cooldown is a config number, not a constant.
+    assert ripple.cfg.placement.migrate.probe_cooldown_seconds == 900.0
+
+
+async def test_a_node_without_a_curve_is_not_probed(
+        stub_factory, ripple_factory):
+    """No curve means no price to complete — so no request is spent finding one.
+
+    `_delta_total` answers `no_curve` before it ever reads `pp_tps`, so a probe
+    on such a node would buy nothing and would put traffic on a node the
+    decision has already refused. Its curve comes from real traffic instead:
+    `choose()` places new conversations by deficit and never reads a curve.
+    """
+    harness, _a, _b = await _two_hosts(stub_factory, ripple_factory, enabled=True)
+    ripple = harness.ripple
+
+    ripple.migration_view("m1")
+
+    assert ripple._pp_probes == {}, "an empty curve is not a reason to send a request"
+
+
+async def test_a_probe_records_the_rate_cold_pp_tps_reads(
+        stub_factory, ripple_factory):
+    """`_record_pp_probe` is the write side: the next view has the number."""
+    harness, _a, _b = await _two_hosts(stub_factory, ripple_factory, enabled=True)
+    ripple = harness.ripple
+    assert ripple.cold_pp_tps("B") is None
+
+    ripple._record_pp_probe("B", "m1", {
+        "prompt_tokens": 512, "cached_tokens": 0,
+        "prompt_tokens_per_second": 1180.0})
+
+    assert ripple.cold_pp_tps("B") == 1180.0
+    assert ripple.migration_view("m1").hosts["B"].pp_tps == 1180.0
+
+
+async def test_the_probe_run_records_what_the_node_reports(
+        stub_factory, ripple_factory):
+    """End to end: the request is built, the `usage` block is filed, `cold_pp_tps` has it.
+
+    The stub server's non-streaming `usage` carries no prefill rate, so the
+    response is faked here — the point is the wiring: one POST to
+    `/v1/chat/completions` on the node's own address, `max_tokens: 1`, and the
+    reported `prompt_tokens_per_second` ends up where `cold_pp_tps` reads.
+    """
+    harness, _a, _b = await _two_hosts(stub_factory, ripple_factory, enabled=True)
+    ripple = harness.ripple
+    host = ripple.fleet.get("B")
+    seen: dict = {}
+
+    class _Response:
+        status_code = 200
+
+        @staticmethod
+        def json() -> dict:
+            return {"usage": {"prompt_tokens": 512, "cached_tokens": 0,
+                              "prompt_tokens_per_second": 1180.0}}
+
+    class _Client:
+        async def post(self, url, *, json=None, headers=None, timeout=None):
+            seen.update(url=url, body=json, headers=headers)
+            return _Response()
+
+    real = ripple.proxy_client
+    ripple.proxy_client = _Client()
+    try:
+        await ripple._probe_pp_tps_run(host, "m1")
+    finally:
+        ripple.proxy_client = real
+
+    assert str(seen["url"]).endswith("/v1/chat/completions")
+    assert str(seen["url"]).startswith(host.resolved_address)
+    body = seen["body"]
+    assert body["model"] == "m1" and body["max_tokens"] == 1
+    assert body["stream"] is False
+    assert len(body["messages"][0]["content"].split()) >= 400, "a ~512-token prompt"
+    assert ripple.cold_pp_tps("B") == 1180.0
+
+
+async def test_a_probe_failure_is_swallowed(stub_factory, ripple_factory):
+    """A node that refuses the probe must not raise into anything."""
+    harness, _a, _b = await _two_hosts(stub_factory, ripple_factory, enabled=True)
+    ripple = harness.ripple
+    host = ripple.fleet.get("B")
+
+    class _Client:
+        async def post(self, *_a, **_kw):
+            raise httpx.ConnectError("no route")
+
+    real = ripple.proxy_client
+    ripple.proxy_client = _Client()
+    try:
+        await ripple._probe_pp_tps_run(host, "m1")   # must not raise
+    finally:
+        ripple.proxy_client = real
+
+    assert ripple.cold_pp_tps("B") is None
+
+
+async def test_a_probe_never_costs_a_load_or_measures_a_utility_model(
+        stub_factory, ripple_factory):
+    """The two mandatory guards: a resident chat model only."""
+    harness, _a, _b = await _two_hosts(stub_factory, ripple_factory, enabled=True)
+    ripple = harness.ripple
+    host = ripple.fleet.get("B")
+
+    host.models["m1"].loaded = False
+    ripple._probe_pp_tps(host, "m1")
+    assert ("B", "m1") not in ripple._pp_probes, "a probe must never cause a load"
+
+    host.models["m1"].loaded = True
+    host.models["m1"].model_type = "embedding"
+    ripple._probe_pp_tps(host, "m1")
+    assert ("B", "m1") not in ripple._pp_probes, "an embedding has no prefill rate"
 
 
 async def test_a_move_is_written_back_onto_the_thread(stub_factory, ripple_factory):

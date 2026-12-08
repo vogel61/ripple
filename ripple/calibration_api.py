@@ -22,7 +22,9 @@ Three endpoints, all admin-key protected:
   because the dashboard's confirmation dialog must name what will be loaded and
   what may be evicted *before* the operator confirms; it is computed by the same
   function as the POST, so the dialog cannot promise something the job would not
-  do.
+  do. `threads` names the conversations bound to the node (issue #220): they do
+  not block the job — nothing is running — but the load cycles models under them
+  and costs each its prefix cache, so the dialog prices that too.
 
 The calibration engine itself lives in `ripple/calibration.py` (pure logic and
 storage, no FastAPI, no network); this module owns the conversation with the
@@ -1019,7 +1021,7 @@ def build_router(ripple) -> APIRouter:
                                       f"{', '.join(sorted(_WHAT))}; got {what!r}"}},
                 status_code=400)
         force = (request.query_params.get("force") or "").strip().lower() in _TRUE
-        # `force` only ever overrides the thread check (§9). Saying so in the
+        # `force` only ever overrides the in-flight check (§9). Saying so in the
         # refusal keeps the operator from trying it again for the wrong reason.
         not_overridable = (" (force=1 was given but does not override this)"
                            if force else "")
@@ -1042,11 +1044,20 @@ def build_router(ripple) -> APIRouter:
                              f"{host.last_error or 'unknown'}); a calibration on a "
                              f"node that cannot answer is not a measurement"
                              f"{not_overridable}")
-        held = ripple.registry.slots_on_host(name)
-        if held > 0 and not force:
-            return _conflict(f"{name} holds {held} bound thread(s); pass force=1 to "
-                             f"calibrate anyway (that session may lose its prefix "
-                             f"cache)")
+        # A *bound* conversation is not a running request (issue #220): the
+        # thread holds its slot, its answer was sent, and a load costs it only
+        # the prefix cache it rebuilds on its next turn. What a load must not do
+        # is cycle models under a request that is being answered right now, so
+        # the guard reads the runtime's own in-flight counter — not
+        # `registry.slots_on_host`, which says how much *capacity* is reserved.
+        # Keyed on `slots_on_host` the endpoint refused a node that was doing
+        # nothing at all (measured: both nodes `thread_slots 1`, `inflight 0`,
+        # bound thread idle), and `force=1` was the only way through.
+        in_flight = host.inflight
+        if in_flight > 0 and not force:
+            return _conflict(f"{name} has {in_flight} request(s) in flight; pass "
+                             f"force=1 to calibrate anyway (that request may lose "
+                             f"its prefix cache)")
         # The model lock (issue #21): a load calibration loads models on purpose,
         # and the load would take a locked model's memory away. Checked here,
         # before the plan touches the node and long before the job unloads
@@ -1131,9 +1142,9 @@ def build_router(ripple) -> APIRouter:
             job["curve"]["models"] = list(curve_models)
         jobs[name] = job
         ripple.stats.calibrations_started += 1
-        if force and held > 0:
+        if force and in_flight > 0:
             ripple.stats.calibrations_forced += 1
-            log.warning("calibration_forced node=%s threads=%d", name, held)
+            log.warning("calibration_forced node=%s inflight=%d", name, in_flight)
         if what == "curve":
             task = asyncio.create_task(
                 _run_curve_job(ripple, host, name, job, curve_models),
@@ -1248,6 +1259,15 @@ def build_router(ripple) -> APIRouter:
                                  in sorted(curve_store.points(key, model).items())}
         plan = await _plan_for(host)
         job = jobs.get(name)
+        # The conversations bound to this node (issue #220). They do not block a
+        # calibration — nothing is running — but the load cycles models under
+        # them, so each one pays its prefix cache. The dashboard's confirmation
+        # names them next to `plan.models`/`plan.evicts`, from the same registry
+        # the guard reads and only the live ones (an expired thread holds no slot
+        # and has no cache left to lose).
+        bound = [{"key": t.label, "model": t.model}
+                 for t in sorted(ripple.registry.bound_on_host(name),
+                                 key=lambda t: t.last_seen, reverse=True)]
         return JSONResponse({
             "node": name,
             "node_id": node_id,
@@ -1259,6 +1279,7 @@ def build_router(ripple) -> APIRouter:
             "curve": curves,
             "job": dict(job) if job is not None else None,
             "plan": plan.as_dict(),
+            "threads": bound,
         })
 
     return router

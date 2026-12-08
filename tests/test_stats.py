@@ -16,8 +16,8 @@ import pytest
 
 from ripple.stats import (BUCKET_SECONDS, SERIES_BUCKETS, SERIES_HOLD_BUCKETS,
                           SERIES_WINDOW_SECONDS, USAGE_FIELDS, USAGE_WINDOW, Bucket,
-                          UsageLedger, bucket_index, derive_total, series_entry,
-                          series_path, series_points, usage_observation)
+                          UsageLedger, bucket_index, derive_total, node_series,
+                          series_entry, series_path, series_points, usage_observation)
 
 
 # ---------------------------------------------------------------------------
@@ -269,6 +269,168 @@ def test_an_idle_bucket_is_a_point_at_zero_and_not_a_hole():
     d = series_path(entry["total"], x, y)
     assert d.count("M") == 1 and d.count("L") == 2
     assert (x(1), y(0.0)) in _vertices(d)
+
+
+# ---------------------------------------------------------------------------
+# The node aggregate (issue #237)
+# ---------------------------------------------------------------------------
+# Every fixture below is built by `series_entry`, never hand-written: a hand-
+# written array would be a test of the fixture, not of the rule. The rule is the
+# strict partition of `K` (ran, rated), `U` (ran, no rate), `Z` (sampled,
+# nothing ran) and `N` (no sample) — and the trap it turns on is that `Z` has a
+# **numeric** total of `0.0`.
+def _node(entries, *, now=1_000.0, last_at=None, rate_ages=None,
+          window_s=SERIES_WINDOW_SECONDS, bucket_s=BUCKET_SECONDS):
+    """`node_series` with the boring arguments filled in."""
+    return node_series(entries, window_s=window_s, bucket_s=bucket_s, now=now,
+                       last_at=last_at, rate_ages={} if rate_ages is None else rate_ages)
+
+
+def test_the_node_series_sums_every_model():
+    """Throughput is additive: 60 tok/s of A and 30 of B is 90 for the node."""
+    a = series_entry("deepseek", [1, 2], [60.0, 50.0])
+    b = series_entry("qwen", [2, 1], [30.0, 30.0])
+
+    node = _node([a, b])
+
+    # 1×60 + 2×30, then 2×50 + 1×30 — the sum of the emitted totals
+    assert node["total"] == [120.0, 130.0]
+    # `n` counts every model that ran, rated or not
+    assert node["n"] == [3, 3]
+    assert node["partial"] == [False, False]
+    assert node["unrated_n"] == [0, 0]
+    assert node["models"] == 2
+    assert (len(node["n"]) == len(node["total"]) == len(node["partial"])
+            == len(node["unrated_n"]) == 2)
+
+
+def test_a_busy_unmeasured_model_makes_the_node_total_unknown_not_zero():
+    """Row 3: the node ran and nothing is rated — `total` is `None`, not `0.0`."""
+    node = _node([series_entry("deepseek", [2], [None])])
+
+    assert node["n"] == [2]
+    assert node["total"] == [None]
+    assert node["total"][0] is None
+    assert node["partial"] == [True]
+    assert node["unrated_n"] == [2]
+
+
+def test_an_idle_rated_model_does_not_make_a_busy_node_read_zero():
+    """One `Z` plus one `U` is row 3 — this is what the strict partition is for.
+
+    The idle model carries a remembered rate, so `series_entry` gives it a
+    **numeric** `total` of `0.0`. Summing "everything with a numeric total"
+    would put that `0.0` on the node and print `0.0 tok/s` with `partial` for a
+    node that is demonstrably working.
+    """
+    idle = series_entry("qwen", [0], [55.5])
+    busy = series_entry("deepseek", [3], [None])
+    assert idle["total"] == [0.0]                   # numeric — the trap
+
+    node = _node([idle, busy])
+
+    assert node["total"] == [None]
+    assert node["total"][0] is None
+    assert node["partial"] == [True]
+    assert node["n"] == [3]
+    assert node["unrated_n"] == [3]
+
+
+def test_an_idle_node_reads_zero_and_is_not_partial():
+    """Row 4: sampled, nothing ran, nothing missing — `0.0` and no caveat."""
+    node = _node([series_entry("deepseek", [0, 0], [30.0, 30.0]),
+                  series_entry("qwen", [0, 0], [20.0, 20.0])])
+
+    assert node["n"] == [0, 0]
+    assert node["total"] == [0.0, 0.0]
+    assert node["partial"] == [False, False]
+    assert node["unrated_n"] == [0, 0]
+    # an idle node still has a bucket: `0.0` is a measurement of "nothing ran"
+    assert node["bucket"] == 1
+
+
+def test_the_node_series_is_null_only_when_no_model_has_a_sample():
+    """Row 1: every model in `N` — a hole, and no claim either way."""
+    node = _node([series_entry("deepseek", [None, None], [None, None]),
+                  series_entry("qwen", [None, None], [None, None])])
+
+    assert node["n"] == [None, None]
+    assert node["total"] == [None, None]
+    assert node["partial"] == [False, False]
+    assert node["unrated_n"] == [0, 0]
+    assert node["bucket"] is None
+    assert node["rate_age_s"] is None
+
+
+def test_the_node_series_carries_no_per_thread_rate():
+    """`total / n` across models averages a DeepSeek with a Qwen: not a thing."""
+    node = _node([series_entry("deepseek", [1], [60.0]),
+                  series_entry("qwen", [1], [30.0])])
+
+    assert set(node) == {"bucket_s", "window_s", "models", "bucket", "n", "total",
+                         "partial", "unrated_n", "age_s", "rate_age_s"}
+    assert "per_thread" not in node
+    assert node["total"] == [90.0]
+
+
+def test_the_node_bucket_is_the_newest_with_a_sample():
+    """A bucket where the node worked and no rate exists is not skipped."""
+    rated = series_entry("deepseek", [2, None], [50.0, None])
+    unrated = series_entry("qwen", [None, 4], [None, None])
+
+    node = _node([rated, unrated])
+
+    assert node["bucket"] == 1                       # not 0, which has a total
+    assert node["total"] == [100.0, None]
+    assert node["n"] == [2, 4]
+    assert node["partial"] == [False, True]
+    assert node["unrated_n"] == [0, 4]
+
+
+def test_an_idle_model_does_not_age_the_node_rate():
+    """Contributors are the models in `K`, not every entry: 300 s, not 2 s."""
+    rated = series_entry("deepseek", [1], [40.0])
+    idle = series_entry("qwen", [0], [30.0])
+
+    node = _node([rated, idle], now=1_000.0, last_at=999.0,
+                 rate_ages={"deepseek": 300.0, "qwen": 2.0})
+
+    assert node["rate_age_s"] == 300.0               # the oldest contributor
+    assert node["age_s"] == 1.0                      # the newest sample, of any kind
+
+
+def test_a_clock_step_back_never_makes_an_age_negative():
+    """An NTP correction is not a sample from the future."""
+    entry = series_entry("deepseek", [1], [40.0])
+
+    node = _node([entry], now=1_000.0, last_at=1_005.0,
+                 rate_ages={"deepseek": 1.0})
+
+    assert node["age_s"] == 0.0
+    assert node["age_s"] >= 0.0
+
+
+def test_the_empty_ring_has_a_shape():
+    """A defined shape, never a missing one: the card reads these keys."""
+    node = _node([], last_at=None)
+
+    assert node == {"bucket_s": BUCKET_SECONDS, "window_s": SERIES_WINDOW_SECONDS,
+                    "models": 0, "bucket": None,
+                    "n": [], "total": [], "partial": [], "unrated_n": [],
+                    "age_s": None, "rate_age_s": None}
+
+
+def test_a_held_rate_makes_the_node_partial():
+    """A carried-over rate is an estimate, so the sum is marked as one."""
+    held = series_entry("deepseek", [2], [50.0], held=[True])
+    fresh = series_entry("qwen", [1], [30.0])
+    assert held["held"] == [True]
+
+    node = _node([held, fresh])
+
+    assert node["total"] == [130.0]                  # held totals still count
+    assert node["partial"] == [True]
+    assert node["unrated_n"] == [0]
 
 
 # ---------------------------------------------------------------------------

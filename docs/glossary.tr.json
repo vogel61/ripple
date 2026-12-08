@@ -1,0 +1,182 @@
+{
+  "lang": "tr",
+  "source": "docs/glossary.json",
+  "entries": {
+    "Fleet": {
+      "term": "Filo",
+      "body": "Bir RIPPLE örneğinin bildiği tüm düğümler; ağırlıkları, konumları ve durumlarıyla birlikte. Panonun gösterdiği ve yerleştirmenin üzerinde akıl yürüttüğü birim."
+    },
+    "Node": {
+      "term": "Düğüm",
+      "body": "RIPPLE'ın arkasındaki bir oMLX kurulumu; sabit bir ad ve bir `node_id` ile tanımlanır, bir veya daha fazla adres üzerinden erişilebilir. Bir düğüm, bir modelin gerçekten yüklendiği ve tokenların gerçekten üretildiği yerdir."
+    },
+    "Site": {
+      "term": "Konum",
+      "body": "Bir düğümün durduğu yer, `config.yaml` içinde adlandırılır (`sites[].networks`): kart bunu rolün yanında yazar ve RIPPLE bunu, makineye gerçekte ulaştığı adresin ağlarıyla karşılaştırır — bir çelişki `declared x, reached in y` olarak ve `ripple doctor` içinde bir satır olarak görünür. Bir konum, bir yönlendirme kuralı değil: yerleştirme onu hiç okumaz, bu yüzden yanlış konumdaki bir düğüm yanlış bir etikettir, yanlış bir karar değil."
+    },
+    "Cluster": {
+      "term": "Küme",
+      "body": "Tek bir modeli birden fazla makinede çalıştıran bir oMLX kurulumu: motor ranklara bölünür, Mac'ler onu birlikte sunar ve biri koordinatör olarak yanıt verirken diğerleri onu besler. RIPPLE'da bir küme **tek bir düğümdür** — tek kart, tek model satırı, tek kapasite — `cluster: true` ve makine başına bir adresle bildirilir. Yapılandırma kaç makine ve hangileri olduğunu söyler; düğüm ise yapabildiğini doğrular: modelde `distributed: true` ve onun `world_size` değeri (§6.7). §9.4'tekiyle aynı kelime değil: orada «bir küme», tek bir RIPPLE'ın arkasındaki birkaç bağımsız Mac anlamına gelir; onlar ayrı modelleri olan ayrı düğümlerdir ve küme kurulumu, çalıştığı sürece onların yerini alan şeydir."
+    },
+    "Snapshot": {
+      "term": "Anlık görüntü",
+      "body": "Sayfadaki sayıların ait olduğu an — başlıktaki kelime ve saat, `/healthz` ve `/stats` adreslerinden son çekişle doldurulur. Kelime donmuş gibi kulağa gelir, değerler değildir: sayfa hiç yeniden yüklenmez, her değeri her iki saniyede bir değiştirir, bu yüzden anlık görüntü en yenisidir, sabit tutabileceğiniz bir kopya değil."
+    },
+    "RTT": {
+      "term": "Gidiş dönüş",
+      "body": "Gidiş dönüş süresi: bir yoklamanın yanıt vermesi kaç milisaniye sürdü, `hosts[].rtt_ms` — RIPPLE'ın düğümün orada olup olmadığına karar vermek için yaptığı `/health` çağrısı. Bu, kablonun ve bu anın özelliğidir, makinenin hızının değil; WAN üzerinden ulaşılan bir düğüm bunu burada ilk gösterir, tokenları hakkında bir şey bilinmeden çok önce."
+    },
+    "Request": {
+      "term": "İstek",
+      "body": "API'ye yapılan bir çağrı — bir prompt, bir yanıt, geçmiş tablosunda bir satır. Üç sayaç bu kelimeyi taşır ve farklı şeyleri sayar. KPI şeridindeki `requests total`, işleyicinin başında, herhangi bir düğüm seçilmeden önce artırılır: **gelen** istekleri sayar, her birini bir kez — bir düğümde başarısız olup ikincisinde yeniden denenen istek bir kez sayılır ve hiçbir düğüme ulaşmayan istek (kullanılabilir host yokken 503) yine de sayılır. Bir kartın altbilgisindeki `6 requests`, düğüm başına denemenin içinde artırılır, yani bir **deneme** sayısıdır: yeniden denenen istek iki kez sayılır, gönderildiği her düğüm için bir kez. Defterdeki `RQ`, bir düğümün **yanıtladığı** çağrıları sayar ve yanıt kaydedilirken eklenir. Bu bir thread değildir: thread konuşmadır, istek onun bir turudur, bir thread yüzlerce istek taşır ve tek seferlik bir istek hiç thread taşımaz. `RQ` ile `inflight` yine farklı sorulara yanıt verir: düğümün sayacı başladığından beri neyi yanıtladığı ve şu anda neyin çalıştığı."
+    },
+    "Token": {
+      "term": "Token",
+      "body": "Modelin saydığı biçimde bir metin birimi — bir kelime, bir kelimenin parçası ya da bir noktalama işareti; promptlar, yanıtlar ve bağlam uzunlukları tokenla sayılır, hiçbir zaman karakterle değil, ve `tok/s` saniyedeki tokendır. Aynı kelime, bir istemcinin gönderdiği kimlik bilgisi (`API key`) için de kullanılır; defterdeki tablonun *API token başına yük* diye adlandırılmasının nedeni budur: orada metni değil, çağıranı anlatır."
+    },
+    "RQ, PTK, CTK, PP, TG": {
+      "term": "RQ, PTK, CTK, PP, TG",
+      "body": "**Ana makine başına yük** altındaki işin üzerindeki kısaltmalar: `RQ` istekler — RIPPLE'ın kendisi sayar, yanıtlanan her çağrı için bir — ve `PTK` prompt tokenları ile `CTK` tamamlama tokenları, düğüm bunları kendi usage rakamlarından bildirir; iki token sütunu milyon cinsindendir (`Mtok`). `PP` ve `TG` tuzaktır: defterdeki tabloda bunlar **saniyedir** — düğümün prefill ve üretim için harcadığı zaman, oMLX'in kendi `prompt_eval_duration` ve `generation_duration` değerlerinden toplanır — oysa kartta aynı iki harf tok/s cinsinden **hızları** yazar (`prefill 812 tok/s · decode 61 tok/s`). Aynı harfler, iki büyüklük; sütun başlığı harfi değil, birimi taşır. PTK düğümün okuduğu, CTK yazdığıdır."
+    },
+    "Error": {
+      "term": "Hata",
+      "body": "Yanıt olarak geri gelmeyen istek. Karttaki `n errors` (`hosts[].errors_total`), düğümün hiç yanıtlamadıklarını sayar — kapalıydı, ulaşılamıyordu ya da bağlantıyı reddetti — oysa defterdeki `errors` sütunu bunları da sayar ve düğümün 4xx ya da 5xx ile döndürdüğü her yanıtı ekler, bu yüzden iki sayı düğümün kendi gönderdiği retler kadar farklıdır. Düğüme hiç ulaşmayan istek bir hatadır, istek değil; düğümün hata ile yanıtladığı istek ikisidir de."
+    },
+    "Thread": {
+      "term": "Thread",
+      "body": "Bir konuşma; yerleştirmenin ve prefix önbelleğinin birimi. Bir thread, yeniden bağlanana, silinene, TTL'i dolana ya da tahliye edilene kadar tam olarak bir düğümde bir slot tutar. Tahliye dördüncü sondur ve kimsenin istemediği tek sondur: yeni bir konuşma geldiğinde ve düğümde boş slot yoksa RIPPLE yer açmak için en uzun süredir kullanılmayan boştaki threadi düşürür; bu, KPI şeridinde `Threads new` altında `… evicted` satırı olarak sayılır — alternatifi tahliye yokken ölçülmüştü: 24 bitmiş thread, `inflight 0` ve her yeni konuşma `503 no_slot` ile reddediliyordu. Bedeli, o konuşma geri gelirse en fazla bir yeniden prefill'dir. İstemcinin `X-Session-Id` değeriyle (`sid:…`) ya da ilk mesajının bir parmak iziyle (`fp:…`) tanımlanır."
+    },
+    "Thread hit": {
+      "term": "Thread isabeti",
+      "body": "RIPPLE'ın zaten bildiği bir oturum kimliğiyle gelen ve threadini bulan istek — KPI şeridindeki `Thread hits`, thread bulunduğu anda sayılır. Bir önbellek isabeti değildir: önekin hâlâ sıcak olup olmadığına dair hiçbir şey kontrol edilmez ve az önce başka bir düğüme taşınan ya da önbelleğini düğümün düşürdüğü bir thread de isabet sayılır. Yüksek bir sayı, konuşmaların bir arada kaldığını söyler, prefill'in atlandığını değil."
+    },
+    "Slot": {
+      "term": "Slot",
+      "body": "Bir konuşmanın bir düğümde tuttuğu yer: threadi orada bir slot tuttuğu sürece prefix önbelleği geçerli kalır ve sonraki istek prefill'i atlar. `thread slots` hücresi, şu anda bağlı slotları düğümün tutabileceği slotlara göre gösterir — `3 / 20`, ikinci sayı `max_threads` değeridir. Bir slot `inflight` değildir: bir slotu boştaki bir konuşma da tutar, TTL'i dolana, thread yeniden bağlanana ya da silinene kadar; oysa `inflight` yalnızca bu saniyede çalışanı sayar. Bu yüzden `inflight 0 / 6` yanındaki `3 / 20` olağan bir durumdur — üç konuşma burada önbelleklerini tutar, hiçbiri yanıt vermiyor."
+    },
+    "Slot states (working, idle, silent)": {
+      "term": "Slot durumları (çalışıyor, boşta, sessiz)",
+      "body": "`thread slots` hücresinin altındaki üç kelime, bir düğümün tuttuğu slotları sayar: *çalışıyor*, o konuşmanın bir isteğinin şu anda çalıştığı anlamına gelir, *boşta* slotun tutulduğu ama hiçbir şeyin çalışmadığı, *sessiz* ise on beş dakikadır hiçbir şeyin çalışmadığı (`THREAD_SILENT_SECONDS`, 900 s). Bunlar bir bölümleme değildir: sessiz bir thread aynı zamanda boştadır, bu yüzden `2 working · 5 idle · of those 3 silent` içinde bir uyarı taşıyan tek bir dağılımdır ve ipucundaki `of those`, üçüncü sayının dördüncü bir grup olarak okunmasını engelleyen şeydir — sessiz bir thread, TTL'i dolana ya da biri onu silene kadar slotunu ve önbelleğini hâlâ tutar ve onu yalnızca aynı konuşma uyandırabilir."
+    },
+    "Inflight": {
+      "term": "Inflight",
+      "body": "Bu düğümde bu anda çalışan istekler — `inflight` hücresinin soldaki sayısı, sağda `max_inflight` karşısında. Slotlar bağlıyken 0 olabilir (bkz. **Slot**) ve eğri hâlâ 1–4 gösterirken 0 olabilir (bkz. **Dizi**): akan bir sayı, düğümün daha önce ne yaptığı hakkında hiçbir şey söylemez. `max_inflight` eşzamanlı işin tavanıdır, `spill_threshold` yeni işin başka bir düğümü tercih etmeye başladığı daha düşük sayıdır."
+    },
+    "Ephemeral": {
+      "term": "Tek seferlik",
+      "body": "Kısa ve tek seferlik bir istek — `affinity.min_prompt_tokens` (8192) altında ya da tek kullanımlık bir anahtarla gönderilmiş — thread, slot ve önbellek tutmaz: onu herhangi bir yere yerleştirmekle hiçbir şey kaybedilmez, bu yüzden yalnızca yük karar verir (`x-ripple-reason: ephemeral`). Bitmesinden sonra `affinity.ephemeral_window_seconds` (60 s) boyunca düğümünde yük olarak sayılmaya devam eder, böylece kısa çağrılardan oluşan bir patlama yerleştirme tarafından hemen unutulmaz."
+    },
+    "Embedding": {
+      "term": "Embedding",
+      "body": "Metni kelimelerle yanıtlamak yerine bir vektöre çeviren model — bir utility modelidir, bu yüzden ona yapılan çağrı thread ve slot tutmaz ve yalnızca yük ile yerleşikliğe göre, düğümün utility bütçesine karşı yerleştirilir. İşi konuşma slotlarında değil tokenla sayılır, çünkü bir slot tutacak konuşma yoktur."
+    },
+    "Reranker": {
+      "term": "Reranker",
+      "body": "Bir belge listesini bir sorguya göre puanlayıp sırayla geri veren model — embedding gibi utility, thread yok, slot yok, `max_inflight_utility` değerine karşı kabul edilir. Elli tek belgeli rerank, elli elli belgeli rerank değildir; Dağıtım bloğunun iş payı açıkken onu çağrı saymak yerine tokenla ölçmesinin nedeni budur."
+    },
+    "Share, target share": {
+      "term": "Pay, hedef pay",
+      "body": "Bir düğümün *taşıması gereken* filo thread bütçesinin payı, ağırlığından türetilir — `3` ve `2` ağırlıkları %60 ve %40 demektir — ve slot hücresinde `target 60 %` olarak yazılır. Bir niyettir, bir ölçüm değil. Bir **düğüm** özelliğidir: model başına hedef yoktur, bu yüzden aynı 60/40 Dağıtım'ın her bloğunda geçerlidir ve sütunun alt etiketi `node weight` der. Bir bloğun ona karşı ölçtüğü şey, o modelin kendi slot payıdır (`Ist %`, `threads.model_share`); filonun kendi dağılımı — düğümdeki her bağlı slot, hangi modeli tutarsa tutsun — blokların bir kez üstünde durur. Ve aynı hücredeki `relative load` değildir: hedef düğümün olması gereken yer, göreli yük trafiğin ona şu anda maliyeti."
+    },
+    "Relative load": {
+      "term": "Göreli yük",
+      "body": "Bir düğümün kendi tek akış hızının şu anda kaybettiği payı — `1 − current rate / solo rate`, slot hücresinin cümlesinde yüzde olarak yazılır, `Load 16 %`. `0 %` hâlâ yalnız hızında çalıştığı anlamına gelir ve bir `—` *ölçülmedi* demektir, bu da 0 ile aynı şey değildir. Hedef pay değildir: hedef düğümün taşıması gereken paydır, göreli yük bu anda kaybettiği hızdır."
+    },
+    "Spill": {
+      "term": "Spill",
+      "body": "`spill_threshold` — bir düğümün dolu sayıldığı ve yeni işin diğerini tercih ettiği çalışan istek sayısı; inflight hücresinin ipucu onu adlandırır (`spills from 4`). Bilerek `max_inflight` altındadır: tavan düğümün hâlâ alabileceği şeydir, spill eşiği RIPPLE'ın onu doldurmayı bıraktığı yerdir."
+    },
+    "Rebind": {
+      "term": "Rebind",
+      "body": "Bir düğümden alınıp diğerine bağlanan thread, KPI şeridinin `rebind` hücresinde sayılır (`threads_rebound`). Tek sayaç, iki olay ve ikisi de rebinddir: dağılımı düzleyen ve loga `rebind thread=… src=… dst=…` yazan sweep'in fiyatlı hamlesi ve gönderilmeden önce yeniden yerleştirilen gelen istek; `migrate thread=… from=… to=…` olarak kaydedilir ve geçmişte `moved` gerekçesiyle görünür. İkisini ayıran, kimin ödediğidir: sweep boştaki bir threadi filonun dengesi için taşır, gelen tur kendini taşır çünkü prefill kalan turlarda kendini öder. Sayaç ikisini ayırmaz — geçmişteki gerekçe ayırır."
+    },
+    "Sweep": {
+      "term": "Sweep",
+      "body": "`placement.optimizer` arkasındaki düzenli geçiş (issue #80): her `interval_seconds` (30 s) içinde hangi düğümün en yüksek göreli yükü taşıdığını ve bir boştaki threadi taşımanın filonun **toplam** verimini artırıp artırmayacağını sorar ve saatte en fazla `max_moves_per_hour` (4) thread taşır. İstek başına rebind kararı değildir — sweep filoyu tarar, rebind her tek hamleyi korur — ama sweep'in yaptığı bir hamle aynı `rebind` hücresinde sayılır. Eşzamanlılık eğrisi hiç ölçülmemiş bir düğüm atlanır (`no_curve`), bu yüzden yeni bir kurulum hiçbir şey taşımaz."
+    },
+    "Curve": {
+      "term": "Eğri",
+      "body": "Bir düğümün, noktası olan eşzamanlılık düzeylerinde ölçtüğü decode hızı — `curve` hücresinin listesi, örneğin bir düğümde `1–6, 8`, diğerinde `1–5, 7, 8`, altında o ölçümün yaşı. Bir düzey, en az `CURVE_MIN_BUCKETS` (3) temiz 5 saniyelik kova ya da yeniden başlatmayı atlatan eğri deposunda tarihli bir nokta varsa sayılır; dizinin yalnızca eski bir EMA'dan bildiği düzey atılır (issue #211), çünkü «bir saat önce biten bir istekten devralınmış» bir ölçüm değildir. Kalibrasyon birkaç düzeyi ölçer ve gerçek trafik `max_inflight` değerine kadar daha fazlasını ekler, bu yüzden liste düğümden düğüme ve modelden modele değişir — kimsenin ölçmediği bir düzey komşularından tahmin edilir. **En yüksek ölçülen** düzeyin üzerinde *toplam* sabit tutulur, `r(k) = T(k_max)/k` — hız değil — ve en düşüğün altında hız kırpılır; hiçbir yerde hiçbir şey 4'te doyuma ulaşmaz. Düğümün *o yükte* ne kadar hızlı teslim ettiğini söyler, şu anda ne kadar yüklü olduğunu değil. Yerleştirme, bir konuşmayı buraya taşımanın değip değmeyeceğine karar vermek için onu okur ve `~/.ripple/curve.json` içine yazılır, böylece yeniden başlatmayı atlatır."
+    },
+    "Calibration": {
+      "term": "Kalibrasyon",
+      "body": "Bir düğümde, `Calibrate` düğmesiyle ya da `ripple calibrate` ile başlatılan ölçüm koşusu: *load* yarısı düğümün kendi modellerini art arda yükler ve her birini zamanlar, *decode* yarısı sabit bir promptu 1, 2, 3 ve 4 paralel istekte akıtır ve eğriyi ölçülen noktalarla doldurur. Load yarısının ürettiği şey **saniyedir**: her örnek gigabayt cinsinden bir boyut ve sürdüğü zamandır ve kimsenin ölçmediği bir yükleme bu noktalardan, aralarında parçalı doğrusal olarak okunur — bu da bir yükleme satırındaki kalan zamandır. Hiçbir şey ayarlanmaz ve hiçbir şey istatistiksel değildir. Belleği kalibre etmez: koşunun hiçbir parçası bir modelin kaç gigabayt tuttuğunu ölçmez ya da düzeltmez ve karttaki boyut düğümün kendi bildiriminden gelir, buradan değil. Düğümün sessiz olmasını gerektirir: orada bir istek çalışırken düğme kapalıdır, bir betik hâlâ thread tutan bir düğüm için `--force` ister ve kilitli ve yerleşik bir model load yarısını reddeder (sweep hiçbir şeyi tahliye etmez, bu yüzden ona aldırmaz)."
+    },
+    "Node total": {
+      "term": "Düğüm toplamı",
+      "body": "Filo kartının bir düğüm için gösterdiği verim: düğümün ölçülen kovada çalıştırdığı her modelin hızlarının toplamı, model başına `n · rate`, toplanmış. Verim modeller arasında toplanabilir — 60 ve 30 tok/s ile decode eden iki model, makinenin saniyede 90 token ürettiği anlamına gelir — ve *bu düğüm ne kadar meşgul* sorusunun istediği ifade budur. `n · rate` içindeki `n`, kovadaki akışlardır, örnekleri üzerinden bir ortalamadır, bu yüzden kesirli olabilir ve `inflight` ile özdeş olmaktan çok onunla karşılaştırılabilir. Yükün ölçüsü değildir: 400 GB'lık bir modelden gelen token ile 9B'lik bir modelden gelen token aynı miktarda makine işi değildir ve trafik küçük modelden büyüğe geçtiğinde toplam düşerken makine daha çok çalışır. Yük, kabul sınırına karşı `inflight` değeridir. Düğüm düzeyinde istek başına bir karşılığı yoktur, çünkü farklı modeller arasında `total / n` hiçbirini tanımlamaz; istek başına hız, dağıtım sekmesinde model başına yaşar. Üç durum vardır ve payload'daki `partial` son ikisi için doğrudur: ölçüldü; **korunan**, bir üretim sürerken taşınan son ölçülen hız, bir tahmin ve alt sınır değil; ve **eksik** (`unrated_n > 0`), henüz hızı olmayan bir model çalıştı, bu yüzden toplam yalnızca hızlı modelleri kapsar. İki yaş: her türden son örnekten bu yana kova yaşı ve pozitif bir toplamın arkasındaki hızın gerçekten ölçüldüğü hız yaşı — düğüm meşgulken dakikalar eski olabilir. Hiç örneği olmayan bir düğüm `no measurement since the restart` der; hızı olmadan çalışan bir düğüm `working, rate unknown` der."
+    },
+    "Series (tachograph)": {
+      "term": "Dizi (takograf)",
+      "body": "Bir kartın metriklerinin altındaki çizgi: sağ kenarında adı geçen pencere (15 dakika) üzerinde 5 saniyelik kovalarda **Düğüm toplamı**, 10 saniyelik yoklamayla beslenir ve bellekte tutulur. Bir çizgi, iki değil — istek başına hız, ait olduğu modelin bir adı olan dağıtım sekmesine gitti. Hızı olmayan bir kova bir boşluktur, sıfır değil: grafik hiç aradeğerlemez. Dört durum, dört görünüm: örnek yok (nokta yok), hiçbir şey çalışmadı (`0.0`, sıfırda bir nokta), hız olmadan çalıştı (nokta yok), ölçüldü (bir nokta, hız korunduğunda `~` ile işaretlenir). `hosts[].series` model başına kalır — eşzamanlılık eğrisi hamleleri ondan fiyatlar — oysa kart `hosts[].series_node` okur; bir dizi girdisinin içindeki `per_thread` anahtarı tarihsel bir adlandırmadır ve tuttuğu şey istek başına bir hızdır, bu yüzden sayfa onu thread başına diye adlandırmamalıdır. Yanındaki hücre olan `inflight` değildir: o, düğümün **şu anki** sayısıdır ve hiç hız üretmeyen istekleri de içerir, oysa buradaki her nokta geçmiş bir kovaya aittir. `curve` de değildir: dizi canlıdır ve süreçle birlikte boş başlar, eğri ise yeniden başlatmayı atlatan bir ölçümdür — bu yüzden bir kart aynı anda `curve` içinde `1–4 parallel`, dizinin altında `no measurement since the restart` ve bağlı slot yokken `inflight 0` gösterebilir."
+    },
+    "Ceiling": {
+      "term": "Tavan",
+      "body": "Bir düğümün toplamda kullanabileceği bellek: bellek çubuğunun üzerindeki `41.9 GB of 64.0 GB` satırının sağdaki sayısı, düğümün kendi `/health` yanıtında bildirdiği gibi. Onun ötesinde hiçbir şey yüklenmez. `hard threshold` değildir: tavan GB cinsinden mutlak duvardır, sert eşik onun korumanın reddettiği payıdır."
+    },
+    "Guard": {
+      "term": "Koruma",
+      "body": "Düğümün, belleği sert eşiğin ötesine itecek bir soğuk yüklemeyi reddedip reddetmediği — kartın altbilgisinde `Guard on` ya da `Guard off`. Açıkken böyle bir yükleme tahliye yerine `507` ile yanıtlanır; kapalıyken denetimsiz geçer ve neyin yer açacağına oMLX'in kendi LRU'su karar verir."
+    },
+    "Hard threshold": {
+      "term": "Sert eşik",
+      "body": "Korumanın bir yüklemeyi reddettiği tavan payı — `0.95`, yani %95, bellek çubuğundaki kesikli işaret, `limit 95 % (estimated)` olarak yazılır. Koruma onu ölçümle değil *tahminle* (`used_bytes`) karşılaştırır, bu yüzden işaret çubuğun taralı tahmin aralığı için geçerlidir, dolu kısım için değil."
+    },
+    "Prefix cache": {
+      "term": "Prefix önbelleği",
+      "body": "Bir konuşmanın promptunun, düğümün yanıtladıktan sonra tuttuğu KV durumu; böylece threadin sonraki isteği prefill'i yeniden ödemek yerine onu kullanır — bir threadi yerinde tutmaya değmesinin nedeni. `cache` satırı, son yanıtın ondan gelen tokenlarını o isteğin promptuna göre gösterir (`689 / 694`); `0` önekin soğuk olduğu, `—` düğümün hiçbir şey bildirmediği anlamına gelir."
+    },
+    "Prefill": {
+      "term": "Prefill",
+      "body": "Düğümün promptu okuyup KV önbelleğini kurduğu, ilk token görünmeden önceki faz. Soğuk başlatmanın pahalı kısmıdır ve bir threadi yerinde tutmaya değmesinin nedenidir: önbellekteki bir önek onu atlar."
+    },
+    "Decode": {
+      "term": "Decode",
+      "body": "Düğümün tokenları tek tek ürettiği faz — kartlardaki `tok/s` sayısı. Prefill ve decode, yüklü bir modelin yanındaki noktanın yanıp söndüğü iki fazdır."
+    },
+    "Ledger": {
+      "term": "Defter",
+      "body": "Her makinenin son sıfırlamadan bu yana *ne yaptığının* düğüm başına kaydı: boşta, yükleniyor, prefill, karışık ve decode ayrı saniyeler olarak, artı istekler ve tokenlar. Beş durum `sampled_seconds` değerine toplanır — düğümün o pencerede gerçekten gözlendiği zaman, her on saniyelik tik başlangıcında görülen duruma yazılır — ve bu, yük satırlarındaki her yüzdenin bölenidir: bir durumun payı, saniyelerinin pencerenin duvar saatine değil, `sampled_seconds` değerine bölünmesidir (bkz. **Pencere, başlangıç**). `/stats → host_stats` ve `/healthz → load` içinde yaşar, `~/.ripple/host_stats.json` içinde kalıcıdır ve *Ana makine başına yük* adlı tablodur — **Yükler (hostlar, API, modeller)** bölümündeki üç tablonun ilki. Düğümün işini sayar, RIPPLE'ın kararlarını değil."
+    },
+    "Uptime": {
+      "term": "Çalışma süresi",
+      "body": "RIPPLE sürecinin son başlatmasından bu yana çalışma süresi (`uptime_seconds`), KPI şeridinde yazılır ve yalnızca bir yeniden başlatmayla sıfırlanır — defterin sıfırlanmasıyla değil: **Pencere, başlangıç** defterin kapsadığı aralıktır ve `POST /admin/stats/reset` o pencereyi kaydırırken çalışma süresi saymaya devam eder."
+    },
+    "Window, since": {
+      "term": "Pencere, başlangıç",
+      "body": "Defterin sayılarının kapsadığı zaman aralığı: `since` başladığı andır — son sıfırlama, ya da defter hiç sıfırlanmadıysa sürecin başlangıcı — ve noktadan sonra yazılan uzunluk şu ana kadarki duvar saatidir (`window_seconds`). İçinde `sampled_seconds`, durumların gerçekten gözlendiği zamandır: düğümün yanıtlamadığı bir tik pencereye eklenir ve hiçbir duruma eklenmez, bu yüzden beş durum `window_seconds` değil `sampled_seconds` değerine toplanır."
+    },
+    "Requests in the window": {
+      "term": "Penceredeki istekler",
+      "body": "Dağıtım bloğunun model başına `requests` sütunu — yanındaki `Requests since start` hücresi değil, o başka bir sayaçtır: süreç başladığından bu yana `by_host[].requests` toplar ve onu yalnızca bir yeniden başlatma temizler. Bu sütun: RIPPLE'ın, dizinin de hizmet ettiği **900 saniyelik** pencere içinde düğüm ve model başına gönderdiği sevkiyatlar (`hosts[].requests_by_model`, `requests_window_seconds`), başlangıçtan bu yana değil — bir saat önce bir istek sunmuş bir model 0 gösterir. RIPPLE'ın gönderdiğini sayar, bu yüzden bir yeniden deneme ikinci bir sevkiyattır ve aynı düğüme olsa bile yeniden sayılır; diğer düğümde yeniden denenen bir istek ikisinin altında da görünür. Sonu her zaman şimdidir, bu yüzden trafik eskidikçe sayı düşer ve son sıfırlamadan bu yana yanıtları sayan defterin `RQ` değeri değildir."
+    },
+    "Segment": {
+      "term": "Parça",
+      "body": "Bir düğümün yük çubuğunun bir aralığı: o satırdaki tek bir durumun genişliği, satırın örneklenen penceresindeki payı olarak çizilir, süresi ve yüzdesi ipucunda. Sıfır saniyeli bir durum hiç parça almaz — hiçliğin bir kılı gibi bir ölçüm görünürdü — bu yüzden boş bir çubuk o pencerede hiçbir şeyin örneklenmediği anlamına gelir — boşta gizliyken, tüm pencerenin boşta olduğu — bir sıfır satırı değil."
+    },
+    "Cross-check": {
+      "term": "Karşı kontrol",
+      "body": "Yük bloğunun altındaki ikinci defter: her düğümün kendi SQLite'ından okunan `RQ`, `PTK` ve `CTK` (`GET /admin/api/usage?range=today`), RIPPLE'ın defterinin yanında yazılır ve ona asla eklenmez. Karşılaştırılmak içindir, birleştirilmek değil — fark, RIPPLE'ın yanından geçen trafiktir — ve bilerek bağımsızdır: `POST /admin/stats/reset` RIPPLE'ın defterini sıfırlar ve düğümün tablosunu saymaya bırakır, bu yüzden sıfırlamadan hemen sonra ikisi uyuşmaz ve ikisi de haklıdır."
+    },
+    "Overlay": {
+      "term": "Katman",
+      "body": "RIPPLE'ın oMLX'in *üstünde* tuttuğu, ona yazmadan sakladığı operatör durumu: bakım pencereleri, model politikası ve kilitler ve filonun kendisi — `~/.ripple/maintenance.yaml`, `models.yaml`, `runtime.yaml`. Tam anlamıyla bir katmandır — RIPPLE yönlendirmeden önce onu okur, oMLX onu hiç görmez — bu yüzden bir modeli kapatmak, bir düğümü bakıma almak ya da bir makine eklemek her zaman geri alınabilir ve oMLX kurulumunu hiç değiştirmez. `config.yaml` onun altındaki temeldir ve ona hiç geri yazılmaz; `runtime.yaml` içindeki bir düğüm yalnızca orada var olan düğümdür, bu yüzden yeniden kaldırılabilir ve filo kartı onu `added at the page` olarak işaretler (§5.1). Temel, sayfadan geri alınamayan tek şeydir: `config.yaml` içinde bildirilen bir düğüm `DELETE /admin/nodes/{name}` isteğine `409 config_host` ve *bunun yerine devre dışı bırakın* sözleriyle yanıt verir, çünkü bir tıklama bir makineyi dosyadan silememelidir — devre dışı bırakıldığında dosyada kalır, havuzdan çıkar ve karar yeniden başlatmayı atlatır."
+    },
+    "API key": {
+      "term": "API anahtarı",
+      "body": "Çağıranın sunduğu bearer token: `/keys` üzerinde oluşturulan ve `/v1/*` açan, defterin *API token başına yük* tablosunda çağıranı adlandıran ve bir model listesiyle sınırlanabilen bir *istemci anahtarı* — ya da `/admin/*` ve panodaki her yazma denetimini açan, `config.yaml` içindeki *admin anahtarı*. Sayfa admin anahtarını bir kez sorar ve sekmede tutar; o olmadan denetimler gri kalır ve nedenini söyler."
+    },
+    "Lock": {
+      "term": "Kilit",
+      "body": "Modeller sekmesindeki asma kilitle konulan bir yerleşiklik sözü: kilitli bir model başkasına yer açmak için tahliye edilmez ve RIPPLE onu, listelediği bir düğüm sağlıklı olur olmaz önceden yükler. Makineye değil modele aittir ve politika alanı değildir — `disabled` ve `hidden` bir modele yönlendirme yapılıp yapılmayacağına karar verir, kilit ağırlıklarının boşaltılıp boşaltılamayacağına karar verir. Hamlelerini tüketmiş ve bellekle hiçbir ilgisi olmayan sabitlenmiş bir *thread* ile karıştırılmamalıdır."
+    },
+    "Maintenance": {
+      "term": "Bakım",
+      "body": "Operatörün bir düğümde bildirdiği pencere: yeni iş almaz, hâlihazırda çalışan istekler biter ve RIPPLE oMLX'te hiçbir şeyi değiştirmez — pencere `~/.ripple/maintenance.yaml` içinde yaşar ve RIPPLE'ın yeniden başlatılmasını atlatır. Sonu olan bir pencere düğümü kendiliğinden geri verir, sonu olmayan biri sona erdirilene kadar sürer. **Drain** ile aynı şey değildir: bir pencere düğümü filoda tutar, drain bir düğüm kaldırılmadan ya da devre dışı bırakılmadan önceki sınırlı beklemedir."
+    },
+    "Drain": {
+      "term": "Drain",
+      "body": "Bir düğümü havuzdan çıkarmak *ve beklemek*: ilk andan itibaren ona yeni iş gönderilmez, zaten kabul ettiği istekler biter ve ancak o zaman düğüm kaldırılır (`DELETE /admin/nodes/{name}`) ya da tutulup devre dışı bırakılır (`POST /admin/nodes/{name}/disable`). Bekleme `fleet.drain_seconds` ile sınırlıdır (varsayılan 120 s); süresi dolduğunda hiçbir şey kaldırılmaz ve düğüm devre dışı kalır. Drain, bir kaldırma ile bir kesme arasındaki farktır — bir düğümün altından çekilen istek, hata yerine kesilmiş bir akışla yanıt verir."
+    }
+  }
+}

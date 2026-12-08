@@ -29,9 +29,10 @@ from ripple.backends import ModelInfo
 from ripple.config import (AffinityConfig, Config, HostConfig, MigrateConfig,
                            PlacementConfig, RebindConfig)
 from ripple.hosts import CURVE_MIN_BUCKETS, HostRuntime
-from ripple.placement import (MigrateFleet, MigrateHost, ThreadState, _delta_total,
-                              admit, choose, decide_migration, fleet_view,
-                              plan_rebind)
+from ripple.placement import (MigrateFleet, MigrateHost, ThreadState, _curve_rate,
+                              _delta_total, admit, choose, decide_migration,
+                              effective_streams, fleet_view, plan_rebind,
+                              priced_streams)
 from ripple.registry import Thread, ThreadRegistry
 
 from tests.support import make_config
@@ -128,10 +129,15 @@ def test_five_requests_on_one_host_and_the_other_idle_moves_an_idle_thread() -> 
 
     The fleet gains 40 tok/s in aggregate, so one thread goes — the idle one, and
     the report carries the number.
+
+    `idle=1.0` is what makes this *five streams*: since issue #218 the price is
+    the streams that are running, weighted by `weighted_slots`, and five
+    conversations that went quiet a minute ago fade to 3.2 and price as four
+    (see `test_five_quiet_threads_price_the_source_at_their_decayed_count`).
     """
     m5 = host("M5", curve=M5_CURVE, tg=18.3)      # 18.3 of 60.2 → load 0.70
     m3 = host("M3", curve=M3_CURVE, tg=43.5)      # idle: 43.5 of 43.5 → load 0.0
-    reg = registry_with(*[idle_thread(f"t{i}", "M5") for i in range(5)])
+    reg = registry_with(*[idle_thread(f"t{i}", "M5", idle=1.0) for i in range(5)])
 
     plan = plan_rebind(_FakeFleet([m5, m3]), cfg(), reg)
 
@@ -145,6 +151,30 @@ def test_five_requests_on_one_host_and_the_other_idle_moves_an_idle_thread() -> 
     assert "40.0" in (plan.detail or "") or plan.delta_total == 40.0
 
 
+def test_five_quiet_threads_price_the_source_at_their_decayed_count() -> None:
+    """A bound thread that went quiet is not a running stream (issue #218).
+
+    Five conversations idle for a minute on a 300 s decay weigh
+    `5 · (1 − 60/300)² = 3.2` streams, so the source is priced at `n = 4`, not at
+    the five `registry.slots` reports. That is the whole point of the change: a
+    node carrying the operator's own quiet sessions was priced at a concurrency
+    it never reached, every move onto it looked like a loss, and the fleet
+    compounded its own idleness into a reason not to move.
+
+    Δtotal = [1·43.5 + 3·28.0] − [4·22.0] = 127.5 − 88.0 = +39.5 tok/s
+    """
+    m5 = host("M5", curve=M5_CURVE, tg=18.3)
+    m3 = host("M3", curve=M3_CURVE, tg=43.5)
+    reg = registry_with(*[idle_thread(f"t{i}", "M5") for i in range(5)])   # idle=60
+
+    assert priced_streams(0, 3.2) == (4, 3), "ceil(3.2) = 4 with the thread, 3 without"
+
+    plan = plan_rebind(_FakeFleet([m5, m3]), cfg(), reg)
+
+    assert plan.moves, plan.reason
+    assert plan.delta_total == 39.5
+
+
 def test_the_source_is_the_host_with_the_higher_relative_load() -> None:
     """Two hosts hold idle threads; the more relatively loaded one gives.
 
@@ -153,15 +183,15 @@ def test_the_source_is_the_host_with_the_higher_relative_load() -> None:
     """
     m5 = host("M5", curve=M5_CURVE, tg=18.3)
     m3 = host("M3", curve=M3_CURVE, tg=43.5)
-    reg = registry_with(*[idle_thread(f"t{i}", "M5") for i in range(5)],
-                        idle_thread("on_m3", "M3"))
+    reg = registry_with(*[idle_thread(f"t{i}", "M5", idle=1.0) for i in range(5)],
+                        idle_thread("on_m3", "M3", idle=1.0))
 
     plan = plan_rebind(_FakeFleet([m5, m3]), cfg(), reg)
 
     assert plan.src == "M5", "0.70 > 0.00"
     assert plan.moves, plan.reason
-    # n = 5, m = 1 → [2·31.6 + 4·22.0] − [1·43.5 + 5·18.3] = 151.2 − 135.0
-    assert plan.delta_total == 16.2
+    # n = 5, m = 0 → [1·43.5 + 4·22.0] − [5·18.3] = 131.5 − 91.5 = +40.0
+    assert plan.delta_total == 40.0
     assert plan.dst == "M3"
 
 
@@ -178,13 +208,14 @@ def test_a_thread_with_a_request_in_flight_never_moves() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 2. No curve, no move — never an invented rate
+# 2. No curve, no move — an *empty* curve is the only refusal left
 # ---------------------------------------------------------------------------
 def test_a_destination_without_a_curve_is_no_curve() -> None:
-    """M3 has no measured concurrency curve: the move cannot be priced.
+    """M3 has no concurrency curve **at all**: the move cannot be priced.
 
     The rate is *not* guessed from `tg_tps` (the old rule did exactly that, and
-    migrated a thread onto an idle M3 that then delivered 3.9 tok/s).
+    migrated a thread onto an idle M3 that then delivered 3.9 tok/s). One
+    measured level is enough (issue #218); nothing at all is not.
     """
     m5 = host("M5", curve=M5_CURVE, tg=18.3)
     m3 = host("M3", curve=None, tg=43.5)
@@ -195,7 +226,7 @@ def test_a_destination_without_a_curve_is_no_curve() -> None:
     assert not plan.moves
     assert plan.reason == "no_curve"
     assert plan.delta_total is None
-    assert "1" in (plan.detail or ""), "the missing level is named"
+    assert "dst" in (plan.detail or ""), "the empty curve is named, not a level"
 
 
 def test_a_source_without_a_curve_is_no_curve() -> None:
@@ -209,22 +240,25 @@ def test_a_source_without_a_curve_is_no_curve() -> None:
     assert plan.reason == "no_curve"
 
 
-def test_a_missing_m_plus_one_point_is_no_curve_not_an_extrapolation() -> None:
-    """M3's curve stops at n = 1; the move would need `rate_M3(2)`.
+def test_a_level_above_the_measured_one_is_saturated_not_refused() -> None:
+    """M3's curve stops at n = 1; `rate_M3(2)` is `T(1)/2`, not a refusal.
 
-    Extrapolating past the measured levels is exactly what the contract forbids —
-    the destination's second stream is the one that is not measured.
+    Issue #218: a level above the highest measured one is bandwidth-bound, so
+    the aggregate is held and the per-stream rate is `T(k_max)/k`. Conservative
+    — it never claims a gain the node was not measured to deliver — and still a
+    number, which is the difference between "no" and "not measured".
     """
     m5 = host("M5", curve=M5_CURVE, tg=18.3)
-    m3 = host("M3", curve={1: 43.5}, tg=43.5)
-    # One thread already bound on M3 → m = 1 → the move needs rate_M3(2).
+    m3 = host("M3", curve={1: 43.5}, tg=43.5, inflight=1)
+    # One request *running* on M3 → m = 1 → the move needs rate_M3(2).
     reg = registry_with(idle_thread("t0", "M5"), idle_thread("on_m3", "M3"))
 
     plan = plan_rebind(_FakeFleet([m5, m3]), cfg(), reg)
 
-    assert not plan.moves
-    assert plan.reason == "no_curve"
-    assert "m=2" in (plan.detail or "")
+    assert plan.reason != "no_curve", plan
+    assert plan.delta_total is not None
+    # n = 1, m = 1: [2·(43.5/2) + 0] − [1·43.5 + 1·60.2] = 43.5 − 103.7
+    assert plan.delta_total == -60.2
 
 
 # ---------------------------------------------------------------------------
@@ -246,7 +280,7 @@ def test_delta_non_positive_keeps_a_correctly_loaded_host_working() -> None:
     """
     m5 = host("M5", curve={1: 60.2, 4: 19.0, 5: 18.3}, tg=18.3)
     weak = host("M3", curve={1: 10.0, 2: 11.0}, tg=10.0)
-    reg = registry_with(*[idle_thread(f"t{i}", "M5") for i in range(5)])
+    reg = registry_with(*[idle_thread(f"t{i}", "M5", idle=1.0) for i in range(5)])
 
     plan = plan_rebind(_FakeFleet([m5, weak]), cfg(), reg)
 
@@ -306,7 +340,7 @@ def test_three_hosts_pick_the_best_delta_not_the_first_other() -> None:
     m5 = host("M5", curve=M5_CURVE, tg=18.3)
     weak = host("M3", curve={1: 25.0, 2: 26.0}, tg=25.0)
     strong = host("M2", curve={1: 50.0, 2: 34.0}, tg=50.0)
-    reg = registry_with(*[idle_thread(f"t{i}", "M5") for i in range(5)])
+    reg = registry_with(*[idle_thread(f"t{i}", "M5", idle=1.0) for i in range(5)])
 
     plan = plan_rebind(_FakeFleet([m5, weak, strong]), cfg(), reg)
 
@@ -337,9 +371,98 @@ def test_delta_total_needs_no_point_at_zero_streams() -> None:
     assert _delta_total(src, dst, 2, 0) == (25.0, None)
 
 
-def test_delta_total_is_none_when_a_needed_level_is_missing() -> None:
-    assert _delta_total({1.0: 60.0}, {1.0: 45.0, 2.0: 30.0}, 3, 1) == (None, "no_curve src n=3")
-    assert _delta_total({1.0: 60.0, 2.0: 40.0}, {1.0: 45.0}, 2, 1) == (None, "no_curve dst m=2")
+def test_delta_total_is_none_only_when_a_curve_is_empty() -> None:
+    """A missing level is priced, not refused (issue #218).
+
+    `src` has only `rate(1)` and is asked for `rate(3)` — the aggregate is held
+    at `T(1)` and the rate is `60/3 = 20`; `dst` has only `rate(1)` and is asked
+    for `rate(2)` — `45/2 = 22.5`. Only an **empty** curve has no number to
+    derive one from.
+    """
+    assert _delta_total({}, {1.0: 45.0, 2.0: 30.0}, 3, 1) == (None, "no_curve src")
+    assert _delta_total({1.0: 60.0, 2.0: 40.0}, {}, 2, 1) == (None, "no_curve dst")
+    # One point is enough: 2·30.0 + 2·30.0 − (1·45.0 + 3·20.0) = 15.0
+    assert _delta_total({1.0: 60.0}, {1.0: 45.0, 2.0: 30.0}, 3, 1) == (15.0, None)
+
+
+# ---------------------------------------------------------------------------
+# The lookup itself: isotonic repair, interpolation, saturation, clamp
+# ---------------------------------------------------------------------------
+# The operator's own M3 curve (DeepSeek): 47.0, 33.7, 15.8, 13.3 at k = 1..4.
+# The aggregate is 47, 67.4, 47.4, 53.2 — it *falls* at k = 3, which no
+# additional stream can do to a shared set of weights. The repair makes the
+# aggregate non-decreasing and recomputes the rates.
+M3_BETA = {1.0: 47.0, 2.0: 33.7, 3.0: 15.8, 4.0: 13.3}
+
+
+def rate_at(curve: dict[float, float], k: int) -> float:
+    """`_curve_rate`'s number, with the `None` case asserted away."""
+    rate, _provenance = _curve_rate(curve, k)
+    assert rate is not None
+    return rate
+
+
+def test_the_isotonic_repair_fixes_the_measured_curve() -> None:
+    """Throughput does not fall when a stream is added; where it does, the
+    measurement is wrong and the repair is the curve."""
+    rates = [round(rate_at(M3_BETA, k), 1) for k in (1, 2, 3, 4)]
+
+    assert rates == [47.0, 33.7, 22.5, 16.9]
+    # The aggregate is non-decreasing after the repair — the property, not the
+    # arithmetic, is what the decision relies on.
+    totals = [round(rate_at(M3_BETA, k) * k, 1) for k in (1, 2, 3, 4)]
+    assert totals == [47.0, 67.4, 67.4, 67.4]
+    assert totals == sorted(totals)
+
+
+def test_above_the_highest_level_the_total_is_held() -> None:
+    """Bandwidth-bound decode: `r(k) = T(k_max)/k`, never an invented gain."""
+    rate, provenance = _curve_rate(M3_BETA, 8)
+
+    assert provenance == "saturated"
+    assert round(rate_at(M3_BETA, 8), 3) == round(67.4 / 8, 3)
+
+
+def test_below_the_lowest_level_the_rate_is_clamped() -> None:
+    """A curve that starts at k = 2 says nothing about k = 1 — so it is the
+    `rate(2)` that is used, which understates an idle node by direction."""
+    rate, provenance = _curve_rate({2.0: 40.0, 4.0: 30.0}, 1)
+
+    assert provenance == "clamped"
+    assert rate == 40.0
+
+
+def test_between_two_levels_the_total_is_interpolated() -> None:
+    """`T` is smooth in k; `r` is not. So `T(2) = (47 + 60)/2 = 53.5`."""
+    rate, provenance = _curve_rate({1.0: 47.0, 3.0: 20.0}, 2)
+
+    assert provenance == "interpolated"
+    assert round(rate_at({1.0: 47.0, 3.0: 20.0}, 2), 3) == round(53.5 / 2, 3)
+
+
+def test_every_rate_carries_its_provenance() -> None:
+    curve = {1.0: 47.0, 3.0: 20.0}
+    assert _curve_rate(curve, 1)[1] == "measured"
+    assert _curve_rate(curve, 3)[1] == "measured"
+    assert _curve_rate(curve, 2)[1] == "interpolated"
+    assert _curve_rate(curve, 9)[1] == "saturated"
+    assert _curve_rate({3.0: 20.0}, 1)[1] == "clamped"
+    assert _curve_rate({}, 1) == (None, "empty")
+
+
+def test_effective_streams_counts_what_is_running() -> None:
+    """Seven bound threads with two running: two streams, not seven.
+
+    The five idle ones still count *a little* — `weighted_slots` fades them
+    quadratically — but once they have faded the answer is the running two. The
+    old rule (`registry.slots`) said seven, which priced the node at a rate it
+    only reaches under seven concurrent decodes.
+    """
+    assert effective_streams(2, 2.0) == 2
+    assert effective_streams(2, 7.0) == 7, "a thread that answered a second ago still counts"
+    assert effective_streams(0, 0.0) == 1, "an idle node is priced at rate_h(1)"
+    assert effective_streams(0, 0.0, arriving=1) == 1
+    assert effective_streams(3, 1.0, arriving=1) == 4
 
 
 # ---------------------------------------------------------------------------
@@ -612,7 +735,10 @@ def test_the_view_collects_the_fleet_without_touching_the_decision() -> None:
                                                   ttl_remaining_s=3600.0),
                          fleet=view, prompt_tokens=20_000, now_s=now)
 
-    assert view.hosts["M3"].threads == 1 and view.hosts["M5"].threads == 0
+    # The view counts the arriving request at every host (it answers "what
+    # would this node run if the turn landed here"), so an idle M5 is 1 and the
+    # destination's `m` is that minus one.
+    assert view.hosts["M3"].threads == 1 and view.hosts["M5"].threads == 1
     assert view.hosts["M5"].curve[1.0] == 60.2
     assert view.hosts["M5"].pp_tps == 1000.0
     assert d.moves and d.host == "M5"

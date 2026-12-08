@@ -612,7 +612,7 @@ async def test_a_calibration_refuses_while_a_locked_model_is_loaded(
     assert (await harness.stats())["calibrations_started"] == 0
     assert a.state.model("small").loaded is True
 
-    # `force=1` is about bound threads, not about a model's residency.
+    # `force=1` is about a request in flight, not about a model's residency.
     forced = await harness.client.post("/admin/nodes/A/calibrate?force=1",
                                        headers=ADMIN)
     assert forced.status_code == 409

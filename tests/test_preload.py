@@ -240,6 +240,72 @@ async def test_a_preload_displaces_a_model_and_says_which(
     assert deepseek["hosts"][0]["evicted_by"] == QWEN
 
 
+async def test_a_model_taken_by_another_client_is_not_called_displaced(
+        stub_factory, ripple_factory, tmp_path, caplog):
+    """A load that fits evicts nothing — a model that leaves anyway is not ours.
+
+    On 2026-12-06 a 2.4 GB embedding preload was reported as having displaced
+    the 402 GB DeepSeek on beta. The forecast for that load said `evicts=-`,
+    and the model had in fact been unloaded by a benchmark 90 s earlier
+    (issue #217). A set difference is not evidence of a cause.
+    """
+    # The line is INFO and the preload can finish inside the factory's own
+    # startup, so the level has to be set before the fleet is built — a
+    # `with caplog.at_level(...)` around `await_preloads` would miss it.
+    caplog.set_level(logging.INFO, logger="ripple.hosts")
+    a = _one(stub_factory,
+             models=[StubModel(id=DEEPSEEK, loaded=True,
+                               estimated_size=200_000_000_000, last_access=1.0),
+                     StubModel(id=QWEN, estimated_size=QWEN_SIZE)],
+             load_simulates=True, evict_on_load={QWEN: [DEEPSEEK]})
+    harness = await ripple_factory(_cfg(
+        tmp_path, [host_config("A", a.url, node_id=a.state.node_id)], locked=[QWEN]))
+
+    await harness.ripple.fleet.await_preloads(timeout=10)
+
+    host = harness.host("A")
+    assert host.preloads[QWEN]["state"] == "loaded"
+    assert host.preloads[QWEN]["evicts"] == []        # the forecast: it fits
+    assert host.preloads[QWEN]["displaced"] == []     # so the loss is not ours
+    assert DEEPSEEK not in host.displaced
+    assert a.state.model(DEEPSEEK).loaded is False    # it did leave the node
+
+    unattributed = [r.getMessage() for r in caplog.records
+                    if r.getMessage().startswith("preload_gone_unattributed")]
+    assert unattributed and DEEPSEEK in unattributed[0], unattributed
+    assert "forecast_evicts=-" in unattributed[0], unattributed
+    assert not [r for r in caplog.records
+                if r.getMessage().startswith("preload_evict")]
+
+
+async def test_the_displacement_note_clears_when_the_model_is_back(
+        stub_factory, ripple_factory, tmp_path):
+    """The sentence on the Fleet tab describes a displacement, not a loss.
+
+    `hosts[].displaced` already healed when the model returned (#119); the
+    preload record did not, so a line about 13:02 was still on the page at
+    14:20 while the node carried the model (issue #217).
+    """
+    a = _one(stub_factory,
+             models=[StubModel(id=DEEPSEEK, loaded=True,
+                               estimated_size=DEEPSEEK_SIZE, last_access=1.0),
+                     StubModel(id=QWEN, estimated_size=QWEN_SIZE)],
+             load_simulates=True, evict_on_load={QWEN: [DEEPSEEK]})
+    harness = await ripple_factory(_cfg(
+        tmp_path, [host_config("A", a.url, node_id=a.state.node_id)], locked=[QWEN]))
+
+    await harness.ripple.fleet.await_preloads(timeout=10)
+    host = harness.host("A")
+    assert host.preloads[QWEN]["displaced"] == [DEEPSEEK]
+
+    a.state.model(DEEPSEEK).loaded = True           # the operator loads it back
+    await host.refresh()
+
+    assert host.preloads[QWEN]["displaced"] == []
+    assert host.displaced == {}
+    assert host.preloads[QWEN]["state"] == "loaded"  # the load itself still stands
+
+
 # ---------------------------------------------------------------------------
 # A preload does not displace a model that is serving (issue #193, step 6)
 # ---------------------------------------------------------------------------

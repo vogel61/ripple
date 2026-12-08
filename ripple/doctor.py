@@ -51,10 +51,9 @@ from .backends import (Backend, Health, ModelInfo, OmlxBackend,
                        OpenAICompatibleBackend)
 from .config import (Config, ConfigError, HostConfig, default_config_path,
                      empty_env_warning, load_config)
-from .curve import CurveStore, curve_readiness
+from .curve import CurveStore, seed_report
 from .hosts import ordered_addresses
 from .keys import KeyStore, KeyStoreError
-from .registry import ThreadRegistry
 from .sites import is_local_address, network_summary
 
 # The floor measured on the cold-start machine (Python 3.9.6: every module
@@ -397,18 +396,20 @@ def _check_plist(config_path: str) -> Check:
 
 
 def _check_rebind(cfg: Config) -> Check:
-    """Can `placement.rebind` price a move at all? (issue #81)
+    """Which enabled nodes can price a move, and which are still unmeasured.
 
-    A move costs one cold prefill on the destination, priced as
-    `prompt_tokens / pp_tps` (`placement.plan_rebind`). A host without a rate —
-    `hosts[].pp_tps` unset and `placement.rebind.default_pp_tps: 0`, which means
-    *not measured*, not *infinitely fast* — is skipped by the loop, so rebinding
-    is on and can never fire. Nothing raises, nothing logs: the feature is dead
-    and the installation looks healthy.
+    An inventory, not a finding (issue #218). A move costs one cold prefill on
+    the destination, priced as `prompt_tokens / pp_tps`
+    (`placement.plan_rebind`) — and a node with no rate is no longer skipped:
+    the fleet sends one background probe (512 prompt tokens, `max_tokens: 1`,
+    ~2 s, once per host and model per
+    `placement.migrate.probe_cooldown_seconds`) and the decision says
+    `measuring` until the number arrives. So an unpriced fleet does balance;
+    setting `hosts[].pp_tps` only saves the first move its probe.
 
-    Not a `FAIL`: routing works, only the balancing between nodes does not
-    happen. `SKIP` when rebinding is off (nothing is silently missing), `OK`
-    when at least one enabled node carries a rate and can be a destination.
+    Never a `WARN`: nothing here is the operator's to fix. `SKIP` when
+    rebinding is off, or when there is no destination at all (one enabled
+    node, issue #176); `OK` otherwise, naming the priced and unpriced nodes.
     """
     rebind = cfg.placement.rebind
     if not rebind.enabled:
@@ -426,36 +427,31 @@ def _check_rebind(cfg: Config) -> Check:
         if unpriced:
             detail["unpriced"] = unpriced
             reason = (f"{', '.join(priced)} can be priced; "
-                      f"{', '.join(unpriced)} has no prefill rate and cannot be "
-                      f"a destination")
+                      f"{', '.join(unpriced)} has no prefill rate yet — it is "
+                      f"probed (~2 s) when a move needs it")
         else:
             reason = (f"{', '.join(priced)} can be priced — every enabled node "
                       f"has a prefill rate")
         return Check("rebind", OK, reason, detail)
-    finding = cfg.rebind_cannot_fire()
-    assert finding is not None            # priced is empty, so this is the case
-    return Check("rebind", WARN, finding,
-                 {"field": "hosts[].pp_tps", "unpriced": unpriced,
-                  "default_pp_tps": rebind.default_pp_tps})
+    return Check("rebind", OK,
+                 "no node has a configured prefill rate — the first move probes "
+                 "one (~2 s) and says `measuring` until it has the number",
+                 {"unpriced": unpriced})
 
 
 # ---------------------------------------------------------------------------
 # 2b. Curve (issue #210)
 # ---------------------------------------------------------------------------
 class _CurveView:
-    """One configured node as `curve_readiness` reads it, without a probe.
+    """One configured node as `seed_report` reads it, without a probe.
 
     Doctor runs in its own process: there is no live `Fleet`, no `SeriesRing`
-    and no thread that could hold a slot. The two facts the readiness question
-    needs are on disk anyway — which models the operator declared per node
+    and no thread that could hold a slot. The two facts the inventory needs are
+    on disk anyway — which models the operator declared per node
     (`hosts[].models`) and what the curve file measured — so this view supplies
     them and reports every declared model as resident. `in_pool` and
     `identity_ok` are assumed: a node that is down is a `node` finding, and
     doctor already reports it on its own line.
-
-    `curve()` answers per model only, because that is the only question
-    readiness asks; the node-wide (model-less) merge is `/healthz`'s and is not
-    needed to decide whether a move can be priced.
     """
 
     def __init__(self, cfg: HostConfig, store: CurveStore) -> None:
@@ -489,50 +485,51 @@ class _CurveView:
 
 
 def _check_curve(cfg: Config) -> Check:
-    """Does the measured curve have the levels a move would be priced at?
+    """How many levels the curve holds — informational, not a verdict (#218).
 
-    `placement._delta_total` reads `rate_h(n)`, `rate_h(n − 1)`, `rate_h(m)` and
-    `rate_h(m + 1)` and answers `no_curve` instead of guessing when one is
-    absent. On a fresh installation every level is absent, so rebinding is on
-    and can never fire — silently, and exactly like issue #81's dead feature.
-    The sentence `curve_readiness` builds names the host, the model, the highest
-    missing level and the two ways to fix it.
+    A missing level is no longer a finding: `placement._curve_rate` reads the
+    curve as a total, so one measured point prices every concurrency (isotonic
+    repair, interpolation between levels, saturation above the highest, clamp
+    below the lowest). What is left to report is the inventory, and the one
+    thing an operator has to act on is a **damaged file** — `store.error` — which
+    costs every node its seed until it is fixed.
 
-    Not a `FAIL`: routing works, only the balancing does not. `SKIP` when
-    rebinding is off or when a move has no destination (the same reasons
-    `_check_rebind` skips); `WARN` while levels are missing — a fresh install
-    warns on purpose; `OK` when the file carries everything the fleet needs.
+    `SKIP` when rebinding is off or a move has no destination (the same reasons
+    `_check_rebind` skips); `WARN` only for a damaged file; `OK` otherwise, with
+    the level count in the detail.
     """
     rebind = cfg.placement.rebind
     if not rebind.enabled:
         return Check("curve", SKIP,
-                     "placement.rebind.enabled is false — no move to price, "
-                     "so no curve is needed")
+                     "placement.rebind.enabled is false — no move to price")
     if len([h for h in cfg.hosts if h.enabled]) < 2:
         return Check("curve", SKIP,
-                     "one enabled node — a move needs a destination, so there "
-                     "is nothing to calibrate")
+                     "one enabled node — a move needs a destination")
     store = CurveStore.load(cfg.placement.curve_file)
     view = SimpleNamespace(hosts=[_CurveView(host, store)
-                                  for host in cfg.hosts if host.enabled])
-    # No thread lives in this process: doctor asks the configuration, so every
-    # stream count is zero and the floor is the whole requirement.
-    readiness = curve_readiness(view, cfg, ThreadRegistry(cfg.affinity))
-    if not readiness["enabled"]:
-        # No model declared on two enabled nodes (an empty allow-list means
-        # "everything the node offers", which doctor cannot know without a
-        # probe) — nothing to judge, and not a finding.
-        return Check("curve", SKIP, readiness["reason"])
-    if readiness["ready"] == "ready":
-        return Check("curve", OK, readiness["reason"],
-                     {"levels": cfg.placement.curve.levels})
-    detail: Dict[str, Any] = {"ready": readiness["ready"],
-                              "missing": readiness["missing"]}
+                                  for host in cfg.hosts if host.enabled],
+                           curves=store)
+    report = seed_report(view, cfg)
+    levels = report["levels"]
     if store.error:
-        # A damaged file is why the levels are missing; naming it is the
-        # difference between "calibrate" and "fix the file".
-        detail["file_error"] = store.error
-    return Check("curve", WARN, readiness["reason"], detail)
+        return Check("curve", WARN,
+                     "the curve file is damaged — every node is priced from "
+                     "interpolation until it is fixed",
+                     {"file_error": store.error, "levels": levels})
+    if not any(per_model for per_model in levels.values()):
+        # No model declared on two nodes (an empty allow-list means "everything
+        # the node offers", which doctor cannot know without a probe) — nothing
+        # to inventory, and not a finding.
+        return Check("curve", SKIP,
+                     "no model is declared on two enabled nodes — doctor cannot "
+                     "read the curve for them offline")
+    total = sum(len(model_levels) for per_model in levels.values()
+                for model_levels in per_model.values())
+    nodes = sum(1 for per_model in levels.values() if per_model)
+    return Check("curve", OK,
+                 f"the curve holds {total} measured level(s) across {nodes} "
+                 f"node(s) — a missing level is interpolated",
+                 {"levels": total, "by_host": levels})
 
 
 # ---------------------------------------------------------------------------

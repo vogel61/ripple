@@ -30,16 +30,6 @@ class ConfigError(Exception):
     """The configuration cannot be used."""
 
 
-#: Issue #81: the one sentence `ripple doctor` and the start-up log share.
-#: `placement.plan_rebind` prices a move as `prompt_tokens / pp_tps` on the
-#: destination, so a fleet in which no node carries a rate has rebinding
-#: switched on and no candidate it can ever pick — a silent failure with no
-#: line anywhere. Both places quote this constant instead of writing the
-#: sentence twice and letting the two drift apart.
-REBIND_NO_PREFILL_RATE = ("rebind is on, but no destination has a prefill rate — "
-                          "it cannot fire")
-
-
 _ENV_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
 
@@ -376,6 +366,16 @@ class MigrateConfig:
     return_factor: float = 2.0         # a move *back* needs this much more
     max_moves_per_thread: int = 2      # moves inside the window before the pin
     window_seconds: float = 3600.0
+    #: How often one node may be asked to measure its own cold prefill rate
+    #: (issue #218). The price of a move is `prompt_tokens / pp_tps`, and a node
+    #: with no `hosts[].pp_tps`, no `rebind.default_pp_tps` and no cold request
+    #: in the ledger had no price at all — the decision answered `no pp_tps`
+    #: 6889 times and never moved. A probe (one ~512-token completion,
+    #: `max_tokens: 1`) produces the measurement, and this cooldown keeps it to
+    #: one per `(host, model)` per window: a node that cannot answer is asked
+    #: again in 15 minutes, not on every 30 s scan. In memory only — a restart
+    #: may measure once more.
+    probe_cooldown_seconds: float = 900.0
 
 
 @dataclass
@@ -985,34 +985,6 @@ class Config:
         for host in self.enabled_hosts():
             (priced if (host.pp_tps or default) else unpriced).append(host.name)
         return priced, unpriced
-
-    def rebind_cannot_fire(self) -> str | None:
-        """The finding, or None when rebinding has at least one destination.
-
-        Issue #81: rebinding is on, and no enabled node carries a prefill rate
-        — so every candidate is skipped in the loop and the feature can never
-        move a thread. Nothing raised, nothing logged: the kind of failure an
-        operator only notices by wondering why the fleet never balances.
-
-        The sentence is built here, once, because `ripple doctor` and the
-        start-up log have to say the same thing (and name the same field).
-        """
-        if not self.placement.rebind.enabled:
-            return None
-        # Rebind moves a thread from one node to another. With a single enabled
-        # node there is no destination, so an unpriced fleet is not a finding
-        # (issue #176) — a one-node install would otherwise start with a warning
-        # it cannot act on.
-        if len([h for h in self.hosts if h.enabled]) < 2:
-            return None
-        priced, unpriced = self.rebind_prefill_rates()
-        if priced:
-            return None
-        names = ", ".join(unpriced) or "no enabled node"
-        return (f"{REBIND_NO_PREFILL_RATE}: 'hosts[].pp_tps' is unset on {names} "
-                f"and 'placement.rebind.default_pp_tps' is 0 — 0 means not "
-                f"measured, not infinitely fast; set 'hosts[].pp_tps' on a node "
-                f"to give a move a price")
 
     def summary(self) -> dict[str, Any]:
         """The effective configuration, ready to be shown and never to be edited.

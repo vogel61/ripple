@@ -40,6 +40,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 from ripple import __version__
+from ripple.stats import node_series
 
 GB = 1_000_000_000
 
@@ -108,7 +109,8 @@ def _iso(ts: float) -> str:
     return datetime.fromtimestamp(ts, timezone.utc).astimezone().isoformat(timespec="seconds")
 
 
-def _series(rate: float, *, points: int = 22, spread: float = 3.4) -> dict:
+def _series(rate: float, *, points: int = SERIES_WINDOW_S // SERIES_BUCKET_S,
+            spread: float = 3.4, tail: int = 4) -> dict:
     """A tok/s series with real samples and the empty buckets between them.
 
     The node is sampled every 10 s into 5 s buckets, so between two samples
@@ -116,10 +118,25 @@ def _series(rate: float, *, points: int = 22, spread: float = 3.4) -> dict:
     code (`seriesPath`, issue #96) carries the pen across one gap and breaks on
     two, which is why the line has to be built from this rhythm and not from a
     dense list: a dense list would draw a line the node never measured.
+
+    `points` defaults to the length a digest really has — `window_s /
+    bucket_s` —, because an array shorter than the window it declares is a
+    payload `SeriesRing.digest()` never produces, and `series_node` (issue
+    #237) would then claim a window its arrays do not cover.
+
+    `tail` is how many trailing indices carry no streams: the node went quiet
+    and stayed quiet. Four is a node that has been idle for the last 20 s (the
+    maintenance window on node-b); zero is a node that is working right now, and
+    that is what the busy node must show — since #237 the card reads the newest
+    bucket, so a zero tail is a `0,0 tok/s` on a node with two requests in
+    flight. A lull in the middle keeps a measured zero in every series: it is a
+    bucket that was sampled and in which nothing ran, which is a different
+    statement from the `None` of an unsampled bucket.
     """
     total: list[float | None] = []
     per_thread: list[float | None] = []
     counts: list[int | None] = []
+    lull = points // 3
     for i in range(points):
         if i % 2:
             total.append(None)
@@ -130,7 +147,9 @@ def _series(rate: float, *, points: int = 22, spread: float = 3.4) -> dict:
         # One stream at first, two in the middle, back to one: the total rises
         # while the per-thread rate falls — the shape #96 and #80 are about.
         streams = 1 if step < 2 else (2 if step < 5 else 1)
-        if i >= points - 4:
+        if lull <= i < lull + 4:
+            streams = 0
+        if i >= points - tail:
             streams = 0
         if streams == 0:
             total.append(0.0)
@@ -145,8 +164,19 @@ def _series(rate: float, *, points: int = 22, spread: float = 3.4) -> dict:
             "n": counts, "total": total, "per_thread": per_thread}
 
 
-def _host(name: str, **row) -> dict:
-    """One `/healthz → hosts[]` row, complete: the page reads every key."""
+def _host(name: str, *, now: float, series: list[dict] | None = None,
+          last_at: float | None = None,
+          rate_ages: dict[str, float | None] | None = None, **row) -> dict:
+    """One `/healthz → hosts[]` row, complete: the page reads every key.
+
+    `series` is per model (issue #83) and `series_node` is the node aggregate
+    (issue #237) — computed by `ripple.stats.node_series`, never typed here. The
+    mockup has no ring, so the two things the ring would supply arrive as data:
+    `last_at`, the moment of the newest sample, and `rate_ages`, the age of each
+    model's measured rate (`metrics[model].measured_at` in the real host). A
+    typed aggregate would be a picture of a payload the page cannot draw, and
+    `tests/test_mockup_crops.py` holds this payload and the page to each other.
+    """
     base = {
         "name": name, "role": "worker", "site": "lab", "weight": 1.0,
         "target_share": 0.5, "enabled": True, "source": "config",
@@ -168,6 +198,14 @@ def _host(name: str, **row) -> dict:
         "metrics": {}, "site_name": "", "site_networks": [],
         "site_derived": None, "site_derived_name": "", "site_mismatch": False,
         "site_unconfirmed": False, "requests_by_model": {}, "series": [],
+        # The tokens behind those requests (#202/#240): the third column of the
+        # per-model table is summed from here, per node.
+        "work_by_model": {},
+        # Die zweite Token-Reihe (#240): die Lasttabelle je Modell liest sie,
+        # der Arbeitsanteil weiter `work_by_model`. Ohne sie zeigt das
+        # Handbuchbild der Sektion 2.1 einen Strich in der Token-Spalte.
+        "tokens_by_model": {},
+        "series_node": None,
         "capability_rate": None, "relative_load": None, "usage": None,
         # The migration curve (#210): the concurrency levels this node has a
         # measured decode rate for. Empty by default — a node without a curve
@@ -175,6 +213,12 @@ def _host(name: str, **row) -> dict:
         "curve_levels": [],
     }
     base.update(row)
+    # The aggregate (#237), computed over exactly the entries above: one digest,
+    # one clock, one window — the same shape `Host.series_bundle()` serves.
+    base["series"] = list(series or [])
+    base["series_node"] = node_series(
+        base["series"], window_s=SERIES_WINDOW_S, bucket_s=SERIES_BUCKET_S,
+        now=now, last_at=last_at, rate_ages=dict(rate_ages or {}))
     return base
 
 
@@ -362,6 +406,12 @@ def healthz(now: float | None = None, commit: str = "0000000",
             "target": {NODE_A: 0.6, NODE_B: 0.4},
             "target_share": {NODE_A: 0.6, NODE_B: 0.4},
             "actual_share": {NODE_A: 0.67, NODE_B: 0.33},
+            # The same split per model (#238): ATLAS32 holds three of its four
+            # slots on A, ATLAS9 its only slot on B — while the fleet stands at
+            # 67/33. The mockup has to show the difference, or a screenshot
+            # cannot tell the two numbers apart.
+            "model_share": {ATLAS32: {NODE_A: 0.75, NODE_B: 0.25},
+                            ATLAS9: {NODE_A: 0.0, NODE_B: 1.0}},
             "registry": [
                 # One line per conversation; the busy one is `active: 1` and is
                 # the thread the Threads tab's second picture is about.
@@ -393,7 +443,7 @@ def healthz(now: float | None = None, commit: str = "0000000",
                                  "rebinds_last_hour": 1}},
         "hosts": [
             _host(
-                NODE_A, role="entry", site="hub", site_name="Hub",
+                NODE_A, now=now, role="entry", site="hub", site_name="Hub",
                 site_networks=["192.0.2.0/24"], weight=3.0, target_share=0.6,
                 address=ADDR_A, addresses=["http://" + ADDR_A],
                 # Draining: on its way out, two requests still running. That is
@@ -412,6 +462,11 @@ def healthz(now: float | None = None, commit: str = "0000000",
                 requests_total=861, errors_total=2, models_available=7,
                 models_loaded=[ATLAS32, ATLAS9, ATLAS14, SCRIBE],
                 requests_by_model={ATLAS32: 512, ATLAS9: 171, ATLAS14: 178},
+                # The tokens behind them (#240): the three models add up to this
+                # node's `prompt_tokens + completion_tokens` in the ledger above,
+                # so the per-model table and the per-node table agree.
+                work_by_model={ATLAS32: 1_512_340, ATLAS9: 402_180, ATLAS14: 454_692},
+                tokens_by_model={ATLAS32: 1_512_340, ATLAS9: 402_180, ATLAS14: 454_692},
                 addr_switches=1, capability_rate=TG_A, relative_load=0.71,
                 curve_levels=[1, 2, 3, 4],
                 metrics={ATLAS32: {"model": ATLAS32, "tg_tps": TG_A, "tg_samples": 309,
@@ -421,10 +476,14 @@ def healthz(now: float | None = None, commit: str = "0000000",
                                 "prompt_tokens_per_second": 3120.5,
                                 "generation_tokens_per_second": TG_A,
                                 "time_to_first_token": 0.412}},
-                series=[_series(TG_A)],
+                series=[_series(TG_A, tail=0)],
+                # The ages the ring would supply: the newest sample is 4 s old,
+                # and the rate behind the total was measured 12 s ago — the
+                # same moment `metrics[...].measured_at` above names.
+                last_at=now - 4, rate_ages={ATLAS32: 12.0},
             ),
             _host(
-                NODE_B, role="worker", site="lab", site_name="Lab",
+                NODE_B, now=now, role="worker", site="lab", site_name="Lab",
                 site_networks=["198.51.100.0/24"], weight=2.0, target_share=0.4,
                 address=ADDR_B, addresses=["http://" + ADDR_B],
                 # A maintenance window with 24 minutes left: the Ops tab's 6.1
@@ -440,6 +499,9 @@ def healthz(now: float | None = None, commit: str = "0000000",
                 target_threads=8.0, requests_total=423, errors_total=1,
                 models_available=5, models_loaded=[ATLAS32, ATLAS9, LUMEN],
                 requests_by_model={ATLAS32: 300, LUMEN: 123}, capability_rate=TG_B,
+                # Its two models, same rule as above: the node's work, split.
+                work_by_model={ATLAS32: 640_120, LUMEN: 197_519},
+                tokens_by_model={ATLAS32: 640_120, LUMEN: 197_519},
                 relative_load=0.28, curve_levels=[1, 2],
                 metrics={ATLAS32: {"model": ATLAS32, "tg_tps": TG_B, "tg_samples": 128,
                                "measured_at": round(now - 40, 1)}},
@@ -449,6 +511,9 @@ def healthz(now: float | None = None, commit: str = "0000000",
                                 "generation_tokens_per_second": TG_B,
                                 "time_to_first_token": 1.804}},
                 series=[_series(TG_B, spread=2.1)],
+                # Idle in a maintenance window: the newest sample is 40 s old and
+                # its rate was measured at the same moment.
+                last_at=now - 40, rate_ages={ATLAS32: 40.1},
             ),
         ],
         # The migration curve as the fleet reports it (#210): node-a measured

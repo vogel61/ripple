@@ -1,0 +1,182 @@
+{
+  "lang": "hu",
+  "source": "docs/glossary.json",
+  "entries": {
+    "Fleet": {
+      "term": "Flotta",
+      "body": "Minden csomópont, amelyet egy RIPPLE-példány ismer, a súlyukkal, telephelyükkel és állapotukkal. Az az egység, amelyet az irányítópult mutat, és amelyről az elhelyezés gondolkodik."
+    },
+    "Node": {
+      "term": "Csomópont",
+      "body": "Egy oMLX-telepítés a RIPPLE mögött, stabil névvel és `node_id`-vel azonosítva, egy vagy több címen elérhető. A csomópont az a hely, ahol egy modell valóban betöltődik, és ahol a tokenek valóban keletkeznek."
+    },
+    "Site": {
+      "term": "Telephely",
+      "body": "A hely, ahol egy csomópont áll, a `config.yaml`-ban megnevezve (`sites[].networks`): a kártya a szerep mellé írja, a RIPPLE pedig összeveti annak a címnek a hálózataival, amelyen valóban eléri a gépet — az ellentmondás `declared x, reached in y` alakban és egy sorban jelenik meg a `ripple doctor` kimenetében. Hely, nem útválasztási szabály: az elhelyezés soha nem olvassa, tehát a rossz telephelyen álló csomópont rossz címke, nem rossz döntés."
+    },
+    "Cluster": {
+      "term": "klaszter",
+      "body": "Egy oMLX-telepítés, amely egyetlen modellt futtat egynél több gépen: a motor rankekre oszlik, a Macek együtt szolgálják ki, és egy koordinátor válaszol, míg a többiek etetik. A RIPPLE-ben a klaszter **egy csomópont** — egy kártya, egy modellsor, egy kapacitás —, `cluster: true` jelöléssel és gépenként egy címmel deklarálva. A konfiguráció megmondja, hány gép és melyek; a csomópont azt igazolja, amit tud: `distributed: true` a modellen és annak `world_size` értéke (§6.7). Nem ugyanaz a szó, mint a §9.4-ben, ahol „egy klaszter” több független Macet jelent egy RIPPLE mögött: azok külön csomópontok külön modellekkel, és a klaszter-telepítés az, ami felváltja őket, amíg fut."
+    },
+    "Snapshot": {
+      "term": "Pillanatkép",
+      "body": "A pillanat, amelyhez az oldalon látható számok tartoznak — a szó és az óra a fejlécben, a `/healthz` és a `/stats` utolsó lekérése alapján kitöltve. A szó fagyottnak hangzik, az értékek nem azok: az oldal soha nem töltődik újra, minden értéket két másodpercenként kicserél, tehát a pillanatkép a legfrissebb, és nem egy mozdulatlan másolat."
+    },
+    "RTT": {
+      "term": "Válaszidő",
+      "body": "Válaszidő (round-trip time): hány milliszekundum alatt válaszolt egy próba, `hosts[].rtt_ms` — a `/health` hívás, amelyet a RIPPLE azért tesz, hogy eldöntse, ott van-e egyáltalán a csomópont. A vonal és ennek a pillanatnak a tulajdonsága, nem a gép sebességéé; egy WAN-on át elért csomópont itt mutatja meg először, jóval azelőtt, hogy a tokenjeiről bármi kiderülne."
+    },
+    "Request": {
+      "term": "Kérések",
+      "body": "Egy API-hívás — egy prompt, egy válasz, egy sor a history táblában. Három számláló viseli a szót, és különböző dolgokat számol. A `requests total` a KPI-sávban a handler elején nő, mielőtt bármelyik csomópont kiválasztódna: a **beérkező** kéréseket számolja, mindegyiket egyszer — egy kérés, amely egy csomóponton elbukik és egy másikon újrapróbálódik, egyszer számít, és egy kérés, amely soha nem ért el csomópontot (503 elérhető host nélkül), szintén számít. A `6 requests` egy kártya láblécében a csomópontonkénti kísérleten belül nő, tehát **kísérlet**-számláló: egy újrapróbált kérés kétszer számít, egyszer minden csomóponton, ahová elküldték. A `RQ` a főkönyvben azokat a hívásokat számolja, amelyeket egy csomópont **megválaszolt**, akkor hozzáadva, amikor a válasz rögzítődik. Nem thread: a thread a beszélgetés, a kérés annak egy fordulója, egy thread több száz kérést hordoz, és egy egyszeri kérés egyáltalán nem hordoz threadet. A `RQ` és az `inflight` továbbra is különböző kérdésekre válaszol: mit válaszolt a csomópont a számlálója kezdete óta, és mi fut éppen most."
+    },
+    "Token": {
+      "term": "Token",
+      "body": "Egy szövegegység, ahogy a modell számolja — egy szó, egy szó darabja vagy egy írásjel; a promptok, a válaszok és a kontextushosszak tokenben számolódnak, soha nem karakterben, a `tok/s` pedig token másodpercenként. Ugyanez a szó jelöli azt a hitelesítő adatot is, amelyet a kliens küld (`API key`), ezért hívják a főkönyv táblázatát *Terhelés API-tokenenként*: ott a hívót jelenti, nem a szöveget."
+    },
+    "RQ, PTK, CTK, PP, TG": {
+      "term": "RQ, PTK, CTK, PP, TG",
+      "body": "A **Terhelés hostonként** munkája fölötti rövidítések: `RQ` kérések — maga a RIPPLE számolja, egy megválaszolt hívásonként —, valamint `PTK` prompt-tokenek és `CTK` completion-tokenek, amelyeket a csomópont a saját használati számaiból jelent; a két tokenoszlop millióban értendő (`Mtok`). A `PP` és a `TG` a csapda: a főkönyv táblázatában **másodpercek** — az az idő, amelyet a csomópont prefillre és generálásra fordított, az oMLX saját `prompt_eval_duration` és `generation_duration` értékeiből összegezve —, míg a kártyán ugyanez a két betű a **rátákat** írja tok/s-ban (`prefill 812 tok/s · decode 61 tok/s`). Ugyanaz a két betű, két mennyiség; a mértékegységet az oszlopfejléc hordozza, nem a betű. A PTK az, amit a csomópont olvasott, a CTK az, amit írt."
+    },
+    "Error": {
+      "term": "Hibák",
+      "body": "Egy kérés, amely nem válaszként tért vissza. A kártya `n errors` értéke (`hosts[].errors_total`) azokat számolja, amelyekre a csomópont soha nem válaszolt — le volt kapcsolva, elérhetetlen volt, vagy elutasította a kapcsolatot —, míg a főkönyv `errors` oszlopa ezeket is számolja, és hozzáad minden választ, amelyet a csomópont 4xx vagy 5xx kóddal adott vissza, tehát a két szám éppen a csomópont által küldött elutasításokban tér el. Egy kérés, amely soha nem ért el a csomóponthoz, hiba és nem kérés; amelyet a csomópont hibával válaszolt meg, mindkettő."
+    },
+    "Thread": {
+      "term": "Threadek",
+      "body": "Egy beszélgetés, az elhelyezés és a prefix-gyorsítótár egysége. Egy thread pontosan egy csomóponton tart slotot, amíg át nem kötik, törlik, le nem jár a TTL-je, vagy ki nem lakoltatják. A kilakoltatás a negyedik vég és az egyetlen, amelyet senki nem kért: amikor új beszélgetés érkezik, és a csomópontnak nincs szabad slotja, a RIPPLE kidobja a legrégebben használt tétlen threadet, hogy helyet csináljon, a KPI-sávban a `Threads new` alatt `… evicted` sorként számolva — az alternatívát a kilakoltatás előtt mérték meg: 24 befejezett thread, `inflight 0`, és minden új beszélgetés `503 no_slot` válasszal elutasítva. Az ára legfeljebb egy újabb prefill, ha az a beszélgetés visszatér. A kliens `X-Session-Id` fejléce (`sid:…`) vagy az első üzenetének lenyomata (`fp:…`) azonosítja."
+    },
+    "Thread hit": {
+      "term": "Thread-találat",
+      "body": "Egy kérés, amely olyan munkamenet-azonosítóval érkezett, amelyet a RIPPLE már ismer, és megtalálta a threadjét — a KPI-sáv `Thread hits` értéke, abban a pillanatban számolva, amikor a thread megkerül. Ez nem gyorsítótár-találat: semmi nem ellenőrzi, hogy a prefix még meleg-e, és egy thread, amelyet épp másik csomópontra helyeztek át, vagy amelynek a gyorsítótárát a csomópont eldobta, továbbra is találatnak számít. A magas szám azt mondja, hogy a beszélgetések együtt maradtak, nem azt, hogy a prefill kimaradt."
+    },
+    "Slot": {
+      "term": "Slot",
+      "body": "A hely, amelyet egy beszélgetés egy csomóponton tart: amíg a threadje ott slotot tart, a prefix-gyorsítótár érvényes marad, és a következő kérés kihagyja a prefillt. A `thread slots` cella az éppen lekötött slotokat mutatja a csomópont által tartható slotokhoz képest — `3 / 20`, ahol a második szám a `max_threads`. A slot nem `inflight`: slotot egy tétlen beszélgetés is tart, amíg le nem jár a TTL-je, a thread át nem kötődik vagy törlik, míg az `inflight` csak azt számolja, ami ebben a másodpercben fut. Tehát a `3 / 20` az `inflight 0 / 6` mellett hétköznapi állapot — három beszélgetés tart itt gyorsítótárat, egyik sem válaszol."
+    },
+    "Slot states (working, idle, silent)": {
+      "term": "Slot-állapotok (dolgozik, tétlen, csendes)",
+      "body": "A `thread slots` cella alatti három szó, amely a csomópont által tartott slotokat számolja: *dolgozik* azt jelenti, hogy az adott beszélgetés egy kérése épp fut, *tétlen* azt, hogy a slot le van kötve, miközben semmi nem fut, *csendes* pedig azt, hogy tizenöt percig semmi nem futott (`THREAD_SILENT_SECONDS`, 900 s). Nem felosztás: egy csendes thread egyben tétlen is, tehát a `2 working · 5 idle · of those 3 silent` egy felosztás figyelmeztetéssel a belsejében, és a tooltip `of those` szövege tartja vissza a harmadik számot attól, hogy negyedik kosárként olvassák — egy csendes thread továbbra is tartja a slotját és a gyorsítótárát, amíg le nem jár a TTL-je vagy valaki törli, és csak ugyanaz a beszélgetés tudja felébreszteni."
+    },
+    "Inflight": {
+      "term": "inflight",
+      "body": "Azok a kérések, amelyek ebben a pillanatban ezen a csomóponton futnak — az `inflight` cella bal oldali száma, szemben a jobb oldali `max_inflight` értékkel. Lehet 0, miközben slotok vannak lekötve (lásd **Slot**), és 0, miközben a görbe még 1–4-et mutat (lásd **Sorozat**): egy futó számláló semmit nem mond arról, mit tett a csomópont korábban. A `max_inflight` az egyidejű munka felső korlátja, a `spill_threshold` az az alacsonyabb szám, amelytől az új munka inkább másik csomópontot választ."
+    },
+    "Ephemeral": {
+      "term": "Ephemeral",
+      "body": "Egy rövid, egyszeri kérés — `affinity.min_prompt_tokens` (8192) alatt vagy egyszeri kulccsal küldve —, amely nem tart threadet, slotot és gyorsítótárat: bárhová helyezve semmi nem vész el, tehát egyedül a terhelés dönt (`x-ripple-reason: ephemeral`). A csomópontján a befejezése után még `affinity.ephemeral_window_seconds` (60 s) ideig terhelésnek számít, hogy az elhelyezés ne felejtse el azonnal a rövid hívások rohamát."
+    },
+    "Embedding": {
+      "term": "embedding",
+      "body": "Egy modell, amely szöveget vektorrá alakít, ahelyett hogy szavakkal válaszolna — utility modell, tehát a rá irányuló hívás nem tart threadet és slotot, és kizárólag terhelés és rezidencia szerint helyeződik el, a csomópont utility-keretével szemben. A munkája tokenben számolódik, nem beszélgetés-slotokban, mert nincs beszélgetés, amely slotot tartana."
+    },
+    "Reranker": {
+      "term": "reranker",
+      "body": "Egy modell, amely egy dokumentumlistát pontoz egy kérdéshez képest, és sorrendben adja vissza őket — utility, mint az embedding, thread nélkül, slot nélkül, a `max_inflight_utility` ellenében beengedve. Ötven egyetlen dokumentumos rerank nem ötven ötven dokumentumos rerank, ezért méri az Eloszlás blokk tokenben, amikor a munkarész be van kapcsolva, ahelyett hogy hívásokat számolna."
+    },
+    "Share, target share": {
+      "term": "Részesedés, célrészesedés",
+      "body": "A flotta thread-keretének az a része, amelyet egy csomópontnak *hordoznia kell*, a súlyából levezetve — a `3` és `2` súly 60 %-ot és 40 %-ot jelent —, a slotcellában `target 60 %` alakban kiírva. Szándék, nem mérés. A **csomópont** tulajdonsága: modellenkénti cél nincs, tehát ugyanaz a 60/40 áll az Eloszlás minden blokkjában, és az oszlop alsó címkéje `node weight`. Amit egy blokk ehhez mér, az annak a modellnek a saját részesedése a slotjaiból (`Ist %`, a `threads.model_share` alapján); magának a flottának a felosztása — minden lekötött slot a csomóponton, bármelyik modellt tartja is — egyszer, a blokkok fölött áll. És nem a `relative load` ugyanabban a cellában: a cél az, ahol a csomópontnak lennie kellene, a relatív terhelés az, amibe a forgalom most kerül neki."
+    },
+    "Relative load": {
+      "term": "Relatív terhelés",
+      "body": "A saját egyfolyamú sebességének az a része, amelyet egy csomópont éppen veszít — `1 − current rate / solo rate`, százalékként kiírva a slotcella mondatában, `Load 16 %`. A `0 %` azt jelenti, hogy még az egyfolyamú sebességén fut, a `—` pedig *nincs mérve*, ami nem ugyanaz, mint a 0. Nem a célrészesedés: a cél az a rész, amelyet a csomópontnak hordoznia kell, a relatív terhelés az a sebesség, amelyet ebben a pillanatban veszít."
+    },
+    "Spill": {
+      "term": "Átcsordulás",
+      "body": "`spill_threshold` — a futó kérések száma, amelytől egy csomópont megteltnek számít, és az új munka inkább a másikat választja; az inflight cella tooltipje megnevezi (`spills from 4`). Szándékosan a `max_inflight` alatt van: a korlát az, amit a csomópont még elbír, az átcsordulási küszöb az, ahol a RIPPLE felhagy a töltésével."
+    },
+    "Rebind": {
+      "term": "Átkötés",
+      "body": "Egy thread, amelyet az egyik csomóponttól elvesznek és egy másikhoz kötnek, a KPI-sáv `rebind` cellájában számolva (`threads_rebound`). Egy számláló, két esemény, és mindkettő átkötés: a sweep árazott áthelyezése, amely kiegyenlíti az eloszlást és `rebind thread=… src=… dst=…` sort ír a naplóba, és egy érkező kérés, amelyet szétosztása előtt új helyre tesznek, `migrate thread=… from=… to=…` alakban naplózva és a historyban `moved` okkal rögzítve. Az választja el őket, hogy ki fizet: a sweep egy tétlen threadet mozgat a flotta egyensúlyáért, az érkező forduló magát mozgatja, mert a prefillje a hátralévő fordulók alatt megtérül. A számláló nem különbözteti meg őket — a historyban szereplő ok igen."
+    },
+    "Sweep": {
+      "term": "Sweep",
+      "body": "A `placement.optimizer` mögötti periodikus kör (issue #80): minden `interval_seconds` (30 s) alkalommal megkérdezi, melyik csomópont hordozza a legnagyobb relatív terhelést, és hogy egy tétlen thread áthelyezése növelné-e a flotta **teljes** áteresztőképességét, és óránként legfeljebb `max_moves_per_hour` (4) threadet mozgat. Nem a kérésenkénti átkötési döntés — a sweep a flottát pásztázza, a rebind minden egyes mozgatást biztosít —, de a sweep mozgatása ugyanabban a `rebind` cellában számolódik. Egy csomópontot, amelynek az egyidejűségi görbéjét soha nem mérték, kihagy (`no_curve`), tehát egy friss telepítés semmit nem mozgat."
+    },
+    "Curve": {
+      "term": "görbe",
+      "body": "A decode-ráta, amelyet egy csomópont azokon az egyidejűségi szinteken mért, amelyekre pontja van — a `curve` cella listája, pl. `1–6, 8` az egyik csomóponton és `1–5, 7, 8` a másikon, alatta a mérés korával. Egy szint akkor számít, ha legalább `CURVE_MIN_BUCKETS` (3) tiszta 5 másodperces vödörrel rendelkezik, vagy van dátumozott pontja a görbetárban, amely túlél egy újraindítást; azt a szintet, amelyet a sorozat csak egy elavult EMA-ból ismer, eldobják (issue #211), mert az „egy órával ezelőtt befejeződött kérésből átvett” nem mérés. A kalibrálás néhány szintet mér, az élő forgalom továbbiakat ad hozzá a `max_inflight`-ig, tehát a lista csomópontonként és modellenként különbözik — egy szintet, amelyet senki nem mért, a szomszédjaiból becsülik. A **legmagasabb mért** szint fölött az *összeg* állandó marad, `r(k) = T(k_max)/k` — nem a ráta —, a legalacsonyabb alatt pedig a rátát levágják; sehol semmi nem telítődik 4-nél. Azt mondja meg, milyen gyorsan szállít a csomópont *azon a terhelésen*, nem azt, mennyire terhelt most. Az elhelyezés ezt olvassa, hogy eldöntse, megéri-e ide áthelyezni egy beszélgetést, és a `~/.ripple/curve.json` fájlba íródik, tehát túlél egy újraindítást."
+    },
+    "Calibration": {
+      "term": "Kalibrálás",
+      "body": "Egy mérési futás egy csomóponton, a `Calibrate` gombjával vagy a `ripple calibrate` paranccsal indítva: a *load* fél a csomópont saját modelljeit tölti be egymás után, és mindegyiket méri, a *decode* fél pedig egy rögzített promptot streamel 1, 2, 3 és 4 párhuzamos kéréssel, és mért pontokkal tölti fel a görbét. Amit a load fél ad, az **másodperc**: minden minta egy gigabájtban megadott méret és a hozzá szükséges idő, és egy nem mért betöltés ezekből a pontokból olvasható le, közöttük szakaszonként lineárisan — ez a hátralévő idő egy betöltési sorban. Semmit nem hangolnak, és semmi nem statisztikai jellegű. Memóriát nem kalibrál: a futás egyetlen része sem méri vagy javítja, hány gigabájtot foglal egy modell, és a kártyán látható méret a csomópont saját jelentéséből jön, nem innen. Csendes csomópontot igényel: a gomb ki van kapcsolva, amíg ott kérés fut, egy szkriptnek `--force` kell olyan csomóponthoz, amely még threadet tart, és egy zárolt, rezidens modell elutasítja a load felet (a sweep semmit nem lakoltat ki, tehát őt nem zavarja)."
+    },
+    "Node total": {
+      "term": "Csomópont összesen",
+      "body": "Az az áteresztőképesség, amelyet a flottakártya egy csomóponthoz mutat: a csomópont által a mért vödörben futtatott minden modell rátájának összege, `n · rate` modellenként, összeadva. Az áteresztőképesség a modellek között additív — két modell 60 és 30 tok/s értékkel azt jelenti, hogy a gép 90 tokent termelt másodpercenként —, és ez az az állítás, amelyet a *mennyire foglalt ez a csomópont* kérdés kér. Az `n · rate` `n`-je a vödörben futó folyamok száma, a mintái fölötti átlag, tehát lehet tört, és az `inflight`-tal összevethető, nem azonos vele. Nem a terhelés mértéke: egy token egy 400 GB-os modellből és egy token egy 9B-osból nem ugyanannyi gépi munka, és amikor a forgalom a kicsi modellről a nagyra megy át, az összeg csökken, miközben a gép keményebben dolgozik. A terhelés az `inflight` a beengedési korláthoz képest. Csomóponti szinten nincs kérésenkénti megfelelője, mert a `total / n` különböző modellek között egyiket sem írja le; a kérésenkénti ráta az Eloszlás fülön él, modellenként. Három állapot, és a payload `partial` jelzője az utolsó kettőre igaz: mért; **átvett**, az utolsó mért ráta átvéve, amíg egy generálás fut, becslés és nem alsó korlát; és **hiányos** (`unrated_n > 0`), futott egy modell, amelynek még nincs rátája, tehát az összeg csak a besorolt modelleket fedi. Két kor: a vödör kora, az utolsó bármilyen minta óta, és a ráta kora, amikor a pozitív összeg mögötti rátát valóban mérték — percek órás is lehet, miközben a csomópont foglalt. Egy csomópont, amelynek egyáltalán nincs mintája, azt mondja: `no measurement since the restart`; egy csomópont, amely ráta nélkül dolgozik, azt: `working, rate unknown`."
+    },
+    "Series (tachograph)": {
+      "term": "Sorozat (tachográf)",
+      "body": "A kártya mérőszámai alatti vonal: a **Csomópont összesen** 5 másodperces vödrökben, a jobb szélén megnevezett ablak fölött (15 perc), a 10 másodperces próbától táplálva és memóriában tartva. Egy vonal, nem kettő — a kérésenkénti ráta elhagyta a diagramot az Eloszlás fülért, ahol a hozzá tartozó modellnek neve van. A ráta nélküli vödör rés, nem nulla: a diagram soha nem interpolál. Négy állapot, négy megjelenés: nincs minta (nincs pont), semmi nem futott (`0.0`, pont a nullán), ráta nélkül futott (nincs pont), mért (pont, `~` jelöléssel, ha a rátát átvették). A `hosts[].series` modellenként marad — az egyidejűségi görbe ebből árazza a mozgatásokat —, míg a kártya a `hosts[].series_node` értéket olvassa; a sorozat-bejegyzésen belüli `per_thread` kulcs történelmi elnevezés, és amit tart, az kérésenkénti ráta, tehát az oldal nem nevezheti threadenkéntinek. Nem az `inflight`, a mellette lévő cella: az a csomópont **mostani** számlálója, és olyan kéréseket is tartalmaz, amelyek soha nem adnak rátát, míg az itteni minden pont egy múltbeli vödörhöz tartozik. Nem a `curve` sem: a sorozat élő, és a folyamattal üresen indul, míg a görbe olyan mérés, amely túlél egy újraindítást — ezért mutathat egy kártya egyszerre `1–4 parallel` értéket a `curve`-ban, `no measurement since the restart` szöveget a sorozat alatt és `inflight 0` értéket lekötött slot nélkül."
+    },
+    "Ceiling": {
+      "term": "Plafon",
+      "body": "A memória, amelyet egy csomópont egyáltalán használhat: a memóriasáv fölötti `41.9 GB of 64.0 GB` sor jobb oldali száma, ahogy a csomópont a saját `/health` válaszában jelenti. Fölötte semmi nem töltődik be. Nem a `hard threshold`: a plafon az abszolút fal GB-ban, a kemény küszöb annak az a része, ahonnan az őr elutasít."
+    },
+    "Guard": {
+      "term": "Őr",
+      "body": "Elutasítja-e a csomópont azt a hideg betöltést, amely a memóriát a kemény küszöb fölé tolná — `Guard on` vagy `Guard off` a kártya láblécében. Bekapcsolva egy ilyen betöltés `507` választ kap kilakoltatás helyett; kikapcsolva ellenőrizetlenül átmegy, és arról, hogy mi csinál helyet, az oMLX saját LRU-ja dönt."
+    },
+    "Hard threshold": {
+      "term": "Kemény küszöb",
+      "body": "A plafon az a része, ahonnan az őr elutasít egy betöltést — `0.95`, azaz 95 %, a szaggatott jelölő a memóriasávban, `limit 95 % (estimated)` alakban kiírva. Az őr a *becsléssel* (`used_bytes`) veti össze, nem a méréssel, tehát a jelölő a sáv csíkozott becslési szakaszára vonatkozik, nem a tömör kitöltésre."
+    },
+    "Prefix cache": {
+      "term": "Prefix-gyorsítótár",
+      "body": "Egy beszélgetés promptjának KV-állapota, amelyet a csomópont a válasz után megtart, hogy a thread következő kérése újrahasználja, ahelyett hogy újra fizetne a prefillért — ezért érdemes egy threadet a helyén tartani. A `cache` sor az utolsó válasz azon tokenjeit mutatja, amelyek belőle jöttek, az adott kérés promptjához képest (`689 / 694`); a `0` azt jelenti, hogy a prefix hideg volt, a `—` azt, hogy a csomópont semmit nem jelentett."
+    },
+    "Prefill": {
+      "term": "prefill",
+      "body": "Az a fázis, amelyben a csomópont elolvassa a promptot és felépíti a KV-gyorsítótárat, mielőtt az első token megjelenik. Ez a hideg indítás drága része, és az ok, amiért érdemes egy threadet a helyén tartani: a gyorsítótárazott prefix kihagyja."
+    },
+    "Decode": {
+      "term": "decode",
+      "body": "Az a fázis, amelyben a csomópont tokenenként állítja elő a kimenetet — a `tok/s` szám a kártyákon. A prefill és a decode az a két fázis, amelyért egy betöltött modell melletti pont villog."
+    },
+    "Ledger": {
+      "term": "Főkönyv",
+      "body": "A csomópontonkénti feljegyzés arról, hogy mit *tett* az egyes gép az utolsó nullázás óta: tétlen, betöltés, prefill, vegyes és decode kizárólagos másodpercként, valamint kérések és tokenek. Az öt állapot `sampled_seconds` értékké adódik össze — az az idő, amelyet a csomópont abban az ablakban valóban megfigyeltek, minden tíz másodperces ütem a kezdetén látott állapothoz számítva —, és ez a nevezője a terhelési sorok minden százalékának: egy állapot részesedése a másodpercei osztva `sampled_seconds` értékkel, nem az ablak faliórájával (lásd **Ablak, kezdete**). A `/stats → host_stats` és a `/healthz → load` alatt él, a `~/.ripple/host_stats.json` fájlba perzisztálódik, és a *Terhelés hostonként* táblázat — az első a három közül a **Terhelés (hostok, API, modellek)** szakaszban. A csomópont munkáját számolja, nem a RIPPLE döntéseit."
+    },
+    "Uptime": {
+      "term": "Üzemidő",
+      "body": "A RIPPLE-folyamat futásideje az utolsó indítása óta (`uptime_seconds`), a KPI-sávban kiírva és csak újraindítással nullázva — főkönyv-nullázással nem: **Ablak, kezdete** az a szakasz, amelyet a főkönyv lefed, és a `POST /admin/stats/reset` eltolja azt az ablakot, miközben az üzemidő tovább számol."
+    },
+    "Window, since": {
+      "term": "Ablak, kezdete",
+      "body": "Az az időszak, amelyet a főkönyv számai lefednek: a `since` az, amikor elkezdődött — az utolsó nullázás, vagy a folyamat indulása, ha a főkönyvet soha nem nullázták —, a pont után kiírt hossz pedig a falióra eddig (`window_seconds`). Ezen belül a `sampled_seconds` az az idő, amelyben az állapotokat valóban megfigyelték: egy ütem, amelyre a csomópont nem válaszolt, az ablakhoz adódik és egyetlen állapothoz sem, tehát az öt állapot `sampled_seconds` értékké adódik össze, és nem `window_seconds` értékké."
+    },
+    "Requests in the window": {
+      "term": "Kérések az ablakban",
+      "body": "Az Eloszlás blokk modellenkénti `requests` oszlopa — nem a mellette lévő `Requests since start` cella, amely másik számláló: az a `by_host[].requests` értéket összegzi a folyamat kezdete óta, és csak újraindítás nullázza. Ez az oszlop: a RIPPLE által csomópontonként és modellenként elküldött szétosztások a **900 másodperces** ablakon belül, amelyet a sorozat is kiszolgál (`hosts[].requests_by_model`, `requests_window_seconds`), nem a kezdet óta — egy modell, amely egy órával ezelőtt egy kérést szolgált ki, 0-t mutat. Azt számolja, amit a RIPPLE elküldött, tehát egy újrapróbálás második szétosztás, és újra számít, még ugyanarra a csomópontra is; egy kérés, amelyet a másik csomóponton próbáltak újra, mindkettő alatt megjelenik. A vége mindig most van, tehát a szám csökken, ahogy a forgalom kiöregszik, és nem a főkönyv `RQ` értéke, amely az utolsó nullázás óta válaszokat számol."
+    },
+    "Segment": {
+      "term": "Szakasz",
+      "body": "Egy csomópont terhelési sávjának egy szakasza: egyetlen állapot szélessége abban a sorban, a sor mintavételezett ablakához viszonyított részesedéseként rajzolva, az időtartamával és százalékával a tooltipben. A nulla másodperces állapot egyáltalán nem kap szakaszt — a semmiből rajzolt hajszál mérésnek látszana —, tehát az üres sáv azt jelenti, hogy abban az ablakban semmit nem mintavételeztek — rejtett tétlenség mellett azt, hogy az egész ablak tétlen volt —, és nem nullák sorát."
+    },
+    "Cross-check": {
+      "term": "Ellenpróba",
+      "body": "A második könyv a Terhelés blokk alatt: `RQ`, `PTK` és `CTK` minden csomópont saját SQLite-jából olvasva (`GET /admin/api/usage?range=today`), a RIPPLE főkönyve mellé nyomtatva és soha hozzá nem adva. Összehasonlításra van, nem összevonásra — a különbség a RIPPLE mellett elhaladó forgalom —, és szándékosan független: a `POST /admin/stats/reset` nullázza a RIPPLE főkönyvét, és a csomópont táblázatát tovább számolva hagyja, tehát közvetlenül egy nullázás után a kettő nem egyezik, és mindkettőnek igaza van."
+    },
+    "Overlay": {
+      "term": "Overlay",
+      "body": "Az az üzemeltetői állapot, amelyet a RIPPLE az oMLX *fölött* tart, anélkül hogy beleírna: karbantartási ablakok, modellszabályzat és zárak, valamint maga a flotta — `~/.ripple/maintenance.yaml`, `models.yaml`, `runtime.yaml`. Overlay a szó szoros értelmében — a RIPPLE elolvassa, mielőtt irányít, az oMLX soha nem látja —, ezért egy modell kikapcsolása, egy csomópont karbantartásba helyezése vagy egy gép hozzáadása mindig visszafordítható, és soha nem változtatja meg az oMLX telepítését. A `config.yaml` az alatta lévő alap, amelybe soha nem írnak vissza; egy csomópont a `runtime.yaml`-ban olyan, amely csak ott létezik, ezért eltávolítható újra, és ezért jelöli a flottakártya `added at the page` felirattal (§5.1). Az alap az egyetlen, amit az oldalról nem lehet visszavonni: egy `config.yaml`-ban deklarált csomópont a `DELETE /admin/nodes/{name}` kérésre `409 config_host` választ ad, és a *helyette tiltsd le* szavakat, mert egy kattintás nem törölhet gépet a fájlból — letiltva a fájlban marad, elhagyja a poolt, és a döntés túlél egy újraindítást."
+    },
+    "API key": {
+      "term": "API-kulcs",
+      "body": "A bearer token, amelyet a hívó bemutat: egy *klienskulcs*, amelyet a `/keys` oldalon készítenek, megnyitja a `/v1/*` végpontokat, megnevezi a hívót a főkönyv *Terhelés API-tokenenként* táblázatában, és modelllistára korlátozható — vagy az *adminkulcs* a `config.yaml`-ból, amely a `/admin/*` végpontokat és az irányítópult minden írási vezérlőjét nyitja. Az oldal egyszer kéri az adminkulcsot, és a fülön tartja; nélküle a vezérlők szürkék, és megmondják, miért."
+    },
+    "Lock": {
+      "term": "Zár",
+      "body": "A rezidencia ígérete, a Modellek fül lakatjával beállítva: egy zárolt modellt nem lakoltatnak ki, hogy helyet csináljon egy másiknak, és a RIPPLE előtölti, amint egy őt felsoroló csomópont egészséges. A modellhez tartozik, nem egy géphez, és nem a szabályzat mezője — a `disabled` és a `hidden` dönti el, hogy egy modellhez irányítanak-e, a zár dönti el, hogy a súlyai kirakhatók-e. Nem tévesztendő össze egy kitűzött *threaddel*, amely elhasználta a mozgatásait, és semmi köze a memóriához."
+    },
+    "Maintenance": {
+      "term": "Karbantartás",
+      "body": "Egy ablak, amelyet az üzemeltető egy csomóponton kihirdet: nem vesz fel új munkát, a már futó kérések befejeződnek, és a RIPPLE semmit nem változtat az oMLX-en — az ablak a `~/.ripple/maintenance.yaml` fájlban él, és túlél egy RIPPLE-újraindítást. A végű ablak magától visszaadja a csomópontot, a vég nélküli addig fut, amíg be nem fejezik. Nem ugyanaz, mint a **Drain**: egy ablak a flottában tartja a csomópontot, a drain a korlátozott várakozás, mielőtt egy csomópontot eltávolítanak vagy letiltanak."
+    },
+    "Drain": {
+      "term": "Drain",
+      "body": "Egy csomópont kivétele a poolból *és várakozás*: az első pillanattól nem küldenek neki új munkát, a már elfogadott kérések befejeződnek, és csak ezután távolítják el a csomópontot (`DELETE /admin/nodes/{name}`), vagy tartják meg és tiltják le (`POST /admin/nodes/{name}/disable`). A várakozást a `fleet.drain_seconds` korlátozza (alapértelmezésben 120 s); amikor lejár, semmit nem távolítanak el, és a csomópont letiltva marad. A drain a különbség eltávolítás és elvágás között — egy kérés, amelyet a csomópont alól kihúznak, csonkolt adatfolyammal válaszol hiba helyett."
+    }
+  }
+}

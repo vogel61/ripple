@@ -1,0 +1,182 @@
+{
+  "lang": "sk",
+  "source": "docs/glossary.json",
+  "entries": {
+    "Fleet": {
+      "term": "Flotila",
+      "body": "Všetky uzly, o ktorých jedna inštancia RIPPLE vie, s ich váhami, lokalitami a stavom. Jednotka, ktorú zobrazuje panel a o ktorej uvažuje umiestňovanie."
+    },
+    "Node": {
+      "term": "Uzol",
+      "body": "Jedna inštalácia oMLX za RIPPLE, identifikovaná stabilným menom a `node_id`, dosiahnuteľná cez jednu alebo viac adries. Uzol je miesto, kde sa model skutočne načíta a kde tokeny skutočne vznikajú."
+    },
+    "Site": {
+      "term": "Lokalita",
+      "body": "Miesto, kde uzol stojí, pomenované v `config.yaml` (`sites[].networks`): karta ho tlačí vedľa roly a RIPPLE ho overuje proti sieťam adresy, cez ktorú sa k stroju skutočne dostane — rozpor sa zobrazí ako `declared x, reached in y` a ako jeden riadok v `ripple doctor`. Lokalita, nie pravidlo smerovania: umiestňovanie ju nikdy nečíta, takže uzol v nesprávnej lokalite je nesprávna nálepka, nie nesprávne rozhodnutie."
+    },
+    "Cluster": {
+      "term": "klaster",
+      "body": "Jedno nasadenie oMLX, ktoré beží s jedným modelom na viac ako jednom stroji: engine je rozdelený na ranky, Macy ho obsluhujú spoločne a jeden koordinátor odpovedá, zatiaľ čo ostatné ho kŕmia. V RIPPLE je klaster **jeden uzol** — jedna karta, jeden riadok modelu, jedna kapacita — deklarovaný cez `cluster: true` a jednou adresou na stroj. Konfigurácia hovorí, koľko strojov a ktoré; uzol potvrdzuje, čo dokáže: `distributed: true` na modeli a jeho `world_size` (§6.7). Nie je to to isté slovo ako v §9.4, kde „klaster“ znamená niekoľko nezávislých Macov za jedným RIPPLE: to sú samostatné uzly so samostatnými modelmi a clusterové nasadenie je to, čo ich nahradzuje, kým beží."
+    },
+    "Snapshot": {
+      "term": "Snímka",
+      "body": "Okamih, ku ktorému čísla na stránke patria — slovo a hodiny v hlavičke, naplnené z posledného načítania `/healthz` a `/stats`. Slovo znie zamrznuto a hodnoty nie: stránka sa nikdy neobnovuje, každú hodnotu nahradí každé dve sekundy, takže snímka je tá najnovšia a nie kópia, ktorú sa dá podržať."
+    },
+    "RTT": {
+      "term": "Odozva",
+      "body": "Čas obratu: koľko milisekúnd trvalo sonde, kým odpovedala, `hosts[].rtt_ms` — volanie `/health`, ktoré RIPPLE robí, aby sa rozhodol, či uzol vôbec existuje. Je to vlastnosť linky a tohto okamihu, nie rýchlosti stroja; uzol dosiahnutý cez WAN ju ukáže tu ako prvú, dávno predtým, než je o jeho tokenoch čokoľvek známe."
+    },
+    "Request": {
+      "term": "Požiadavky",
+      "body": "Jedno volanie API — jeden prompt, jedna odpoveď, jeden riadok v tabuľke histórie. Slovo nesú tri počítadlá a počítajú rozdielne veci. `requests total` v pruhu KPI sa zvyšuje na začiatku obsluhy, skôr než je vybraný akýkoľvek uzol: počíta **prichádzajúce** požiadavky, každú raz — požiadavka, ktorá zlyhá na jednom uzle a zopakuje sa na druhom, sa počíta raz, a požiadavka, ktorá sa na uzol nikdy nedostala (503 bez dostupného hostu), sa počíta tiež. `6 requests` v pätičke karty sa zvyšuje vnútri pokusu na uzol, takže je to počítadlo **pokusov**: zopakovaná požiadavka sa počíta dvakrát, raz za každý uzol, na ktorý bola poslaná. `RQ` v knihe počíta volania, ktoré uzol **odpovedal**, pripočíta sa, keď sa odpoveď zaznamená. Nie je to thread: thread je konverzácia, požiadavka je jedno jej kolo, jeden thread nesie stovky požiadaviek a jednorazová požiadavka nenesie thread vôbec. `RQ` a `inflight` stále odpovedajú na rozdielne otázky: čo uzol odpovedal od začiatku svojho počítadla a čo práve teraz beží."
+    },
+    "Token": {
+      "term": "Token",
+      "body": "Jednotka textu, ako ju model počíta — slovo, časť slova alebo interpunkčné znamienko; prompty, odpovede a dĺžky kontextu sa počítajú v tokenoch, nikdy v znakoch, a `tok/s` sú tokeny za sekundu. Je to aj slovo pre prihlasovacie údaje, ktoré posiela klient (`API key`), a preto sa tabuľka knihy volá *Zaťaženie podľa API tokenu*: tam znamená volajúceho, nie text."
+    },
+    "RQ, PTK, CTK, PP, TG": {
+      "term": "RQ, PTK, CTK, PP, TG",
+      "body": "Skratky nad prácou v **Zaťažení na host**: `RQ` požiadavky — počíta ich samotný RIPPLE, jednu za odpovedané volanie — a `PTK` promptové tokeny a `CTK` completion tokeny, ktoré uzol hlási zo svojich vlastných čísel o spotrebe; oba stĺpce tokenov sú v miliónoch (`Mtok`). `PP` a `TG` sú pasca: v tabuľke knihy sú to **sekundy** — čas, ktorý uzol strávil prefillom a generovaním, sčítaný z vlastných `prompt_eval_duration` a `generation_duration` oMLX —, zatiaľ čo na karte tie isté dve písmená tlačia **rýchlosti** v tok/s (`prefill 812 tok/s · decode 61 tok/s`). Tie isté písmená, dve veličiny; jednotku nesie hlavička stĺpca, nie písmeno. PTK je to, čo uzol prečítal, CTK to, čo napísal."
+    },
+    "Error": {
+      "term": "Chyby",
+      "body": "Požiadavka, ktorá sa nevrátila ako odpoveď. `n errors` karty (`hosts[].errors_total`) počíta tie, ktoré uzol nikdy neodpovedal — bol vypnutý, nedostupný alebo odmietol spojenie —, zatiaľ čo stĺpec `errors` v knihe počíta aj tie a pridáva každú odpoveď, ktorú uzol vrátil so 4xx alebo 5xx, takže dve čísla sa líšia o odmietnutia, ktoré poslal sám uzol. Požiadavka, ktorá sa na uzol nedostala, je chyba a nie požiadavka; tá, ktorú uzol odpovedal chybou, je oboje."
+    },
+    "Thread": {
+      "term": "Thready",
+      "body": "Jedna konverzácia, jednotka umiestňovania a prefix cache. Thread drží slot presne na jednom uzle, kým sa nepreviaže, nezmaže, kým mu nevyprší TTL alebo kým nie je vyradený. Vyradenie je štvrtý koniec a jediný, ktorý nikto nežiadal: keď príde nová konverzácia a uzol nemá voľný slot, RIPPLE vyhodí nečinný thread, ktorý bol najdlhšie nepoužitý, aby uvoľnil miesto — počíta sa v pruhu KPI pod `Threads new` ako riadok `… evicted`. Alternatíva bola zmeraná predtým, než vyradenie existovalo: 24 dokončených threadov, `inflight 0`, a každá nová konverzácia odmietnutá s `503 no_slot`. Cena je nanajvýš jeden nový prefill, ak sa tá konverzácia vráti. Identifikuje sa cez `X-Session-Id` klienta (`sid:…`) alebo odtlačkom jeho prvej správy (`fp:…`)."
+    },
+    "Thread hit": {
+      "term": "Zásahy threadov",
+      "body": "Požiadavka, ktorá prišla s id relácie, ktoré RIPPLE už pozná, a našla svoj thread — `Thread hits` pruhu KPI, počíta sa v okamihu, keď sa thread nájde. Nie je to zásah do cache: nič sa neoveruje, či je prefix ešte teplý, a thread, ktorý sa práve presunul na iný uzol alebo ktorého cache uzol zahodil, sa stále počíta ako zásah. Vysoké číslo hovorí, že konverzácie zostali spolu, nie že sa prefill preskočil."
+    },
+    "Slot": {
+      "term": "Slot",
+      "body": "Miesto, ktoré si konverzácia na uzle drží: kým tam jej thread drží slot, prefix cache zostáva platná a ďalšia požiadavka preskočí prefill. Bunka `thread slots` sú sloty viazané práve teraz proti slotom, ktoré uzol smie držať — `3 / 20`, kde druhé číslo je `max_threads`. Slot nie je `inflight`: slot drží aj nečinná konverzácia, kým jej nevyprší TTL, thread sa nepreviaže alebo sa nezmaže, zatiaľ čo `inflight` počíta len to, čo beží v tejto sekunde. Takže `3 / 20` vedľa `inflight 0 / 6` je bežný stav — tri konverzácie tu držia cache, žiadna z nich neodpovedá."
+    },
+    "Slot states (working, idle, silent)": {
+      "term": "Stavy slotov (working, idle, silent)",
+      "body": "Tri slová pod bunkou `thread slots`, ktoré počítajú sloty, ktoré uzol drží: *working* znamená, že práve beží požiadavka tej konverzácie, *idle* znamená, že slot je držaný, kým nič nebeží, a *silent* znamená, že pätnásť minút nič nebežalo (`THREAD_SILENT_SECONDS`, 900 s). Nie je to rozdelenie: tichý thread je aj nečinný, takže `2 working · 5 idle · of those 3 silent` je jedno rozdelenie s upozornením vnútri, a práve `of those` v tooltipe bráni tomu, aby sa tretie číslo čítalo ako štvrté vedierko — tichý thread stále drží svoj slot a svoju cache, kým mu nevyprší TTL alebo kým ho niekto nezmaže, a zobudiť ho môže len tá istá konverzácia."
+    },
+    "Inflight": {
+      "term": "inflight",
+      "body": "Požiadavky, ktoré v tomto okamihu bežia na tomto uzle — ľavé číslo bunky `inflight`, proti `max_inflight` vpravo. Môže byť 0, kým sú sloty viazané (pozri **Slot**), a 0, kým krivka ešte ukazuje 1–4 (pozri **Series**): bežiace počítadlo nehovorí nič o tom, čo uzol robil predtým. `max_inflight` je strop súčasnej práce, `spill_threshold` nižšie číslo, od ktorého nová práca uprednostní iný uzol."
+    },
+    "Ephemeral": {
+      "term": "Ephemerálne",
+      "body": "Krátka jednorazová požiadavka — pod `affinity.min_prompt_tokens` (8192) alebo poslaná jednorazovým kľúčom —, ktorá nedrží thread, slot ani cache: nič sa nestratí, ak sa umiestni kamkoľvek, takže rozhoduje samotná záťaž (`x-ripple-reason: ephemeral`). Na svojom uzle sa ešte `affinity.ephemeral_window_seconds` (60 s) po skončení počíta ako záťaž, aby umiestňovanie na nával krátkych volaní hneď nezabudlo."
+    },
+    "Embedding": {
+      "term": "embedding",
+      "body": "Model, ktorý mení text na vektor, namiesto toho aby odpovedal slovami — utility model, takže volanie naň nedrží thread ani slot a umiestňuje sa len podľa záťaže a rezidencie, proti utility rozpočtu uzla. Jeho práca sa počíta v tokenoch, nie v slotoch konverzácií, pretože neexistuje konverzácia, ktorá by nejaký mohla držať."
+    },
+    "Reranker": {
+      "term": "reranker",
+      "body": "Model, ktorý ohodnotí zoznam dokumentov proti požiadavke a vráti ich zoradené — utility ako embedding, žiadny thread, žiadny slot, prijímaný proti `max_inflight_utility`. Päťdesiat rerankov s jedným dokumentom nie je päťdesiat rerankov s päťdesiatimi dokumentmi, a preto to blok Distribúcia meria v tokenoch, keď je podiel práce zapnutý, namiesto počítania volaní."
+    },
+    "Share, target share": {
+      "term": "Podiel, cieľový podiel",
+      "body": "Podiel rozpočtu threadov flotily, ktorý má uzol *niesť*, odvodený z jeho váhy — váhy `3` a `2` znamenajú 60 % a 40 % — a vytlačený v bunke slotov ako `target 60 %`. Je to úmysel, nie meranie. Je to vlastnosť **uzla**: cieľ na model neexistuje, takže tých istých 60/40 stojí v každom bloku Distribúcie a podtitulok stĺpca hovorí `node weight`. Čo blok meria proti nemu, je vlastný podiel toho modelu na jeho slotoch (`Ist %`, z `threads.model_share`); rozdelenie samotnej flotily — každý viazaný slot na uzle, nech drží akýkoľvek model — stojí raz nad blokmi. A nie je to `relative load` v tej istej bunke: cieľ je, kde by uzol mal byť, relatívna záťaž je, čo ho prevádzka práve teraz stojí."
+    },
+    "Relative load": {
+      "term": "Relatívne zaťaženie",
+      "body": "Podiel vlastnej rýchlosti jedného prúdu, ktorý uzol práve stráca — `1 − current rate / solo rate`, vytlačený ako percento vo vete bunky slotov, `Load 16 %`. `0 %` znamená, že ešte beží svojou rýchlosťou jedného prúdu, a `—` znamená *nezmerané*, čo nie je to isté ako 0. Nie je to cieľový podiel: cieľ je podiel, ktorý má uzol niesť, relatívna záťaž je rýchlosť, ktorú v tomto okamihu stráca."
+    },
+    "Spill": {
+      "term": "Prelievanie",
+      "body": "`spill_threshold` — počet bežiacich požiadaviek, od ktorého sa uzol počíta ako plný a nová práca uprednostní ten druhý; tooltip bunky inflight ho menuje (`spills from 4`). Leží zámerne pod `max_inflight`: strop je to, čo uzol ešte znesie, prah prelievania je to, kde ho RIPPLE prestane plniť."
+    },
+    "Rebind": {
+      "term": "Previazať",
+      "body": "Thread odobratý jednému uzlu a pripútaný k druhému, počíta sa v bunke `rebind` pruhu KPI (`threads_rebound`). Jedno počítadlo, dve udalosti a obe sú previazanie: ocenený presun sweepu, ktorý vyrovnáva distribúciu a loguje `rebind thread=… src=… dst=…`, a prichádzajúca požiadavka, ktorá dostane nový domov pred odoslaním, zalogovaná ako `migrate thread=… from=… to=…` a v histórii zaznamenaná s dôvodom `moved`. Oddeľuje ich to, kto platí: sweep presúva nečinný thread pre rovnováhu flotily, prichádzajúce kolo sa presúva samo, pretože jeho prefill sa zaplatí zo zostávajúcich kôl. Počítadlo ich nerozlišuje — dôvod v histórii áno."
+    },
+    "Sweep": {
+      "term": "Sweep",
+      "body": "Periodický priechod za `placement.optimizer` (issue #80): každých `interval_seconds` (30 s) sa pýta, ktorý uzol nesie najvyššiu relatívnu záťaž a či by presun jedného nečinného threadu zvýšil **celkovú** priepustnosť flotily, a presunie nanajvýš `max_moves_per_hour` (4) threadov za hodinu. Nie je to rozhodnutie o previazaní na jednotlivú požiadavku — sweep prehľadáva flotilu, previazanie zaisťuje každý jednotlivý presun —, ale presun sweepu sa počíta v tej istej bunke `rebind`. Uzol, ktorého krivka súbežnosti nebola nikdy zmeraná, sa preskočí (`no_curve`), takže čerstvá inštalácia nič nepresúva."
+    },
+    "Curve": {
+      "term": "krivka",
+      "body": "Rýchlosť dekódovania, ktorú uzol zmeral na úrovniach súbežnosti, pre ktoré má bod — zoznam bunky `curve`, napr. `1–6, 8` na jednom uzle a `1–5, 7, 8` na druhom, s vekom tohto merania pod ním. Úroveň sa počíta, keď má aspoň `CURVE_MIN_BUCKETS` (3) čisté 5-sekundové intervaly alebo datovaný bod v úložisku krivky, ktorý prežije reštart; úroveň, ktorú rad pozná len zo zastaraného EMA, sa zahodí (issue #211), pretože „prevzaté z požiadavky, ktorá skončila pred hodinou“ nie je meranie. Kalibrácia meria hŕstku úrovní a živá prevádzka pridáva ďalšie až po `max_inflight`, takže zoznam sa líši podľa uzla a podľa modelu — úroveň, ktorú nikto nezmeral, sa odhadne zo susedov. Nad **najvyššou zmeranou** úrovňou *celková* hodnota zostáva konštantná, `r(k) = T(k_max)/k` — nie rýchlosť —, a pod najnižšou sa rýchlosť orezáva; nikde nič nenasýti na 4. Hovorí, ako rýchlo uzol dodáva *pri tejto záťaži*, nie ako zaťažený je teraz. Umiestňovanie ju číta, aby rozhodlo, či sa presun konverzácie sem vyplatí, a zapisuje sa do `~/.ripple/curve.json`, takže prežije reštart."
+    },
+    "Calibration": {
+      "term": "Kalibrácia",
+      "body": "Merací beh na uzle, spustený jeho tlačidlom `Calibrate` alebo `ripple calibrate`: polovica *načítania* načíta vlastné modely uzla jeden po druhom a každý zmeria, a polovica *dekódovania* prepustí pevný prompt pri 1, 2, 3 a 4 paralelných požiadavkách a naplní krivku meranými bodmi. Polovica načítania dáva **sekundy**: každá vzorka je veľkosť v gigabajtoch a čas, ktorý trvala, a načítanie, ktoré nikto nezmeral, sa odčíta z týchto bodov po častiach lineárne medzi nimi — to je zostávajúci čas na riadku načítavania. Nič sa neladí a nič nie je štatistické. Pamäť nekalibruje: žiadna časť behu nemeria ani neopravuje, koľko gigabajtov model zaberá, a veľkosť na karte pochádza z vlastného hlásenia uzla, nie odtiaľto. Potrebuje pokojný uzol: tlačidlo je vypnuté, kým tam beží požiadavka, skript potrebuje `--force` pre uzol, ktorý ešte drží thread, a zamknutý rezidentný model odmietne polovicu načítania (sweep nič nevyraďuje, takže mu to nevadí)."
+    },
+    "Node total": {
+      "term": "Spolu za uzol",
+      "body": "Priepustnosť, ktorú karta flotily ukazuje pre uzol: súčet rýchlostí každého modelu, ktorý uzol v meranom intervale prevádzkoval, `n · rate` na model, sčítaný. Priepustnosť je cez modely aditívna — dva modely s 60 a 30 tok/s znamenajú, že stroj produkoval 90 tokenov za sekundu —, a to je tvrdenie, na ktoré sa pýta *ako vyťažený je tento uzol*. `n` v `n · rate` sú prúdy v intervale, stredná hodnota cez jeho vzorky, takže môže byť zlomkové a je porovnateľné s `inflight`, nie totožné s ním. Nie je to miera záťaže: token zo 400 GB modelu a token z 9B modelu nie sú to isté množstvo strojovej práce, a keď prevádzka prejde z malého modelu na veľký, súčet klesne, kým stroj pracuje ťažšie. Záťaž je `inflight` proti limitu prijímania. Na úrovni uzla neexistuje náprotivok na požiadavku, pretože `total / n` cez rôzne modely neopisuje ani jeden z nich; rýchlosť na požiadavku žije na karte Distribúcia, po modeloch. Tri stavy a `partial` v tele odpovede je pravdivé pre posledné dva: zmerané; **podržané**, prevzatá posledná zmeraná rýchlosť, kým beží generovanie, odhad a nie dolná hranica; a **neúplné** (`unrated_n > 0`), bežal model, ktorý ešte nemá rýchlosť, takže súčet pokrýva len ohodnotené modely. Dva veky: vek intervalu, od poslednej vzorky akéhokoľvek druhu, a vek rýchlosti, kedy bola rýchlosť za kladným súčtom skutočne zmeraná — môže byť stará minúty, kým je uzol zaneprázdnený. Uzol úplne bez vzorky hovorí `no measurement since the restart`; uzol, ktorý pracuje bez rýchlosti, hovorí `working, rate unknown`."
+    },
+    "Series (tachograph)": {
+      "term": "Séria (tachograf)",
+      "body": "Čiara pod ukazovateľmi karty: **Spolu za uzol** v 5-sekundových intervaloch za okno pomenované pri jej pravom okraji (15 minút), kŕmená 10-sekundovou sondou a držaná v pamäti. Jedna čiara, nie dve — rýchlosť na požiadavku opustila graf a žije na karte Distribúcia, kde má model, ku ktorému patrí, meno. Interval bez rýchlosti je medzera, nie nula: graf nikdy neinterpoluje. Štyri stavy, štyri podoby: žiadna vzorka (žiadny bod), nič nebežalo (`0.0`, bod na nule), bežalo bez rýchlosti (žiadny bod), zmerané (bod, označený `~`, ak bola rýchlosť podržaná). `hosts[].series` zostáva po modeloch — krivka súbežnosti z nej oceňuje presuny —, zatiaľ čo karta číta `hosts[].series_node`; kľúč `per_thread` vnútri záznamu série je historické pomenovanie a drží rýchlosť na požiadavku, takže stránka ho nesmie nazývať na thread. Nie je to `inflight`, bunka vedľa: tá je počítadlo uzla **teraz** a zahŕňa požiadavky, ktoré nikdy nevytvoria rýchlosť, zatiaľ čo každý bod tu patrí minulému intervalu. Nie je to ani `curve`: séria je živá a začína prázdna s procesom, zatiaľ čo krivka je meranie, ktoré prežije reštart — a preto karta môže súčasne ukazovať `1–4 parallel` v `curve`, `no measurement since the restart` pod sériou a `inflight 0` bez viazaného slotu."
+    },
+    "Ceiling": {
+      "term": "Strop",
+      "body": "Pamäť, ktorú uzol vôbec smie použiť: pravé číslo riadku `41.9 GB of 64.0 GB` nad pruhom pamäte, tak ako ho uzol hlási vo svojom `/health`. Nad ňu sa nič nenačítava. Nie je to `hard threshold`: strop je absolútna stena v GB, tvrdý limit je podiel z neho, od ktorého ochrana odmieta."
+    },
+    "Guard": {
+      "term": "Ochrana",
+      "body": "Či uzol odmietne studené načítanie, ktoré by tlačilo pamäť cez tvrdý limit — `Guard on` alebo `Guard off` v pätičke karty. Zapnutá: také načítanie dostane odpoveď `507` namiesto vyradenia; vypnutá: povolí sa neoverene a o tom, čo uvoľní miesto, rozhodne vlastný LRU oMLX."
+    },
+    "Hard threshold": {
+      "term": "Tvrdý limit",
+      "body": "Podiel stropu, od ktorého ochrana odmietne načítanie — `0.95`, teda 95 %, čiarkovaná značka v pruhu pamäte, vytlačená ako `limit 95 % (estimated)`. Ochrana ho porovnáva s *odhadom* (`used_bytes`), nie s meraním, takže značka platí pre šrafovaný úsek odhadu v pruhu, nie pre plnú výplň."
+    },
+    "Prefix cache": {
+      "term": "Prefix cache",
+      "body": "KV stav promptu konverzácie, ktorý uzol po odpovedi podrží, aby ho ďalšia požiadavka threadu použila znova namiesto opätovného platenia prefillu — dôvod, prečo sa thread vyplatí držať na mieste. Riadok `cache` ukazuje tokeny poslednej odpovede, ktoré z neho prišli, proti promptu tej požiadavky (`689 / 694`); `0` znamená, že prefix bol studený, `—`, že uzol nič nehlásil."
+    },
+    "Prefill": {
+      "term": "prefill",
+      "body": "Fáza, v ktorej uzol číta prompt a stavia KV cache, skôr než sa objaví prvý token. Je to drahá časť studeného štartu a dôvod, prečo sa thread vyplatí držať na mieste: cachovaný prefix ju preskočí."
+    },
+    "Decode": {
+      "term": "decode",
+      "body": "Fáza, v ktorej uzol vytvára tokeny jeden po druhom — číslo `tok/s` na kartách. Prefill a decode sú dve fázy, pre ktoré bliká bodka vedľa načítaného modelu."
+    },
+    "Ledger": {
+      "term": "Kniha",
+      "body": "Záznam po uzloch o tom, čo každý stroj *urobil* od posledného vynulovania: nečinnosť, načítavanie, prefill, zmiešané a decode ako výlučné sekundy, plus požiadavky a tokeny. Päť stavov sa sčíta do `sampled_seconds` — čas, v ktorom bol uzol v tomto okne skutočne pozorovaný, pričom každý desaťsekundový takt sa pripíše stavu videnému na jeho začiatku —, a to je menovateľ každého percenta v riadkoch záťaže: podiel stavu sú jeho sekundy delené `sampled_seconds`, nie nástennými hodinami okna (pozri **Window, since**). Žije v `/stats → host_stats` a `/healthz → load`, ukladá sa do `~/.ripple/host_stats.json` a je to tabuľka *Zaťaženie na host* — prvá z troch v sekcii **Zaťaženia (hosty, API, modely)**. Počíta prácu uzla, nie rozhodnutia RIPPLE."
+    },
+    "Uptime": {
+      "term": "Doba behu",
+      "body": "Doba behu procesu RIPPLE od jeho posledného štartu (`uptime_seconds`), vytlačená v pruhu KPI a vynulovaná len reštartom — nie vynulovaním knihy: **Window, since** je úsek, ktorý kniha pokrýva, a `POST /admin/stats/reset` posúva to okno, kým doba behu sa počíta ďalej."
+    },
+    "Window, since": {
+      "term": "Okno, od",
+      "body": "Úsek času, ktorý čísla knihy pokrývajú: `since` je, kedy začal — posledné vynulovanie alebo štart procesu, ak kniha nebola nikdy vynulovaná —, a dĺžka vytlačená za bodkou sú nástenné hodiny do teraz (`window_seconds`). V ňom je `sampled_seconds` čas, v ktorom boli stavy skutočne pozorované: takt, ktorý uzol neodpovedal, sa pripočíta k oknu a k žiadnemu stavu, takže päť stavov sa sčíta do `sampled_seconds` a nie do `window_seconds`."
+    },
+    "Requests in the window": {
+      "term": "Požiadavky v okne",
+      "body": "Stĺpec `requests` po modeloch v bloku Distribúcia — nie bunka `Requests since start` vedľa, ktorá je iné počítadlo: tá sčítava `by_host[].requests` od začiatku procesu a vynuluje ju len reštart. Tento stĺpec: doručenia, ktoré RIPPLE poslal po uzloch a modeloch vnútri **900-sekundového** okna, ktoré obsluhuje aj séria (`hosts[].requests_by_model`, `requests_window_seconds`), nie od začiatku — model, ktorý pred hodinou obslúžil jednu požiadavku, ukazuje 0. Počíta to, čo RIPPLE poslal, takže opakovanie je druhé doručenie a počíta sa znova, aj na ten istý uzol; požiadavka zopakovaná na druhom uzle sa objaví pod oboma. Jeho koniec je vždy teraz, takže číslo klesá, ako prevádzka starne, a nie je to `RQ` knihy, ktoré počíta odpovede od posledného vynulovania."
+    },
+    "Segment": {
+      "term": "Segment",
+      "body": "Jeden úsek pruhu záťaže uzla: šírka jedného stavu v tom riadku, nakreslená ako jeho podiel vo vzorkovanom okne riadku, s jeho trvaním a percentom v tooltipe. Stav s nulou sekúnd nedostane segment vôbec — vlások z ničoho by vyzeral ako meranie —, takže prázdny pruh znamená, že sa v tomto okne nič nevzorkovalo — pri skrytej nečinnosti, že celé okno bola nečinnosť —, a nie rad núl."
+    },
+    "Cross-check": {
+      "term": "Krížová kontrola",
+      "body": "Druhá kniha pod blokom záťaže: `RQ`, `PTK` a `CTK` prečítané z vlastnej SQLite každého uzla (`GET /admin/api/usage?range=today`), vytlačené vedľa knihy RIPPLE a nikdy k nej nepripočítané. Je tu na porovnanie, nie na zlúčenie — medzera je prevádzka, ktorá išla mimo RIPPLE —, a je zámerne nezávislá: `POST /admin/stats/reset` vynuluje knihu RIPPLE a nechá tabuľku uzla počítať ďalej, takže hneď po vynulovaní sa dve nezhodujú a obe majú pravdu."
+    },
+    "Overlay": {
+      "term": "Overlay",
+      "body": "Stav operátora, ktorý RIPPLE drží *navrchu* oMLX bez toho, aby doň zapisoval: okná údržby, politika modelov a zámky a samotná flotila — `~/.ripple/maintenance.yaml`, `models.yaml`, `runtime.yaml`. Je to overlay v doslovnom zmysle — RIPPLE ho číta, skôr než smeruje, oMLX ho nikdy nevidí —, a preto je vypnutie modelu, uvedenie uzla do údržby alebo pridanie stroja vždy vratné a nikdy nemení inštaláciu oMLX. `config.yaml` je základ pod ním, do ktorého sa nikdy nezapisuje späť; uzol v `runtime.yaml` je ten, ktorý existuje len tam, a preto sa dá znova odstrániť a preto ho karta flotily označuje `added at the page` (§5.1). Základ je jediná vec, ktorú zo stránky nedá vrátiť späť: uzol, ktorý deklaruje `config.yaml`, odpovedá na `DELETE /admin/nodes/{name}` kódom `409 config_host` a slovami *namiesto toho ho vypnite*, pretože klik nesmie vedieť vymazať stroj zo súboru — vypnutý zostáva v súbore, opúšťa fond a rozhodnutie prežije reštart."
+    },
+    "API key": {
+      "term": "API kľúč",
+      "body": "Bearer token, ktorý volajúci predloží: *klientsky kľúč* vytvorený na `/keys`, ktorý otvára `/v1/*`, menuje volajúceho v tabuľke *Zaťaženie podľa API tokenu* knihy a dá sa obmedziť na zoznam modelov — alebo *admin kľúč* z `config.yaml`, ktorý otvára `/admin/*` a každý zápisový prvok na paneli. Stránka sa admin kľúč pýta raz a drží ho v karte; bez neho sú prvky ovládania sivé a hovoria prečo."
+    },
+    "Lock": {
+      "term": "Zámok",
+      "body": "Sľub rezidencie, nastavený zámkom na karte Modely: zamknutý model sa nevyraďuje, aby uvoľnil miesto inému, a RIPPLE ho prednačíta, len čo je uzol, ktorý ho uvádza, zdravý. Patrí modelu, nie stroju, a nie je to pole politiky — `disabled` a `hidden` rozhodujú, či sa model smeruje, zámok rozhoduje, či sa jeho váhy smú vyložiť. Nepliesť si s pripnutým *threadom*, ktorý minul svoje presuny a s pamäťou nemá nič spoločné."
+    },
+    "Maintenance": {
+      "term": "Údržba",
+      "body": "Okno, ktoré operátor vyhlási na uzle: neprijíma novú prácu, už bežiace požiadavky dobehnú a RIPPLE na oMLX nič nemení — okno žije v `~/.ripple/maintenance.yaml` a prežije reštart RIPPLE. Okno s koncom vráti uzol samo, okno bez konca beží, kým sa neukončí. Nie je to to isté ako **Drain**: okno drží uzol vo flotile, drain je obmedzené čakanie pred odstránením alebo vypnutím uzla."
+    },
+    "Drain": {
+      "term": "Drain",
+      "body": "Vziať uzol z fondu *a počkať*: od prvého okamihu sa naň nedoručuje nová práca, už prijaté požiadavky dobehnú, a až potom sa uzol odstráni (`DELETE /admin/nodes/{name}`) alebo ponechá a vypne (`POST /admin/nodes/{name}/disable`). Čakanie je obmedzené `fleet.drain_seconds` (štandardne 120 s); keď vyprší, nič sa neodstráni a uzol zostane vypnutý. Drain je rozdiel medzi odstránením a rezom — požiadavka vytiahnutá uzlu spod nôh odpovedá skráteným prúdom namiesto chyby."
+    }
+  }
+}

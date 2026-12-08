@@ -66,23 +66,36 @@ def test_calibrate_asks_before_loading_anything(page, de):
     assert "may evict" in de["calib.confirm"].replace("kann andere verdrängen", "may evict")
 
 
-def test_calibrate_is_disabled_while_the_node_holds_a_thread(page, de):
+def test_calibrate_is_disabled_while_a_request_runs(page, de):
+    """A *running* request disables the button, a bound one does not (issue #220).
+
+    Until #220 this test asserted the opposite - it was named
+    `..._while_the_node_holds_a_thread` and pinned `x.thread_slots` - because a
+    bound conversation was treated as busy. It is not: its answer was sent, it
+    holds a slot for the TTL, and on a quiet fleet it kept both nodes
+    permanently uncalibratable (measured: `thread_slots 1`, `inflight 0`, thread
+    idle). The guard reads `inflight` now; the reason names the running request,
+    and the force hint is gone because the page cannot send it.
+    """
     assert "t('fleet.cal_held')" in page
-    # the sentence grew the force hint in #128, so the test pins the reason and
-    # not the wording: a translated string is not a contract, its first clause is
-    assert de["fleet.cal_held"].startswith("der Knoten hält einen aktiven Thread")
-    assert "force" in de["fleet.cal_held"]
-    assert "x.thread_slots" in page
+    # the sentence grew a force hint in #128; #220 dropped it again, because the
+    # page has no way to send `force=1` - advertising an override the UI cannot
+    # use is a promise it cannot keep. What the test pins is the reason.
+    assert de["fleet.cal_held"].startswith("auf diesem Knoten läuft gerade eine Anfrage")
+    assert "force" not in de["fleet.cal_held"]
+    assert "const running = (x.inflight || 0) > 0;" in page
     assert "disabled" in page
 
 
 def test_calibrate_cannot_fire_twice(page):
     # A second click while a job runs must be impossible: early return plus a
     # disabled button that survives the 2 s re-render. #128 added the model lock
-    # as a third reason, so the guard is a list and not a pair.
+    # as a third reason, so the guard is a list and not a pair. #220 renamed the
+    # second reason from `held` (a bound thread) to `running` (a request in
+    # flight) - the shape of the guard is what this test is about, not its name.
     assert "if (calibBusy[name]) return;" in page
     assert "const calibBusy = {}" in page
-    assert re.search(r"busy \|\| held( \|\| locked\.length)? \? ' disabled'", page)
+    assert re.search(r"busy \|\| running( \|\| locked\.length)? \? ' disabled'", page)
 
 
 def test_calibration_panel_shows_models_and_evictions(page, de):
