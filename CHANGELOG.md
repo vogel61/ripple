@@ -48,8 +48,8 @@ Versions follow [Semantic Versioning](https://semver.org/).
 - **One state per (node, model), four values — and one control** (issue #257). Two
   mechanisms said the same thing and were ANDed: the allow-list (`hosts.<n>.models`, edit
   and restart) and the model policy (`disabled`/`hidden`, a click). Both set
-  `permitted=false`, the page needed two sentences to say which one had spoken, and #256's
-  attempt to make both editable at runtime left two controls per row — measured on the
+  `permitted=false`, the page needed two sentences to say which one had spoken, and an
+  earlier attempt to make both editable at runtime left two controls per row — measured on the
   rendered page: eleven "take off the list" buttons and one "allow", with the button
   missing exactly on the rows whose policy was `disabled`, so the operator had to put a
   model back in service before taking it off the list. There is now **one state**:
@@ -70,8 +70,8 @@ Versions follow [Semantic Versioning](https://semver.org/).
   name: a hub with three arrows (`load-balancer`) for two or more copies, a single dot
   for one, and `route-off` for none — solid and red for `blocked`, dashed and amber for
   `cold`, because those two are the difference between a wait and a refusal. The level
-  word and `resident n/m` live in the tooltip: the cell is 100 px wide, and #139 shrank
-  a boxed badge to an icon for exactly this reason. Rows sort by level, then loaded,
+  word and `resident n/m` live in the tooltip: the cell is 100 px wide, and a boxed badge
+  was shrunk to an icon for exactly this reason. Rows sort by level, then loaded,
   then id. Colour answers "can I use it right now" — green for loaded, amber for a load
   that would come first, red for none — and the shape answers "how many copies": the hub
   for two or more, `route` for one, a struck route for none. A green route is the ordinary
@@ -95,23 +95,23 @@ Versions follow [Semantic Versioning](https://semver.org/).
 ### Fixed
 
 - The Distribution's `Ist` column named no denominator while the column beside it counted
-  requests, so 116 : 6 requests next to "50 %" read as a contradiction (#258). The header
+  requests, so 116 : 6 requests next to "50 %" read as a contradiction (issue #258). The header
   now carries the currency — `Ist (Slots)` / `Ist (Anfragen)` / `Ist (Token)`, following the
   block's key. The number is unchanged; only its denominator is named.
 - The node column of the Models tab was 108 px and the policy select inside it 90, so the
   fourth state was cut off in thirteen of sixteen languages — Hungarian needs 138 px for
-  "nincs engedélyezve", the German "nicht zugelassen" 122 (#257's own state, invisible in
+  "nincs engedélyezve", the German "nicht zugelassen" 122 (issue #257's own state, invisible in
   most catalogs). The column is 156 px now, paid for by "loaded" (108 → 80; its header
   needs 56 px, its cell at most 28) and by the model column's `auto` remainder. A phone
   never showed it: below 700 px the table becomes cards and the select gets the row.
 
 - `cold` and `blocked` were the same pixels: both the solid struck route, both red, so
-  the new seventh level was invisible without hovering (#253).
+  the new seventh level was invisible without hovering (issue #253).
 - The redundancy glyph was `route` while `docs/routing-state.md` had named
-  `load-balancer` since #244; both are Tabler outlines with two endpoints and no test
-  read the sentence and the code together (#254).
+  `load-balancer` from the start; both are Tabler outlines with two endpoints and no test
+  read the sentence and the code together (issue #254).
 - The manual still described the pre-#243 cell and never named the levels, so a reader
-  of the PDF saw four shapes and could not look them up (#255).
+  of the PDF saw four shapes and could not look them up (issue #255).
 
 ## [0.4.0] - 2026-12-08
 
