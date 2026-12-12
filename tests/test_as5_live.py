@@ -103,7 +103,7 @@ class FakeFleet:
                 hosts.append({
                     "host": name, "available": True, "loaded": loaded,
                     "pinned": False, "estimated_size": size,
-                    "allowed": (self.probe_allowed[name] if model == PROBE else True),
+                    "permitted": (self.probe_allowed[name] if model == PROBE else True),
                     "threads": sum(1 for t in self.threads
                                    if t["host"] == name and t["model"] == model),
                 })

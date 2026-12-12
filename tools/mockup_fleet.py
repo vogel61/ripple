@@ -40,6 +40,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 from ripple import __version__
+from ripple.placement import routing_level
 from ripple.stats import node_series
 
 GB = 1_000_000_000
@@ -222,9 +223,54 @@ def _host(name: str, *, now: float, series: list[dict] | None = None,
     return base
 
 
+# The room a node has left inside its admission target — the number the
+# admission forecast is about (`hard_threshold` of the ceiling, minus what the
+# node already holds). node-c has no ceiling in this fleet, so it answers `None`
+# ("no forecast"), which is never a yes.
+_FREE_GB = {NODE_A: TARGET_A - USED_A / GB, NODE_B: TARGET_B - USED_B / GB}
+
+
+def _forecast_fits(row: dict) -> bool | None:
+    """`HostRuntime.loadable()` in one line, for the test fleet (#251/#243)."""
+    size = row.get("estimated_size") or 0
+    free = _FREE_GB.get(row.get("host"))
+    if not size or free is None:
+        return None
+    return size / GB <= free
+
+
 def _model(mid: str, hosts: list[dict], *, lock: bool = False,
            lock_reason: str | None = None) -> dict:
-    return {"id": mid, "lock": lock, "lock_reason": lock_reason, "hosts": hosts}
+    """One `/healthz → models[]` row, with the ladder the page paints (#243).
+
+    The counts are derived here the way `ripple/proxy.py::_residency_counts`
+    derives them — `eligible` is every host that offers the model, `resident`
+    the subset that would serve it now (loaded *and* dispatchable, so a copy
+    with `policy: disabled` is not one an operator can reach) — and the level
+    comes from `placement.routing_level`, imported rather than re-implemented.
+    A picture whose glyphs are painted by a copy of the rule is a picture that
+    can disagree with the code it documents; this one cannot.
+    """
+    # `model_available` is the gate `_residency_counts` uses: offered *and*
+    # permitted. A copy with `policy: disabled` is neither eligible nor resident
+    # — the operator cannot reach it, so counting it would put a copy into the
+    # level that serves nothing.
+    reachable = [r for r in hosts
+                 if r.get("available", True) and r.get("permitted", True)]
+    eligible = len(reachable)
+    resident = sum(1 for r in reachable
+                   if r.get("loaded") and r.get("dispatch", True))
+    answers = [r.get("loadable") for r in reachable]
+    if not answers:
+        loadable_anywhere: bool | None = None
+    elif any(a is not False for a in answers):
+        loadable_anywhere = True
+    else:
+        loadable_anywhere = False
+    return {"id": mid, "lock": lock, "lock_reason": lock_reason, "hosts": hosts,
+            "resident": resident, "eligible": eligible,
+            "level": routing_level(resident=resident, eligible=eligible,
+                                   locked=lock, loadable_anywhere=loadable_anywhere)}
 
 
 def _mh(host: str, **row) -> dict:
@@ -232,10 +278,18 @@ def _mh(host: str, **row) -> dict:
     base = {
         "host": host, "available": True, "loaded": False, "estimated_size": 0,
         "actual_size": None, "context_len": None, "vision": False, "threads": 0,
-        "inflight": 0, "tg_tps": None, "allowed": True, "policy": None,
-        "dispatch": True, "phase": None, "lock": False,
+        "inflight": 0, "tg_tps": None, "dispatch": True, "phase": None, "lock": False,
+        # One state per (node, model), four values (#257) — `in_service` is the
+        # default here because the test fleet is a seeded one: everything the
+        # nodes carry is on their seed unless a row says otherwise. `permitted`
+        # is derived from it and never set by hand, so a node that says `hidden`
+        # cannot still read as permitted.
+        "policy": "in_service", "policy_source": "seed",
+        "permitted": True, "loadable": None,
     }
     base.update(row)
+    base["permitted"] = base["policy"] == "in_service"
+    base["loadable"] = _forecast_fits(base)
     return base
 
 
@@ -571,8 +625,12 @@ def healthz(now: float | None = None, commit: str = "0000000",
             # (`available, not loaded · n models`), and the reason the Models
             # tab has a fold at all.
             _model(ATLAS32_Q6, [
+                # node-a: the allow-list does not name it (issue #256) — the other
+                # door of the same cell, next to node-b's `hidden` policy below.
+                # Both rows say a different sentence, which is the point.
                 _mh(NODE_A, loaded=False, estimated_size=28_100_000_000,
-                    context_len=131072, vision=True, dispatch=False, policy="hidden"),
+                    context_len=131072, vision=True, dispatch=False,
+                    policy="unlisted", policy_source="store"),
                 _mh(NODE_B, loaded=False, estimated_size=28_100_000_000,
                     context_len=131072, vision=True, dispatch=False, policy="hidden"),
             ]),

@@ -20,6 +20,7 @@ import uuid
 from collections import deque
 from contextlib import asynccontextmanager, suppress
 from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Optional
 
@@ -46,10 +47,11 @@ from .keys import KINDS, AdminRateLimiter, ClientKey, KeyStore, KeyStoreError
 from .keys_page import render_keys_page
 from .maintenance import Maintenance, load as load_maintenance, save as save_maintenance
 from .model_policy import (LEVELS, ModelPolicy, load as load_policy,
-                           save as save_policy)
+                           migrate_allow_section, save as save_policy)
 from .placement import (TIER_COLD_LOAD, TIER_EVICT_IDLE, MigrationDecision, MigrateFleet,
-                        RebindPlan, ThreadState, admit, choose, decide_migration,
-                        fleet_view, plan_rebind, threads_that_would_move)
+                        RebindPlan, ThreadState, admit, choose, cold_copy_elsewhere,
+                        decide_migration, fleet_view, plan_rebind, routing_level,
+                        threads_that_would_move)
 from .registry import (ThreadRegistry, estimate_tokens, fingerprint, prompt_size_text,
                        prompt_text, user_messages)
 from .stats import SERIES_WINDOW_SECONDS, Stats, UsageLedger, log_request
@@ -203,6 +205,41 @@ def _migration_note(decision: MigrationDecision) -> str:
     if decision.detail:
         parts.append(f"({decision.detail})")
     return " ".join(parts)
+
+
+def _iso_epoch(ts: Any) -> str | None:
+    """An epoch stamp as the ISO 8601 the rest of `/healthz` writes.
+
+    Same shape as `maintenance`/`model_policy`'s `since` — local offset, whole
+    seconds — so a page that parses one parses the other, and `Date.parse` in
+    `dashboard.js` reads it without a locale.
+    """
+    if not isinstance(ts, (int, float)):
+        return None
+    return datetime.fromtimestamp(float(ts)).astimezone().isoformat(timespec="seconds")
+
+
+def _gone_row(note: dict | None) -> dict[str, Any] | None:
+    """The `/healthz` shape of one `displaced` note (issue #247), or None.
+
+    One field for both kinds of absence, because the page draws one glyph:
+    `by` is the model whose preload took it (`#119`) or the source when no model
+    can be named — `external` for a removal RIPPLE did not cause, `preload` for
+    the note shape that predates `source`. `source` is carried beside it so the
+    script never has to decide by comparing a model id with a token, and
+    `reason` is the node's own sentence — None for every case measured so far,
+    because `/v1/models/status` has no field for one.
+    """
+    if not note:
+        return None
+    source = str(note.get("source") or "preload")
+    return {
+        "by": note.get("by") or source,
+        "source": source,
+        "at": _iso_epoch(note.get("at")),
+        # A preload note's `reason` is the token `preload`, not a sentence.
+        "reason": note.get("reason") if source == "external" else None,
+    }
 
 
 # -- restart (issue #22) -----------------------------------------------------
@@ -773,11 +810,11 @@ class Ripple:
         # verschoben. Die Lasttabelle je Modell fragt etwas anderes („wie viele
         # Token trug dieses Modell?"), also bekommt sie ihre eigene Reihe.
         self._token_times: deque[tuple[float, str, str, int]] = deque(maxlen=20000)
-        # The operator's model policy (issue #11) — a (host, model) pair that is
-        # `disabled` or `hidden`. Loaded before the fleet is built, so the very
-        # first request after a restart already respects it: a model switched
-        # off for a reason must not be served for the seconds until someone
-        # clicks.
+        # The operator's model policy (issue #11) — one state per (host, model):
+        # `in_service`, `disabled`, `hidden` or `unlisted` (issue #257). Loaded
+        # before the fleet is built, so the very first request after a restart
+        # already respects it: a model switched off for a reason must not be
+        # served for the seconds until someone clicks.
         self.policy: ModelPolicy = load_policy(cfg.placement.model_policy_file)
         # The runtime overlay (issue #70), merged **before** the fleet is built:
         # a node the operator added at the page is a fleet member from the first
@@ -786,6 +823,16 @@ class Ripple:
         # is only read here, never written.
         self.overlay = load_overlay(cfg.fleet.file, persist=cfg.fleet.persist)
         cfg.warnings.extend(apply_overlay(cfg, self.overlay))
+        # A store from before #257 still carries the `allow:` section. It becomes
+        # rules here, once, before the first read: the five allow routes are
+        # gone, and a list that was in force must not quietly turn into "no seed,
+        # everything permitted". Idempotent — after the first start the section is
+        # gone and this call is a no-op. Runs on the merged fleet, because an
+        # overlay host's `models` list is a seed too.
+        migrated = migrate_allow_section(self.policy, cfg.hosts)
+        if migrated:
+            log.warning("model_policy_allow_migrated rules=%d file=%s",
+                        migrated, cfg.placement.model_policy_file)
         self.fleet = Fleet(cfg, self.stats, policy=self.policy)
         # The per-host ledger (issue #33): what each node did since the start,
         # persisted and resettable. Read before the app is built, so the very
@@ -1162,15 +1209,15 @@ class Ripple:
             "reason": reason,
         }
 
-    # -- model policy (issue #11) -------------------------------------------
+    # -- model policy (issue #11, one state since #257) ---------------------
     def _model_policy_view(self, host: HostRuntime) -> dict[str, Any]:
-        """One node's models with the operator's decision on each.
+        """One node's models with the one state of each (host, model) pair.
 
-        Every listed model appears, with or without a rule — a toggle needs the
-        whole row, not only the switched-off ones. A rule for a model this node
-        does not currently list is reported too (`offered: false`): otherwise a
-        stale rule would be invisible exactly when someone asks why the model
-        does not come back.
+        Every listed model appears, with or without a rule — a select needs the
+        whole row, not only the ones that are not `in_service`. A rule for a
+        model this node does not currently list is reported too
+        (`offered: false`): otherwise a stale rule would be invisible exactly
+        when someone asks why the model does not come back.
 
         `served` is the fleet's answer to "would `/v1/models` list this?" — the
         same set `_merged_models` builds, so the view and the client list can
@@ -1188,20 +1235,24 @@ class Ripple:
     def _model_policy_row(self, host: HostRuntime, model: str, *,
                           offered: bool, served: set[str]) -> dict[str, Any]:
         rule = self.policy.rule(host.cfg.name, model)
-        level = rule.level if rule is not None else None
         return {
             "id": model,
-            "level": level,
+            # The effective state (issue #257) — `in_service`, `disabled`,
+            # `hidden` or `unlisted` — and where it came from. `level` stays the
+            # *stored* rule (null when there is none), because a select needs to
+            # know whether it has a rule to change or a seed answer to override.
+            "state": host.model_policy_state(model),
+            "policy_source": host.policy_source(model),
+            "level": rule.level if rule is not None else None,
             "since": rule.since.isoformat(timespec="seconds") if rule else None,
             "by": rule.by if rule else None,
             "note": rule.note if rule else "",
-            # Four different questions, because "why is it not there" has four
-            # answers: does oMLX list it here, does the allow-list permit it,
-            # would it appear in /v1/models (`listed` is the fleet's answer, not
-            # this node's — a disabled model is listed while another host serves
-            # it), and would RIPPLE send a request here.
+            # Three different questions, because "why is it not there" has three
+            # answers: does oMLX list it here, would it appear in `/v1/models`
+            # (`listed` is the fleet's answer, not this node's — a disabled model
+            # is listed while another host serves it), and would RIPPLE send a
+            # request here.
             "offered": offered,
-            "allowed": host.cfg.model_allowed(model),
             "listed": model in served,
             "dispatch": offered and host.model_available(model),
         }
@@ -1433,8 +1484,11 @@ class Ripple:
                     # A padlock per node: the lock protects *this* node's copy.
                     "lock": bool(lock is not None and h.models.get(mid)
                                  and h.models[mid].loaded),
-                    "policy": (h.policy.level(h.cfg.name, mid)
-                               if h.policy else None),
+                    # The same state and source `/healthz` reports (issue #257),
+                    # so the lock view and the model table cannot disagree about
+                    # why a row is or is not dispatched.
+                    "policy": h.model_policy_state(mid),
+                    "policy_source": h.policy_source(mid),
                     "dispatch": h.model_available(mid),
                     # Serve-able *now*, as opposed to `dispatch` (issue #116):
                     # a listed-but-cold model is dispatchable and not routable.
@@ -1687,11 +1741,24 @@ class Ripple:
             ledger is persisted before the answer leaves, so the file on disk
             already holds zeros when the operator reads the reply — a crash
             right after the click cannot bring the old numbers back.
+
+            The window series go with it (#240): the per-model table and the
+            distribution's request share read `requests_by_model`,
+            `tokens_by_model` and `work_by_model`, and until 08.12.2026 the
+            button zeroed the ledger alone — one block, one click, two answers,
+            the second one unchanged beside the first. The sampled series
+            (`hosts[].series`, the 15-minute chart and the rate) is *not*
+            cleared: it is a measurement of what the nodes were doing, not a
+            count of what happened, and a reset that blanks the chart would be
+            deleting evidence. The rate column is moot after a reset anyway —
+            a model with no request in the window has no row.
             """
             denied = self._require_admin(request)
             if denied is not None:
                 return denied
             at = self.host_stats.reset()
+            for series in (self._request_times, self._work_times, self._token_times):
+                series.clear()
             log.warning("host_stats_reset at=%s by=%s", round(at, 3),
                         self.client_address(request) or "-")
             return JSONResponse({"reset_at": round(at, 3)})
@@ -2207,10 +2274,13 @@ class Ripple:
         async def models_policy_set(name: str, model: str, request: Request,
                                     level: str = "disabled",
                                     note: str = "") -> JSONResponse:
-            """Switch a model off on this node: `disabled` or `hidden`.
+            """Set the state of this (node, model) pair — one of the four levels.
 
-            Query parameters like the maintenance routes; the same keys are
-            accepted in a JSON body, because a dashboard toggle posts one.
+            `in_service`, `disabled`, `hidden` or `unlisted` (issue #257): one
+            control per pair, so `in_service` is a real write (the way a model
+            the seed does not name gets approved) and `DELETE` is the way back to
+            the seed. Query parameters like the maintenance routes; the same keys
+            are accepted in a JSON body, because a dashboard select posts one.
             """
             denied = self._require_admin(request)
             if denied is not None:
@@ -2250,7 +2320,7 @@ class Ripple:
             return JSONResponse(self._model_policy_view(host))
 
         # -- model lock (issue #21) -----------------------------------------
-        # A different axis than the policy above: `disabled`/`hidden` say where a
+        # A different axis than the policy above: the four states say where a
         # model may be *routed*, the lock says it may not be *unloaded*. So the
         # path carries the model and not a node, and the GET is fleet-wide — a
         # per-node list would repeat one flag per node and could disagree.
@@ -3439,7 +3509,8 @@ class Ripple:
                             if migration.reason not in _UNPRICED_REASONS:
                                 reason = migration.reason
                 elif (host is not None and host.in_pool and host.cfg.enabled
-                      and host.model_available(model)):
+                      and host.model_available(model)
+                      and cold_copy_elsewhere(self.fleet, host, model) is None):
                     # The bound node is in the pool but saturated. Moving the
                     # thread would cost the prefix cache — wait instead
                     # (FA-9/§6.1). A degraded bound host is in the pool: refusing
@@ -3449,6 +3520,18 @@ class Ripple:
                     # model the operator disabled on this node is not a reason to
                     # wait, it is a reason to fall back to the host that still
                     # offers it — which is what the `else` below does.
+                    #
+                    # The cold-copy clause is #250, and it is the *same*
+                    # predicate `admit()` vetoed with: a node that does not hold
+                    # the weights is not "saturated", it cannot serve the turn,
+                    # and the answer is the fallback below — not a wait on a
+                    # 400 GB load. `model_available` alone would answer
+                    # "host saturated" here, which is exactly the report #250
+                    # opened with. `model_routable` alone would be wrong in the
+                    # other direction: on a cold fleet (no node resident) it
+                    # would send a saturated thread into a cold-load rebind on
+                    # the other node, so the question asked is "offered, and no
+                    # other node holds a copy".
                     return self._error(None, model, t0, prompt_chars, thread.label,
                                        prompt_tokens=prompt_tokens,
                                        client=client, key=key_name,
@@ -3457,6 +3540,19 @@ class Ripple:
                                        retry_after=1)
                 else:
                     # FA-11: the bound node is gone → fallback, rebind, log it.
+                    # The reason says which of the two it was: `model_gone` when
+                    # the node lost the weights and another one holds them
+                    # (#250), `fallback` for everything else (down, disabled,
+                    # out of the pool, full). The sentence is the veto's own —
+                    # `admit()` and this line ask the same predicate, so the
+                    # token and the log line cannot disagree about the host.
+                    # The gates are repeated so that a *disabled* node whose
+                    # model sits resident elsewhere is still a `fallback`: the
+                    # operator's switch, not the missing weights, is the cause.
+                    gone = (cold_copy_elsewhere(self.fleet, host, model)
+                            if host is not None and host.cfg.enabled
+                            and host.in_pool and host.model_available(model)
+                            else None)
                     decision = choose(self.fleet, self.cfg, self.registry, model,
                                       thread_key=thread.key,
                                       exclude=frozenset({thread.host}),
@@ -3474,7 +3570,10 @@ class Ripple:
                     cold_load = _needs_cold_load(decision)
                     self._evict_slot(decision)
                     self.registry.rebind(thread, host.cfg.name)
-                    reason = "fallback"
+                    if gone is not None:
+                        reason, why = "model_gone", gone
+                    else:
+                        reason = "fallback"
                     self.stats.fallbacks += 1
                     log.warning("fallback thread=%s from=%s to=%s (%s)",
                                 thread.label, thread.host, host.cfg.name, why)
@@ -4602,6 +4701,69 @@ class Ripple:
         row["site_unconfirmed"] = bool(declared is not None and derived is None
                                        and row.get("address"))
 
+    def _residency_counts(self, model: str) -> tuple[int, int, bool | None]:
+        """`(resident, eligible, loadable_anywhere)` for one model (issue #243).
+
+        `eligible` is the number of hosts that may carry the model *at all*: the
+        operator left the host enabled, it is in the pool (a maintenance window,
+        a drain, a down host or `enabled: false` all say no — `in_pool`), its
+        model list could be read, and the dispatch predicate holds. `resident`
+        is the subset of those hosts that hold the weights now.
+
+        Both are counted over the same set on purpose, which is what keeps
+        `resident <= eligible`: a disabled node with a resident copy counts as
+        neither, because a copy that serves nothing is not a copy the operator
+        can reach. A node whose list could not be read is *unknown*, not "does
+        not carry it" (issue #53) — counting it as eligible would put a guess
+        into a level, and counting it as absent would drop a node that may well
+        hold the model.
+
+        `loadable_anywhere` is the third number the ladder needs since step 1b:
+        could one of those eligible nodes load the model **now**, without
+        evicting anything (`HostRuntime.loadable()`, #251). Measured on the real
+        fleet 2026-12-12: `GLM-5.2-oQ4` (n=0 m=1) and `Qwen3.5-122B-A10B-4bit`
+        (n=0 m=2) answered `loadable: false` on *every* eligible host, and the
+        level still read `cold` — "the first request pays a load", the one thing
+        that could not happen.
+
+        The rule, and why each branch is what it is:
+
+        * `True` as soon as one eligible host answers anything but `False` —
+          including `None`. A `None` is "no forecast" (guard off, no ceiling, no
+          `estimated_size`), so that host might well load it, and unknown is not
+          a no; the ladder would otherwise paint a `blocked` nobody measured.
+        * `False` only when there are eligible hosts and every one of them said
+          `False`. One node with room is enough to serve the request.
+        * `None` when no host is eligible: there is no fleet answer to give, and
+          the level is `None` anyway (`eligible == 0`).
+
+        At `resident == 0` — the only place the level reads this — no eligible
+        host holds the model, so "can one of them load it" is exactly the
+        question, and a resident host cannot poison the answer.
+
+        Recompute per read, never cache: residency changes on every load,
+        unload, eviction and lock, and a stored count is the drift this
+        derivation exists to prevent.
+        """
+        resident = eligible = 0
+        loadable: list[bool | None] = []
+        for h in self.fleet.hosts:
+            if not h.cfg.enabled or not h.in_pool:
+                continue
+            if h.model_list_unreadable or not h.model_available(model):
+                continue
+            eligible += 1
+            if h.model_routable(model):
+                resident += 1
+            loadable.append(h.loadable(model))
+        if not loadable:
+            loadable_anywhere: bool | None = None
+        elif any(answer is not False for answer in loadable):
+            loadable_anywhere = True
+        else:
+            loadable_anywhere = False
+        return resident, eligible, loadable_anywhere
+
     def healthz(self, window_s: float | None = None) -> dict[str, Any]:
         targets = self._thread_targets()
         active = self.registry.active_total()
@@ -4709,17 +4871,32 @@ class Ripple:
                     "loading": bool(h.loading is not None
                                    and h.loading.get("model") == mid),
                     "tg_tps": (h.metrics.get(mid) or {}).get("tg_tps"),
-                    "allowed": h.cfg.model_allowed(mid),
-                    # The operator's decision on this (host, model) pair
-                    # (issue #11): None, "disabled" or "hidden" — and whether a
-                    # request would actually be sent here.
-                    "policy": h.policy.level(h.cfg.name, mid) if h.policy else None,
+                    # The one policy state of this (host, model) pair (issue
+                    # #257): `in_service`, `disabled`, `hidden` or `unlisted`.
+                    # `policy_source` says who decided — `store` (a rule) or
+                    # `seed` (`config.yaml → hosts.<n>.models`) — so a page can
+                    # explain an `unlisted` row without re-deriving the
+                    # precedence, and `dispatch` is the same question as a
+                    # boolean.
+                    "policy": h.model_policy_state(mid),
+                    "policy_source": h.policy_source(mid),
                     "dispatch": h.model_available(mid),
                     # What the availability column shows (issue #116): would this
                     # node serve `model` *right now*. `dispatch` is the wider
                     # question (it includes a cold load) and stays as it is —
                     # placement, admission and the policy view ask that one.
                     "routable": h.model_routable(mid),
+                    # The two doors `docs/routing-state.md` asks separately
+                    # (issue #243). `permitted` is the derived boolean of the
+                    # state — `policy == "in_service"` (issue #257) — so a reader
+                    # that only wants "may RIPPLE route here" keeps reading one
+                    # field. `loadable` is the admission forecast of
+                    # the one arithmetic (`HostRuntime._forecast`, #251):
+                    # true/false, and `null` for "no forecast" — guard off, no
+                    # ceiling, no `estimated_size`. `null` is unanswered, never
+                    # yes (`docs/routing-state.md`).
+                    "permitted": h.model_permitted(mid),
+                    "loadable": h.loadable(mid),
                     # The lock (issue #21) protects *this* node's copy: true only
                     # where the model is locked and resident here. `models[].lock`
                     # is the model-level flag; this one is what a padlock per row
@@ -4730,6 +4907,13 @@ class Ripple:
                     # #119), or None. The lock wins an eviction, but a model that
                     # vanished without a word is a mystery — the row says why.
                     "evicted_by": (h.displaced.get(mid) or {}).get("by"),
+                    # The whole note behind that glyph (issue #247): who took the
+                    # model, when, and the node's own sentence when it gave one.
+                    # `by` is the model that took it or, when nobody here can be
+                    # named, the source (`external` — oMLX's own guard, the UI, a
+                    # client on :8000). `evicted_by` stays exactly as it was:
+                    # existing readers and their tests hang on it.
+                    "gone": _gone_row(h.displaced.get(mid)),
                 })
         model_rows = []
         for mid in sorted(models):
@@ -4756,6 +4940,24 @@ class Ripple:
             # — a locked model nobody has loaded is `locked, not resident`, and
             # `lock_reason` is None for it (the lock refuses nothing).
             entry["routable"] = any(r["routable"] for r in entry["hosts"])
+            # The second axis and the level it implies (issue #243): `eligible`
+            # is how many nodes may carry the model at all, `resident` how many
+            # hold it now, and `level` follows from both plus the lock and
+            # whether any eligible node could load it — derived here, on every
+            # read, and never stored (`placement.routing_level`). Seven labels
+            # that follow from three measured numbers cannot drift; a stored
+            # `level: 1` can, and then nobody knows which of the two is the
+            # truth. Both counts exclude the hosts that cannot take part
+            # (`_residency_counts`), so `resident <= eligible` holds by
+            # construction — the ladder needs nothing else. `loadable_anywhere`
+            # is not in the payload: the page reads the level, and the per-host
+            # `loadable` cell already carries the forecast it was made of.
+            resident, eligible, loadable_anywhere = self._residency_counts(mid)
+            entry["resident"] = resident
+            entry["eligible"] = eligible
+            entry["level"] = routing_level(resident=resident, eligible=eligible,
+                                           locked=entry["lock"],
+                                           loadable_anywhere=loadable_anywhere)
             model_rows.append(entry)
 
         share = {}
@@ -4901,18 +5103,18 @@ class Ripple:
         # can dispatch it. A `disabled` model stays in the list only as long as
         # another host offers it (issue #11) — a model that no host would serve
         # must not be advertised, or every client that reads the list gets a
-        # 503 for a model the list promised. A `hidden` model is not in this
-        # set at all.
+        # 503 for a model the list promised. `hidden` and `unlisted` are not in
+        # this set at all (issue #257).
         served = {mid for h in self.fleet.healthy_hosts()
                   for mid in h.models if h.model_available(mid)}
         seen: dict[str, dict[str, Any]] = {}
         for h in self.fleet.healthy_hosts():
             for mid, info in h.models.items():
-                if not h.cfg.model_allowed(mid):
-                    continue
-                if h.policy is not None and h.policy.hides(h.cfg.name, mid):
-                    # `hidden` (issue #11) removes the model from this host's
-                    # contribution, whether or not another host still serves it.
+                if h.model_hidden(mid):
+                    # `hidden` (issue #11) and `unlisted` (#257) remove the
+                    # model from this host's contribution, whether or not another
+                    # host still serves it. Asked of the *state*, not of a rule:
+                    # an unlisted model the seed denies has no rule at all.
                     continue
                 if mid not in served:
                     continue
@@ -4945,13 +5147,12 @@ class Ripple:
                                                     if entry.cfg.api_key else {})
                     payload = r.json()
                     # The raw list is oMLX's, not RIPPLE's: a model the operator
-                    # hid here must not slip through the fallback path.
+                    # hid or did not permit here must not slip through the
+                    # fallback path.
                     if isinstance(payload, dict) and isinstance(payload.get("data"), list):
                         payload["data"] = [
                             m for m in payload["data"]
-                            if not (entry.policy is not None
-                                    and entry.policy.hides(entry.cfg.name,
-                                                           str(m.get("id"))))]
+                            if not entry.model_hidden(str(m.get("id")))]
                     return payload
                 except (httpx.HTTPError, ValueError):
                     pass

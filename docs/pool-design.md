@@ -215,9 +215,13 @@ convenience is exactly what must not survive into a pool:
   own house, is never forwarded, and no pool endpoint accepts a remote admin
   key. The pool's own administrative surface is per member and cannot enumerate
   another member's models, addresses or keys.
-* **`hide_foreign_models: true` is the model for this** (`config.yaml`): a key
-  that asks for a model outside its list gets 404, not 403 — the pool should
-  not even confirm what exists elsewhere.
+* **The per-key allow-list is the model for this** (`keys.yaml`): a key carries
+  a `models:` list, `GET /v1/models` leaves every model outside it out, and a
+  request naming one answers 404 `model_not_found`, not 403. Both are
+  unconditional — there is no switch to turn the check off (the
+  `auth.hide_foreign_models` key that promised one was removed in #245, having
+  been parsed and never read). The pool should not even confirm what exists
+  elsewhere.
 
 ### 3.4 What a compromised member can do
 

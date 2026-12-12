@@ -138,7 +138,7 @@ async def run_check(cfg: Config) -> int:
         rows: dict[str, list[str]] = {}
         for h in fleet.hosts:
             for mid, info in h.models.items():
-                if not h.cfg.model_allowed(mid):
+                if not h.model_permitted(mid):
                     continue
                 state = "loaded" if info.loaded else "available"
                 rows.setdefault(mid, []).append(f"{h.cfg.name}:{state}")

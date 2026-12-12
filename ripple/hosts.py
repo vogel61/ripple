@@ -38,7 +38,7 @@ from .backends import (Backend, Capacity, Health, ModelInfo, OmlxBackend,
 from .calibration import Calibration, estimate, load as load_calibration
 from .config import Config, HostConfig, PlacementConfig
 from .curve import CurveStore
-from .model_policy import ModelPolicy
+from .model_policy import HIDING_LEVELS, ModelPolicy
 from .stats import (BUCKET_SECONDS, SERIES_BUCKETS, SERIES_WINDOW_SECONDS, Bucket,
                     Stats, bucket_index, node_series, series_entry, series_points)
 from .utility import is_utility_type
@@ -68,6 +68,17 @@ DEFAULT_LOAD_SECONDS_PER_GB = 0.311
 # Too long is harmless (probes stay off a little longer), too short is not: the
 # floor keeps a tiny model from getting an ETA that a real load always beats.
 MIN_LOAD_ESTIMATE_SECONDS = 10.0
+
+# The `source` values that mean **RIPPLE started this load**: `dispatch`
+# (`ripple/proxy.py:4393`), `preload` (`ripple/hosts.py:3169`), `calibration`
+# and `calibration_restore` (`ripple/calibration_api.py:857`, `:369`). Every
+# other value is foreign by construction — `_note_external_load()` writes
+# `omlx` for a load it only observed (`ripple/hosts.py:1685`). A value nobody
+# here knows counts as foreign too, because the honest direction is "we did not
+# start it": oMLX has an admin API of its own (issue #249), and a source string
+# added there must never be mistaken for our own load.
+RIPPLE_LOAD_SOURCES = frozenset({"dispatch", "preload", "calibration",
+                                "calibration_restore"})
 
 # How many clean buckets a concurrency level needs before it is a point of
 # `rate_h(n)` (issue #80). Two buckets are a coincidence, one is an anecdote;
@@ -381,6 +392,31 @@ class MemberState:
     distributed: set[str] = field(default_factory=set)
 
 
+@dataclass(frozen=True)
+class _LoadForecast:
+    """One answer from `HostRuntime._forecast`: what a load costs here.
+
+    The single arithmetic behind both projections (issue #251). `evicts` is the
+    LRU list the load would displace (empty when nothing has to go), `refusal`
+    is the sentence the dashboard and the log show when the load cannot be
+    made, and `unknown` says the question was not answered at all — no ceiling,
+    guard off, no `estimated_size`, or a cluster engine whose shard is not a
+    model size. `unknown` is what `preload_forecast()` collapses into
+    `([], None)` and what `loadable()` reports as `None`: today both "it fits"
+    and "nobody asked" look identical through the tuple, and
+    `docs/routing-state.md:107` is explicit that guard off means the question
+    is **unanswered**, not "yes".
+
+    `refusal` and `unknown` are not exclusive: a cluster engine carries its
+    sentence *and* is unknown here, because "would it fit without evicting
+    anything" is not a question one machine's ceiling can answer for a shard.
+    """
+
+    evicts: list[str] = field(default_factory=list)
+    refusal: str | None = None
+    unknown: bool = False
+
+
 @dataclass
 class HostRuntime:
     cfg: HostConfig
@@ -484,9 +520,14 @@ class HostRuntime:
     # `state` is `loading`, `loaded` or `failed`; `reason` is the operator's
     # sentence for a failure ("does not fit: …"), None otherwise.
     preloads: dict[str, dict] = field(default_factory=dict)
-    # Models a preload displaced on this node (issue #119): {model: {"by",
+    # Models that left this node without RIPPLE unloading them: {model: {"by",
     # "at", "reason"}}. Kept until the model is resident again, so the node's
     # model view can say why it is gone instead of just showing it cold.
+    #
+    # Two shapes, one reader. A preload of ours (`#119`) writes `by=<model>`,
+    # `reason="preload"`; a disappearance nobody here caused (`#247`: oMLX's
+    # prefill guard, the oMLX UI, a client on :8000) writes `by=None`,
+    # `source="external"` and, when the node said one, `reason=<its sentence>`.
     displaced: dict[str, dict] = field(default_factory=dict)
     # Operator-declared maintenance window (`ripple/maintenance.py`), or None.
     # Not a health verdict: `status` keeps saying what the probes saw, and only
@@ -1204,12 +1245,17 @@ class HostRuntime:
         read the list a second time.
         """
         assert self.backend is not None
+        # The list as it stood before this read (issue #247): the replacement
+        # below drops it, and the pair old/new is the only moment a model that
+        # left the node can be seen at all.
+        before = self.models
         try:
             residency = await self.backend.residency()
         except (httpx.HTTPError, ValueError, OSError):
             residency = None
         if residency is not None:
             self.models = residency
+            self._note_gone(before, residency)
             # Which models this member coordinates (issue #194) — a field of the
             # answer just read, so it costs nothing and is never a guess.
             self._note_member_distributed()
@@ -1245,6 +1291,56 @@ class HostRuntime:
             self.models = {m.id: m for m in listed}
         self._note_model_list(None)
         return None
+
+    def _note_gone(self, before: dict[str, ModelInfo],
+                   residency: dict[str, ModelInfo]) -> None:
+        """A model that was resident and is not any more — and not our doing (#247).
+
+        On 10.12.2026 oMLX on alpha needed 13.97 GB of prefill reserve for a
+        213 270-token prompt and evicted the idle DeepSeek to get it, while
+        DeepSeek was **locked** in RIPPLE: the lock is a veto against RIPPLE's own
+        unloads and says nothing to oMLX's guard. Between 14:36 and 14:38 the page
+        read `loaded: false` with no cause anywhere — one warning line here is the
+        whole record of it.
+
+        The test is the pair of lists, and the one exclusion is RIPPLE's own
+        removal, which is a *load*: `_preload_one` starts it with
+        `begin_loading(..., source="preload")` and settles what it displaced
+        itself, against its forecast — so while that state stands this says
+        nothing and the preload path keeps its own attribution (`#119`, `#217`).
+        `ripple/calibration_api.py` is the only code that calls
+        `backend.unload()` at all; it runs outside this state and is the one
+        removal this note cannot tell from a foreign one.
+
+        Recorded in `displaced` — the same dict the preload note uses, so
+        `/healthz` and the page read one field — with `by=None` and
+        `source="external"`: the model that took it is unknown, and naming one
+        would be a guess. `reason` stays None because `/v1/models/status` carries
+        no eviction reason (`ripple/backends.py`, `ModelInfo`): the node did not
+        say why, so there is no sentence to repeat.
+        """
+        if self.loading is not None and self.loading.get("source") == "preload":
+            # A preload of ours is running: the models it costs are its business
+            # and `_preload_one` reports them with the preload's name attached.
+            return
+        for mid, was in before.items():
+            if not was.loaded:
+                continue
+            now = residency.get(mid)
+            if now is not None and now.loaded:
+                continue
+            if mid in self.displaced:
+                # Already noted (the model came back and went again, or the
+                # preload path wrote first): the older note describes the same
+                # absence and is not overwritten on every read.
+                continue
+            self.displaced[mid] = {"by": None, "source": "external",
+                                   "at": time.time(), "reason": None}
+            # Once per transition, not once per probe: a node that keeps the
+            # model cold would otherwise repeat this line every interval.
+            log.warning("model_gone host=%s model=%s source=external size_gb=%s",
+                        self.cfg.name, mid,
+                        round((was.estimated_size or 0) / 1e9, 2) or None)
 
     async def _read_capabilities(self, health: Health | None = None) -> None:
         """Ask the node what it can do and keep the notes (FA-23).
@@ -1464,6 +1560,42 @@ class HostRuntime:
         started = float(entry.get("started_at") or now)
         return now - started >= self.placement.loading.max_seconds
 
+    def load_note(self) -> dict | None:
+        """The running load as `/healthz → hosts[].load` states it (issue #249).
+
+        `self.loading` is the **probe** state: it also carries what the
+        scheduler needs (`seen_loading`, `idle_unloaded`, `eta_seconds`) and it
+        is written by four different callers. This is the operator-facing half
+        of the same record, reduced to the one question the page has to answer
+        — did *we* start this load, or did it arrive without us?
+
+        That distinction exists because oMLX has an admin API of its own (the
+        web UI, the menubar, a script with the main key): a load started there
+        never passes through RIPPLE. `_note_external_load()` only *observes* it
+        and records `source="omlx"` (`ripple/hosts.py:1685`), which is why
+        `foreign` is derived from the source and not from who called
+        `begin_loading()`.
+
+        `None` while nothing loads. `eta_s` is RIPPLE's own estimate
+        (`estimate_load_seconds`), never a figure oMLX reported; `size_gb` is
+        `None` when the node did not say how large the model is, and the page
+        prints `—` rather than a guess.
+        """
+        entry = self.loading
+        if entry is None:
+            return None
+        source = str(entry.get("source") or "")
+        return {
+            "model": entry.get("model"),
+            "source": source,
+            # An unknown source counts as foreign: we cannot prove we started
+            # it, so the page must not claim we did.
+            "foreign": source not in RIPPLE_LOAD_SOURCES,
+            "size_gb": entry.get("size_gb"),
+            "started_at": entry.get("started_at"),
+            "eta_s": entry.get("eta_seconds"),
+        }
+
     def _note_load_failed(self, entry: dict, reason: str) -> None:
         """A supervised load ended without the model being resident (§12.1).
 
@@ -1496,12 +1628,18 @@ class HostRuntime:
         entry = self.loading
         if entry is None or self.backend is None:
             return
+        # The same pair as in `_read_models()` (issue #247): this tick replaces
+        # the list too, and a model that went cold *during* a foreign load would
+        # otherwise be invisible — the next read would compare the new list with
+        # itself.
+        before = self.models
         try:
             residency = await self.backend.residency()
         except (httpx.HTTPError, ValueError, OSError):
             residency = None
         if residency is not None:
             self.models = residency
+            self._note_gone(before, residency)
             info = residency.get(entry["model"])
             if info is None:
                 # Not listed at all — so certainly not resident.
@@ -2279,30 +2417,67 @@ class HostRuntime:
             return None
         return round(min(1.0, max(0.0, 1.0 - rate / float(capability))), 4)
 
-    def model_permitted(self, model: str) -> bool:
-        """May this host carry `model` at all, if the node has it?
+    def model_policy_state(self, model: str) -> str:
+        """The one state of this (host, model) pair — four values, one decision.
 
-        The allow-list in the config (a host is only meant to carry what it is
-        configured for) and the operator's model policy
-        (`ripple/model_policy.py`: `disabled` and `hidden` both say no). Not the
-        node's own list — that is `model_available()`'s third gate, and the two
-        are asked separately where the difference decides the answer (issue
-        #53: an unreadable list is a 503, a model the node does not carry a
-        404).
+        A rule in the store wins (``policy_source == "store"``); otherwise the
+        seed decides: a host whose `config.yaml` list names the model is
+        ``in_service``, one whose list does not is ``unlisted``
+        (``policy_source == "seed"``). A host with **no** seed — an empty
+        `hosts.<n>.models` — leaves everything it offers in service, which is
+        what that list has always meant; `ripple doctor` warns about it, because
+        such a node approves a model nobody wrote down (issue #257).
+
+        This is the whole routing rule: ``permitted == (state == "in_service")``.
+        There is no second list to AND it with any more — #256's allow-list and
+        the rule were two controls with the same effect, and this method is the
+        one place that answers either of them.
         """
-        if not self.cfg.model_allowed(model):
-            return False
-        if self.policy is not None and self.policy.blocks(self.cfg.name, model):
-            return False
-        return True
+        if self.policy is not None:
+            rule = self.policy.rule(self.cfg.name, model)
+            if rule is not None:
+                return rule.level
+        if not self.cfg.models or model in self.cfg.models:
+            return "in_service"
+        return "unlisted"
+
+    def policy_source(self, model: str) -> str:
+        """Where `model_policy_state()` got its answer: `store` or `seed`.
+
+        `/healthz` reports this next to the state, so a page can say why a model
+        reads as `unlisted` without re-deriving the precedence: `store` means
+        somebody decided this pair, `seed` means nobody did and
+        `config.yaml → hosts.<n>.models` answered.
+        """
+        if self.policy is not None and self.policy.rule(self.cfg.name, model) is not None:
+            return "store"
+        return "seed"
+
+    def model_hidden(self, model: str) -> bool:
+        """Is `model` kept out of `/v1/models` on this host — `hidden`/`unlisted`?
+
+        The state question, asked where the answer is about a host (issue #257):
+        `ModelPolicy.hides()` can only speak for a stored rule, and an
+        `unlisted` model the seed denies has no rule at all.
+        """
+        return self.model_policy_state(model) in HIDING_LEVELS
+
+    def model_permitted(self, model: str) -> bool:
+        """Is this model permitted on this host at all — `state == in_service`?
+
+        One gate, not two (issue #257): the allow-list and the rule are the same
+        decision now, and `model_policy_state()` is where it is made. Not the
+        node's own list — that is `model_available()`'s second gate, and the two
+        are asked separately where the difference decides the answer (issue #53:
+        an unreadable list is a 503, a model the node does not carry a 404).
+        """
+        return self.model_policy_state(model) == "in_service"
 
     def model_available(self, model: str) -> bool:
         """May RIPPLE dispatch `model` to this host?
 
-        Three gates, in this order: the allow-list in the config (a host is only
-        meant to carry what it is configured for), the operator's model policy
-        (`ripple/model_policy.py`: `disabled` and `hidden` both say no), and
-        whether oMLX actually lists the model.
+        Two gates: the policy state (``in_service`` — see
+        `model_policy_state()`) and whether oMLX actually lists the model here.
         """
         return self.model_permitted(model) and model in self.models
 
@@ -2400,8 +2575,13 @@ class HostRuntime:
         return model in self._utility_models or is_utility_type(self.model_type(model))
 
     # -- preload forecast (issue #119) --------------------------------------
-    def preload_forecast(self, model: str) -> tuple[list[str], str | None]:
-        """What loading `model` here would displace — or why it cannot fit.
+    def _forecast(self, model: str) -> _LoadForecast:
+        """The one arithmetic: what loading `model` here costs (issue #251).
+
+        Every question about a load that has not happened is answered here and
+        nowhere else — `preload_forecast()` and `loadable()` are projections of
+        this object, so the lock view, the preload and the `loadable` column can
+        never disagree about the same node (`ripple/proxy.py:1339`).
 
         The arithmetic is oMLX's own (`placement.residency_tier`, FA-18): the
         `estimated_size` of everything resident plus the model, against
@@ -2411,61 +2591,100 @@ class HostRuntime:
         there — but a second locked or pinned model is never taken for it, and
         neither is one that is serving a request (issue #193): unloading a model
         mid-request is not a cost the operator agreed to when the lock was set.
-        The operator has to hear about every outcome.
 
         The in-flight test is per model (`model_inflight`), not the node's
         `inflight`: a preload on a node that happens to be answering a request
         for some *other* model is exactly the case a preload exists for.
 
-        Returns `(evicts, None)` when the load fits (evicting `evicts` first),
-        `([], None)` when there is no forecast to make (unknown size, no ceiling,
-        guard off — the node then decides), and `([...], reason)` when it does
-        not fit, with the sentence the dashboard and the log show.
-
         A model the serving member reports as a distributed engine is refused
         outright (issue #194): its shard is not a model size, and pricing it
         against one machine's ceiling would be arithmetic about the wrong
         object. A load there is oMLX's job — the deployment is activated in the
-        engine, not by a request.
+        engine, not by a request. It is refused *and* `unknown`, because "does
+        it fit without evicting anything" is not a question this machine can
+        answer about a shard.
+
+        Three outcomes, and the caller picks the projection: `refusal` set (the
+        load cannot be made), `unknown` set (no `estimated_size`, no ceiling,
+        guard off — nobody asked, see `docs/routing-state.md:107`), or a plain
+        `evicts` list (it fits, evicting those first, possibly none).
         """
         serving = self.serving_member
         if serving is not None and model in serving.distributed:
             machines = self.world_size or len(self.members)
-            return [], (f"cluster: {model} runs as a deployment over {machines} "
-                        "machines; RIPPLE cannot load it")
+            return _LoadForecast(
+                refusal=(f"cluster: {model} runs as a deployment over {machines} "
+                         "machines; RIPPLE cannot load it"), unknown=True)
         info = self.models.get(model)
         if info is None or not info.estimated_size:
-            return [], None
+            return _LoadForecast(unknown=True)
         if not self.ceiling_bytes or not self.guard_enabled:
-            return [], None
+            return _LoadForecast(unknown=True)
         target = self.cfg.hard_threshold * self.ceiling_bytes
         loaded = [m for m in self.models.values() if m.loaded and m.id != model]
-        needed = sum(m.estimated_size or 0 for m in loaded) + info.estimated_size
+
+        # One engine, counted once (GitHub #48, issue #195). oMLX lists every
+        # warm profile row (`X:agent`, `X:think-1m`, …) as its own loaded model
+        # carrying the base engine's *full* estimated size and naming the engine
+        # it belongs to in `source_model_id`. Summing rows forecast one whale
+        # five times: 565 GiB against a 242 GiB ceiling while the node honestly
+        # reported 81.8 GiB used, so a 0.665 GiB embedding request "would evict
+        # the pinned engine" and nothing could cold-load anywhere (#195). The
+        # forecast owes the reader the arithmetic `placement.py:171-186` already
+        # does — the same grouping, so the two forecasts price one node alike.
+        groups: dict[str, list[ModelInfo]] = {}
+        for m in loaded:
+            groups.setdefault(m.source_model_id or m.id, []).append(m)
+
+        def engine_size(rows: list[ModelInfo]) -> int:
+            # The base row is the one that points at no other engine; a profile
+            # row carries the engine's own size, so either one answers.
+            base = next((r for r in rows if not r.source_model_id), rows[0])
+            return base.estimated_size or 0
+
+        resident = sum(engine_size(rows) for rows in groups.values())
+        # A profile of an engine that is already warm borrows its memory: those
+        # bytes are resident and the load adds none of its own, so it displaces
+        # nothing — the very rule `residency_tier()` uses for `adds_bytes`
+        # (`ripple/placement.py:184`). Asking the eviction question here would
+        # let a request for `X:agent` evict the `X` it runs on.
+        if (info.source_model_id or info.id) in groups:
+            return _LoadForecast()
+        needed = resident + info.estimated_size
         if needed <= target:
-            return [], None
+            return _LoadForecast()
+
         evicts: list[str] = []
         blocked_locked: list[str] = []
         blocked_pinned: list[str] = []
         blocked_busy: list[str] = []
         remaining = needed
-        for m in sorted(loaded, key=lambda entry: entry.last_access or 0.0):
+        # Per engine, coldest first: a profile row's bytes belong to its base
+        # engine, so the group's most recent use is the engine's (`max`, as
+        # `placement.py:227` reads it) and only a whole group can be unloaded.
+        for rows in sorted(groups.values(),
+                           key=lambda rows: max(r.last_access or 0.0 for r in rows)):
             if remaining <= target:
                 break
-            if self.policy is not None and self.policy.locked(m.id):
-                blocked_locked.append(m.id)
+            locked = [r.id for r in rows
+                      if self.policy is not None and self.policy.locked(r.id)]
+            if locked:
+                blocked_locked.extend(locked)
                 continue
-            if m.pinned:
-                blocked_pinned.append(m.id)
+            pinned = [r.id for r in rows if r.pinned]
+            if pinned:
+                blocked_pinned.extend(pinned)
                 continue
-            if self.model_inflight(m.id) > 0:
+            busy = [r.id for r in rows if self.model_inflight(r.id) > 0]
+            if busy:
                 # The model is answering right now (issue #193). A lock may cost
                 # an idle model its residency, never a request its stream.
-                blocked_busy.append(m.id)
+                blocked_busy.extend(busy)
                 continue
-            evicts.append(m.id)
-            remaining -= m.estimated_size or 0
+            evicts.extend(r.id for r in rows)
+            remaining -= engine_size(rows)
         if remaining <= target:
-            return evicts, None
+            return _LoadForecast(evicts=evicts)
         # Everything that can go is gone and the model still does not fit. The
         # number an operator can act on is what would be left for it.
         free = max(0, target - (remaining - info.estimated_size))
@@ -2479,7 +2698,56 @@ class HostRuntime:
             reason += f"; {', '.join(blocked_pinned)} is pinned on the node"
         if blocked_busy:
             reason += f"; {', '.join(blocked_busy)} is serving a request"
-        return evicts, reason
+        return _LoadForecast(evicts=evicts, refusal=reason)
+
+    def preload_forecast(self, model: str) -> tuple[list[str], str | None]:
+        """What loading `model` here would displace — or why it cannot fit.
+
+        Returns `(evicts, None)` when the load fits (evicting `evicts` first),
+        `([], None)` when there is no forecast to make (unknown size, no ceiling,
+        guard off — the node then decides), and `([...], reason)` when it does
+        not fit, with the sentence the dashboard and the log show.
+
+        This tuple is the shape the two callers have always read — the lock view
+        (`ripple/proxy.py:1369`) and the preload itself (`ripple/hosts.py:3132`)
+        — and it deliberately does **not** grow a third state: `([], None)`
+        covers both "it fits" and "nobody asked", because a caller that treats
+        "no forecast" as a warning would warn on every guardless node. The
+        arithmetic lives in `_forecast()`; a caller that has to tell the two
+        apart asks `loadable()`, which is the same answer without the
+        collapse.
+        """
+        forecast = self._forecast(model)
+        if forecast.refusal is not None:
+            return forecast.evicts, forecast.refusal
+        if forecast.unknown:
+            return [], None
+        return forecast.evicts, None
+
+    def loadable(self, model: str) -> bool | None:
+        """Does `model` fit on this host **without evicting anything**?
+
+        `True` when it does, `False` when it does not — including when it would
+        fit after an eviction: the question is "does it fit as the node is", not
+        "can room be made", because the second answer costs a resident model its
+        residency and that is a decision only the preload path makes. `None`
+        when there is no forecast at all: guard off, no ceiling, no
+        `estimated_size`, or a cluster engine whose shard is not a model size
+        (`_forecast`, `ripple/hosts.py:2516`). Guard off means the question is
+        unanswered, not yes (`docs/routing-state.md:107`).
+
+        The difference to `preload_forecast()` is exactly that last case: the
+        tuple folds "it fits" and "no forecast" into `([], None)` for the two
+        callers that must not care, while this method keeps them apart — issue
+        #243 needs the distinction to paint a `loadable` column that says
+        "unknown" where the node would in fact check nothing before loading.
+        Both read one arithmetic (`_forecast()`), so they cannot contradict each
+        other; they only differ in what they report when nobody asked.
+        """
+        forecast = self._forecast(model)
+        if forecast.unknown:
+            return None
+        return forecast.refusal is None and not forecast.evicts
 
     def note_preload(self, model: str, *, state: str, reason: str | None = None,
                      size_gb: float | None = None, evicts: list[str] | None = None,
@@ -2632,6 +2900,13 @@ class HostRuntime:
             "drain_remaining_seconds": self.drain_remaining_seconds,
             "maintenance": dict(self.maintenance) if self.maintenance is not None else None,
             "loading": dict(self.loading) if self.loading is not None else None,
+            # Who started the running load (issue #249). `loading` stays the
+            # full probe record for the page's countdown; `load` is the same
+            # load said in the operator's terms, and `foreign: true` is the one
+            # fact oMLX's own admin API makes necessary: a load started there
+            # is in no RIPPLE lock and behind no RIPPLE decision, and the page
+            # must say so while it runs. `None` when nothing loads.
+            "load": self.load_note(),
             # The last preload attempt per model (issue #119) — the dashboard
             # line that says "preload failed: does not fit …" instead of leaving
             # the operator with a cold locked model and no reason.
@@ -3004,9 +3279,9 @@ class Fleet:
             if info.loaded or info.is_loading is True:
                 continue
             if not host.model_permitted(model):
-                # The allow-list in the config, or the operator switched this
-                # (host, model) pair off: loading 400 GB for a model RIPPLE will
-                # never dispatch here is the opposite of the intent.
+                # Not in the seed, or the operator switched this (host, model)
+                # pair off: loading 400 GB for a model RIPPLE will never dispatch
+                # here is the opposite of the intent.
                 continue
             size_gb = round((info.estimated_size or 0) / 1e9, 2) or None
             evicts, refusal = host.preload_forecast(model)

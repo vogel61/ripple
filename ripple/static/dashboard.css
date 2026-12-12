@@ -748,6 +748,15 @@
   tr.group-start:first-child td{border-top:0}
   tr.dim td{color:var(--fg-3)}
   tr.dim .model-cell{color:var(--fg-2)}
+  /* Eine Zeile ohne Zulassung (issue #256/#257): `unlisted` ist der Zustand
+     jedes neuen Modells, und die Zeile ist dunkleres Grau, nie Amber. Amber ist
+     die Farbe von `cold` und heißt „eine Ladung könnte noch passieren"; „nicht
+     zugelassen" heißt, dass nichts passiert — das ist Grau. Die Regel steht
+     **nach** `tr.dim`, damit sie gewinnt, wenn beide gelten: nicht zugelassen
+     ist die leisere der zwei Dimmungen, auch in der Modellzelle (die bei `dim`
+     noch `--fg-2` trägt). */
+  tr.off td{color:var(--fg-3)}
+  tr.off .model-cell{color:var(--fg-3)}
   .dot{display:inline-block;width:9px;height:9px;border-radius:50%;vertical-align:middle}
   .dot.on{background:var(--ok);box-shadow:0 0 0 3px rgba(87,166,57,.14)}
   .dot.off{box-shadow:inset 0 0 0 1.5px var(--line-3);background:transparent}
@@ -790,37 +799,46 @@
   .divider-row td{background:var(--surface-2);padding:7px 10px;font-size:var(--t-xs);
                   text-transform:uppercase;letter-spacing:.09em;color:var(--fg-3);
                   font-weight:600;border-bottom:1px solid var(--line-2)}
-  /* „nicht routbar“ ist ein Ausfall dieses (Modell, Knoten)-Paares und trägt
-     deshalb das Rot des Zustands `down` — dieselbe Farbe wie die Marke oben,
-     nicht das neutrale Grau von vorher (#19). */
-  /* Seit #139 steht hier ein Zeichen statt eines Kastens: `not routable` war als
-     Chip 84 x 35 px in einer 100 px breiten Zelle und brach auf zwei Zeilen. Das
-     Tabler-`route-off` sagt dasselbe, in derselben Farbe; der Grund steht im
-     Tooltip. Es steht neben dem Schloss und in derselben Aufhängung: das Schloss
-     sitzt inline vor dem Namen, um -5 px gehoben und mit -11 px Unterkante, damit
-     es keine Zeilenhöhe kostet. Das Zeichen ist 24 px hoch (14 x 1,7) und braucht
-     deshalb eine eigene Hebung und einen eigenen negativen Rand, sonst schiebt es
-     die Zeile um seine Höhe auseinander.
+  /* Das Zeichen der Stufe (issue #243) steht dort, wo seit #139 das Abzeichen
+     stand: `not routable` war als Chip 84 x 35 px in einer 100 px breiten Zelle
+     und brach auf zwei Zeilen; ein Zeichen sagt dasselbe und gibt der Zeile ihre
+     Höhe zurück. Es sitzt neben dem Schloss in derselben Aufhängung — das
+     Schloss sitzt inline vor dem Namen, um -5 px gehoben und mit -11 px
+     Unterkante, damit es keine Zeilenhöhe kostet; das Zeichen ist 24 px hoch und
+     braucht deshalb eine eigene Hebung und einen eigenen negativen Rand.
 
-     Die Höhe ist gemessen, nicht geschätzt: das Zeichen saß in seiner statischen
-     Lage 3 px unter dem Schloss, und beide Glyphen tragen rund 3 px Leerfläche
-     über der Tusche in ihrem 24er Kasten (Schloss 3,3 px, Route 3,0 px) — die
-     Leerfläche war also nicht die Ursache, die Kastenlage war es. Schloss und
-     Zeichen tragen deshalb dieselbe Malposition (`top:1px`, seit der
-     Betreiberkorrektur vom 21.11. mittig im Streifen über dem Namen), und ihre
-     gezeichneten Flächen liegen aufeinander: Oberkante 0,3 px, Unterkante
-     0,7 px Unterschied. Der Dotted-Unterstrich von `.tip` gehört nicht an ein
-     Zeichen — es ist keine Textstelle, die man unterstreicht. */
-  .nrt{display:inline-block;vertical-align:top;position:relative;top:1px;
-       margin:0 2px -18px 3px;color:var(--down);cursor:help;line-height:0}
-  /* Grün heißt: RIPPLE liefert dieses Modell an diesen Knoten aus — `--ok-bright`
-     ist der Partner des roten `--down`, gleiche Helligkeit auf demselben Grund. */
-  .nrt.ok{color:var(--ok-bright)}
-  .nrt svg{display:block}
-  .nrt.tip{border-bottom:0}
-  .badge{display:inline-block;padding:1px 7px;border-radius:999px;background:var(--down-bg);
-         border:1px solid var(--down-bd);font-size:var(--t-xs);color:var(--down);font-weight:500;
-         letter-spacing:0;text-transform:none}
+     Die Höhe ist gemessen, nicht geschätzt: beide Glyphen tragen rund 3 px
+     Leerfläche über der Tusche in ihrem 24er Kasten (Schloss 3,3 px, Route
+     3,0 px), deshalb tragen Schloss und Zeichen dieselbe Malposition (`top:1px`,
+     seit der Betreiberkorrektur vom 21.11. mittig im Streifen über dem Namen) —
+     ihre gezeichneten Flächen liegen aufeinander (Oberkante 0,3 px, Unterkante
+     0,7 px Unterschied). Der Dotted-Unterstrich von `.tip` gehört nicht an ein
+     Zeichen — es ist keine Textstelle, die man unterstreicht.
+
+     Die Farbe sagt, ob die Gewichte **jetzt** liegen, die Form sagt, wie viele
+     Kopien es sind. Grün (`--ok-bright`, der Partner des roten `--down`) heißt
+     „geladen und bedienbar" — für eine Kopie wie für zwei; amber heißt „noch
+     nichts geladen, ein Laden könnte passieren" (`cold`), rot „nicht ladbar"
+     (`blocked`). Bis zum 12.12. war grün der Redundanz vorbehalten und eine
+     Kopie neutral: damit las sich der Normalfall (ein Knoten hält das Modell,
+     sofort bedienbar) wie „nichts Besonderes", und die Frage „kann ich das
+     jetzt benutzen?" war die einzige, die die Zelle nicht beantwortete. Dass
+     eine Kopie nicht zwei ist, sagt die Form — der Punkt gegen den Hub — und
+     das Schloss daneben sagt, ob RIPPLE sie hergibt. */
+  .lvl{display:inline-block;vertical-align:top;position:relative;top:1px;
+       margin:0 2px -18px 3px;color:var(--fg-2);cursor:help;line-height:0}
+  .lvl[data-level="resilient"]{color:var(--ok-bright)}
+  .lvl[data-level="redundant"]{color:var(--ok-bright)}
+  /* Eine Kopie ist bedienbar — grün, und die Form sagt „nur eine". */
+  .lvl[data-level="single"]{color:var(--ok-bright)}
+  .lvl[data-level="pinned"]{color:var(--ok-bright)}
+  /* `cold` ist keine Absage: kein Weg ist versperrt, nur noch nichts unterwegs
+     (#253). Deshalb amber — und die Strichelung des Zeichens trägt den
+     Unterschied allein, damit die Farbe nicht die einzige Auskunft ist. */
+  .lvl[data-level="cold"]{color:var(--warn)}
+  .lvl[data-level="blocked"]{color:var(--down)}
+  .lvl svg{display:block}
+  .lvl.tip{border-bottom:0}
   /* Der Wrapper scrollt, statt zu schneiden: eine Kopfzelle, die nicht in ihre
      Spalte passt, laeuft sonst in die Nachbarspalte (#53 — Griechisch
      "Κατάσταση" in einer 74-px-Spalte, das Panel bekam davon einen
@@ -1225,6 +1243,11 @@
   .loading.preload-fail,.loading.preload-evict{color:var(--warn)}
   .loading.preload-fail b,.loading.preload-evict b{font-weight:600}
   .node-cell .evicted{color:var(--warn);font-size:var(--t-xs);margin-left:4px;cursor:help}
+  /* Ein Modell, das der Knoten selbst weggenommen hat (issue #247), trägt
+     dieselbe Glyphe in `--down`: das war nicht RIPPLEs Entscheidung, und genau
+     das ist der Unterschied, den der Betreiber lesen soll. Ein Preload, den
+     RIPPLE ausgelöst hat, bleibt `--warn` — er war die eigene Wahl. */
+  .node-cell .evicted.gone-external{color:var(--down)}
   .card .btn{margin-left:2px}
 
   /* ── Wartung (Betreiberaktion, issue #10) ───────────────────────────────── */
@@ -1245,16 +1268,19 @@
 
   /* ── Modell-Policy (Betreiberaktion, issue #11) ─────────────────────────── */
   /* Das Feld sitzt in der Knotenzelle, weil der Zustand je (Modell, Knoten)
-     gilt: eine Zeile, eine Auswahl. Ein gesetzter Zustand färbt Beschriftung
-     und Rahmen im Warn-Ton — dieselbe Farbe wie `maintenance` im Chip, damit
-     „nicht im Normalbetrieb“ überall gleich aussieht. */
+     gilt: eine Zeile, eine Auswahl, vier Zielzustände (#257). Ein Zustand, der
+     nicht `in_service` ist, färbt Beschriftung und Rahmen im Warn-Ton —
+     dieselbe Farbe wie `maintenance` im Chip, damit „nicht im Normalbetrieb"
+     überall gleich aussieht. Ein Payload ohne Zustand (`data-level=""`) bleibt
+     neutral: die Seite behauptet dort nichts, also färbt sie auch nichts. */
   .node-name{display:block}
   .pol-sel{display:block;width:100%;margin-top:3px;font:inherit;font-size:var(--t-xs);
            background:var(--surface-2);color:var(--fg-2);border:1px solid var(--line-2);
            border-radius:5px;padding:1px 2px;cursor:pointer}
   .pol-sel:hover:not(:disabled){border-color:var(--line-3)}
   .pol-sel:disabled{color:var(--fg-3);border-color:var(--line);cursor:not-allowed}
-  .pol-sel:not([data-level=""]):not(:disabled){color:var(--warn);border-color:var(--maint-bd)}
+  .pol-sel:not([data-level=""]):not([data-level="in_service"]):not(:disabled){
+           color:var(--warn);border-color:var(--maint-bd)}
   /* Ohne Schlüssel: ein Satz über der Tabelle statt eines Dutzends toter Felder. */
   .pol-why{padding:8px 10px;border-bottom:1px solid var(--line);font-size:var(--t-xs);
            color:var(--fg-3)}

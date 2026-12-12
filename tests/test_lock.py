@@ -329,16 +329,21 @@ async def test_the_admin_view_reports_the_lock_per_model(stub_factory,
     assert row["by"] == "dashboard" and row["note"] == "the operator's session"
     assert row["loaded_on"] == ["A"]
     assert row["lock_reason"] is not None and "A" in row["lock_reason"]
+    # `policy` is the one state of the pair and `policy_source` says who decided
+    # it (issue #257): neither node has a seed here, so both are `in_service`
+    # from the seed. The field used to be the *rule* level, `null` without a rule.
     assert row["hosts"] == [
         {"host": "A", "offered": True, "loaded": True, "lock": True,
-         "policy": None, "dispatch": True, "routable": True,
+         "policy": "in_service", "policy_source": "seed",
+         "dispatch": True, "routable": True,
          # Nothing is loaded beside DeepSeek, so there is no forecast to make:
          # `fits: true` and no sentence (issue #126).
          "fits": True, "fit_reason": None},
         # Listed but cold: dispatchable (a cold load is a legitimate dispatch),
         # not routable — residency decides the availability column (#116).
         {"host": "B", "offered": True, "loaded": False, "lock": False,
-         "policy": None, "dispatch": True, "routable": False,
+         "policy": "in_service", "policy_source": "seed",
+         "dispatch": True, "routable": False,
          "fits": True, "fit_reason": None},
     ]
     # No host could forecast here (both answered `([], None)`): "nothing to

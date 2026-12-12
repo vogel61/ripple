@@ -32,7 +32,7 @@ from ripple.hosts import CURVE_MIN_BUCKETS, HostRuntime
 from ripple.placement import (MigrateFleet, MigrateHost, ThreadState, _curve_rate,
                               _delta_total, admit, choose, decide_migration,
                               effective_streams, fleet_view, plan_rebind,
-                              priced_streams)
+                              priced_streams, routing_level)
 from ripple.registry import Thread, ThreadRegistry
 
 from tests.support import make_config
@@ -494,13 +494,23 @@ def migrate_cfg(**migrate) -> Config:
 def mhost(name: str, *, curve: dict[int, float] | None = None, pp: float = 1000.0,
           threads: int = 0, on_host: int | None = None, capacity: int = 20,
           inflight: int = 0, spill: int = 4, in_pool: bool = True,
-          resident: bool = True) -> MigrateHost:
+          resident: bool = True, ceiling_gb: float | None = None,
+          used_gb: float | None = None, hard_threshold: float = 0.0) -> MigrateHost:
+    """One node as the decision sees it. Memory in GB because the log line is.
+
+    `hard_threshold` defaults to 0.0 — guard off — so a test that says nothing
+    about memory gets no memory gate, exactly like a fleet whose nodes never
+    answered `ceiling_bytes`.
+    """
     return MigrateHost(name=name, pp_tps=pp,
                        curve={float(k): v for k, v in (curve or {}).items()},
                        threads=threads,
                        on_host=threads if on_host is None else on_host,
                        capacity=capacity, inflight=inflight, spill_threshold=spill,
-                       in_pool=in_pool, resident=resident)
+                       in_pool=in_pool, resident=resident,
+                       ceiling_bytes=None if ceiling_gb is None else int(ceiling_gb * 1e9),
+                       used_bytes=None if used_gb is None else int(used_gb * 1e9),
+                       hard_threshold=hard_threshold)
 
 
 def two_nodes(*, curve: dict[int, float] | None = None, **dst) -> MigrateFleet:
@@ -798,6 +808,87 @@ def test_the_two_counters_move_independently():
     assert not h.acquire()
 
 
+# -- the cold copy elsewhere (issue #250) -----------------------------------
+#
+# Measured on 10.12. after the work on #247: a thread was bound to a node whose
+# copy of the model oMLX had taken away (`A.models[m1].loaded is False`) while
+# the other node held it resident. The next turn went to A and paid a cold start
+# of a 400 GB model, because `admit()` asked `model_available()` — "would RIPPLE
+# dispatch here", cold load included — and the bound side has no residency gate.
+# `plan_rebind` has had one since #81 (`tests/test_rebind.py:100`).
+
+
+def _listed(name: str, *, loaded: bool) -> HostRuntime:
+    """A host that lists `MODEL`, with its residency flag set as given.
+
+    `host()` only writes the model entry when it is loaded; this is the entry a
+    node still reports after oMLX unloaded it — offered, not resident. The read
+    timestamp is set too: without it `model_list_unreadable` is True for every
+    host (`ripple/hosts.py:2638`), and then no host is ever `model_routable`.
+    """
+    h = host(name)
+    h.models[MODEL] = ModelInfo(id=MODEL, available=True, loaded=loaded)
+    h.models_read_at = time.time()
+    return h
+
+
+def test_a_bound_node_without_the_weights_is_vetoed_when_another_holds_them():
+    """#250: the veto names both sides, so the log line can say which node has it."""
+    a = _listed("A", loaded=False)
+    b = _listed("B", loaded=True)
+    fleet = _FakeFleet([a, b])
+
+    ok, why = admit(fleet, a, MODEL)
+
+    assert ok is False
+    assert why == f"{MODEL} is not resident on A; resident on B", why
+
+
+def test_the_veto_names_the_first_resident_host_in_sorted_order():
+    """Three nodes, two of them resident: the sentence must be reproducible.
+
+    The request path logs the same string, so an unstable choice would make two
+    identical turns read differently.
+    """
+    a = _listed("A", loaded=False)
+    c = _listed("C", loaded=True)
+    b = _listed("B", loaded=True)
+    fleet = _FakeFleet([c, a, b])                   # order in the fleet is not the answer
+
+    ok, why = admit(fleet, a, MODEL)
+
+    assert ok is False
+    assert why == f"{MODEL} is not resident on A; resident on B", why
+
+
+def test_a_cold_fleet_admits_the_bound_node_and_lets_it_load():
+    """The other direction, and the reason the veto needs a second host.
+
+    Nobody holds the model, so a cold load is the correct answer and a veto
+    would turn a working request into a 503.
+    """
+    a = _listed("A", loaded=False)
+    b = _listed("B", loaded=False)
+    fleet = _FakeFleet([a, b])
+
+    assert admit(fleet, a, MODEL) == (True, None)
+
+
+def test_an_unreadable_list_elsewhere_is_unknown_and_does_not_veto():
+    """Issue #53's asymmetry, applied to #250: unknown is not "gone".
+
+    The bound node lost its copy; the other node cannot read its own list, so
+    nothing proves it holds the model. No veto — a list that could not be read
+    must not be read as absence.
+    """
+    a = _listed("A", loaded=False)
+    b = host("B")                                   # models_read_at stays None
+    fleet = _FakeFleet([a, b])
+    assert b.model_list_unreadable is True          # the gate this test needs
+
+    assert admit(fleet, a, MODEL) == (True, None)
+
+
 def test_a_utility_burst_does_not_refuse_a_chat_thread():
     """The reason this budget exists: a backfill must not 503 a conversation.
 
@@ -828,3 +919,268 @@ def test_a_utility_burst_does_not_refuse_a_chat_thread():
     burst = choose(fleet, cfg, reg, MODEL, thread_key="ingest", is_utility=True)
     assert burst.host is None
     assert "at max_inflight_utility (2/2)" in (burst.error_message or ""), burst.error_message
+
+
+# -- memory headroom (issue #246) -------------------------------------------
+#
+# On 10.12. RIPPLE moved a 110 k-token thread from beta to alpha because
+# the prefill was measured at 1312.7 against 704.0 tok/s — the arithmetic was
+# right. But alpha sat at 497.6 GB of a 523.5 GB ceiling (0.95 × ceiling is
+# `host.cfg.hard_threshold`), with Qwen4-35B-A3B as a second tenant. Fifteen
+# minutes later oMLX evicted DeepSeek there to make room for a prefill and the
+# thread paid 79.7 s of reload. The decision never asked whether the destination
+# could hold the model at all.
+#
+# The numbers are the incident's own: `hard_threshold` 0.95, ceiling 523.5 GB,
+# so the admission target is 497.325 GB and 497.6 GB is above it — on the line,
+# which is why the gate is `>=` and not `>`.
+
+CEILING_GB = 523.5
+TARGET_GB = 0.95 * CEILING_GB          # 497.325 — the line the gate reads
+
+
+def incident_fleet(*, m5_used_gb: float | None = 497.6, m5_threshold: float = 0.95,
+                   m7_used_gb: float = 120.0) -> MigrateFleet:
+    """M3 (source, 43.5 tok/s), M5 (60.2, at its target), M7 (55.0, room).
+
+    M5 is the destination the incident chose and prefills at 1312.7 tok/s; M7 is
+    the third node, slower than M5 but faster than M3 and with headroom left.
+    """
+    return MigrateFleet(hosts={
+        "M3": mhost("M3", curve=M3_CURVE, threads=1),
+        "M5": mhost("M5", curve=M5_CURVE, pp=1312.7, ceiling_gb=CEILING_GB,
+                    used_gb=m5_used_gb, hard_threshold=m5_threshold),
+        "M7": mhost("M7", curve={1: 55.0, 2: 36.0, 3: 27.0}, pp=1000.0,
+                    ceiling_gb=CEILING_GB, used_gb=m7_used_gb, hard_threshold=0.95),
+    }, delta_history=STEADY)
+
+
+def test_the_incident_moves_to_the_slower_node_not_into_the_full_one() -> None:
+    """20 turns make both destinations worth it; only one of them can hold the model.
+
+    M5 gains `400·(1/43.5 − 1/60.2) = 2.551 s` per turn (Δtotal +16.7) and M7
+    `400·(1/43.5 − 1/55) = 1.923 s` (Δtotal +11.5), so M5 is the better price and
+    would win — if it had the memory. At 497.6 GB against a 497.325 GB target it
+    does not, and the slower M7 takes the thread.
+    """
+    blocked = decide(migrate_cfg(), tstate(turns=20), incident_fleet())
+    # The counter-fact: the same fleet, 300 GB used on M5 — the faster node wins.
+    roomy = decide(migrate_cfg(), tstate(turns=20), incident_fleet(m5_used_gb=300.0))
+
+    assert blocked.moves, blocked.detail
+    assert blocked.host == "M7"
+    assert blocked.priced["delta_total"] == 11.5
+    assert blocked.priced["dst"] == "M7"
+
+    assert roomy.moves and roomy.host == "M5"
+    assert roomy.priced["delta_total"] == 16.7
+
+
+def test_no_headroom_names_both_numbers() -> None:
+    """The reason carries the arithmetic, not only the verdict.
+
+    `used_gb` / `target_gb` / `used_ratio` are in `priced` so a test can see the
+    comparison, and `detail` is the sentence an operator reads: the percent is
+    measured against the admission target (100 % here — 497.6 of 497.325), the
+    two GB values against the target, both from bytes.
+    """
+    fleet = MigrateFleet(hosts={"M3": mhost("M3", curve=M3_CURVE, threads=1),
+                                "M5": incident_fleet().hosts["M5"]},
+                         delta_history=STEADY)
+
+    d = decide(migrate_cfg(), tstate(turns=20), fleet)
+
+    assert not d.moves
+    assert d.reason == "no_headroom"
+    assert d.host == "M3"
+    assert d.priced["used_gb"] == 497.6
+    assert d.priced["target_gb"] == 497.3
+    assert d.priced["used_ratio"] == 1.0006
+    assert d.detail == "M5 at 100% of its admission target: 497.6 GB of 497.3 GB"
+    # Nothing was priced: the veto comes before the measurement (a probe for a
+    # destination that is refused anyway is the same mistake as measuring first).
+    assert "cost_s" not in d.priced and "delta_total" not in d.priced
+
+
+def test_an_unanswered_headroom_question_is_not_a_veto() -> None:
+    """Guard off, no ceiling, no used figure: the decision falls through as before.
+
+    `hard_threshold == 0.0` is the guard off — the node checks nothing before a
+    load, so the question is unanswered (`docs/routing-state.md`); `None` is "not
+    measured". Both leave the move on the table, which is the regression this
+    issue must not introduce: nothing is tightened where nothing was measured.
+    """
+    guard_off = decide(migrate_cfg(), tstate(turns=20),
+                       incident_fleet(m5_threshold=0.0, m5_used_gb=520.0))
+    no_ceiling = decide(migrate_cfg(), tstate(turns=20),
+                        MigrateFleet(hosts={
+                            "M3": mhost("M3", curve=M3_CURVE, threads=1),
+                            "M5": mhost("M5", curve=M5_CURVE, pp=1312.7,
+                                        used_gb=520.0, hard_threshold=0.95)},
+                            delta_history=STEADY))
+    no_used = decide(migrate_cfg(), tstate(turns=20),
+                     MigrateFleet(hosts={
+                         "M3": mhost("M3", curve=M3_CURVE, threads=1),
+                         "M5": mhost("M5", curve=M5_CURVE, pp=1312.7,
+                                     ceiling_gb=CEILING_GB, hard_threshold=0.95)},
+                         delta_history=STEADY))
+
+    for d in (guard_off, no_ceiling, no_used):
+        assert d.moves, d.detail
+        assert d.host == "M5"
+        assert d.reason == "moved"
+        assert "used_gb" not in d.priced
+
+
+def test_a_physical_veto_outranks_a_price_refusal() -> None:
+    """One turn cannot repay 20 s of prefill — and M5 cannot hold the model either.
+
+    Both refusals are true, and the reported one is `no_headroom`: the rank puts
+    the physical veto first because it survives any change in the arithmetic. The
+    counter-fact is the same fleet with room, which then says `no_repayment`.
+    """
+    fleet = MigrateFleet(hosts={"M3": mhost("M3", curve=M3_CURVE, threads=1),
+                                "M5": incident_fleet().hosts["M5"]},
+                         delta_history=STEADY)
+    roomy = MigrateFleet(hosts={"M3": mhost("M3", curve=M3_CURVE, threads=1),
+                                "M5": incident_fleet(m5_used_gb=300.0).hosts["M5"]},
+                         delta_history=STEADY)
+
+    veto = decide(migrate_cfg(), tstate(turns=1), fleet)
+    priced = decide(migrate_cfg(), tstate(turns=1), roomy)
+
+    assert veto.reason == "no_headroom"
+    assert veto.priced["used_gb"] == 497.6
+    assert priced.reason == "no_repayment", "the same turn, a node with room"
+    assert priced.priced["benefit_s"] == 2.55
+
+
+def test_the_view_carries_the_admission_numbers_from_the_host() -> None:
+    """`fleet_view` copies ceiling, used and the threshold — it does not recompute.
+
+    The three fields are the host's own (`HostRuntime.ceiling_bytes`,
+    `used_bytes`, `cfg.hard_threshold`), so the decision asks the question
+    `preload_forecast()` already answers instead of a second arithmetic of its
+    own; a host that never answered keeps `None` and is not gated.
+    """
+    now = time.time()
+    m3 = host("M3", curve=M3_CURVE, tg=43.5, pp=1000.0)
+    m5 = host("M5", curve=M5_CURVE, tg=60.2, pp=1312.7)
+    m5.ceiling_bytes = int(CEILING_GB * 1e9)
+    m5.used_bytes = int(497.6 * 1e9)
+    m5.guard_enabled = True
+    thread = Thread(key="t", model=MODEL, host="M3", prefix="p", source="fingerprint",
+                    created=now - 1200, last_seen=now - 1, turns=20,
+                    last_prompt_tokens=20_000)
+
+    view = fleet_view(_FakeFleet([m3, m5]), migrate_cfg(), registry_with(thread),
+                      MODEL, delta_history=STEADY)
+    d = decide_migration(cfg=migrate_cfg(),
+                         thread_state=ThreadState(host="M3", turns=20,
+                                                  created=now - 1200,
+                                                  ttl_remaining_s=3600.0),
+                         fleet=view, prompt_tokens=20_000, now_s=now)
+
+    assert view.hosts["M5"].ceiling_bytes == int(CEILING_GB * 1e9)
+    assert view.hosts["M5"].used_bytes == int(497.6 * 1e9)
+    assert view.hosts["M5"].hard_threshold == 0.95        # `HostConfig`'s default
+    assert view.hosts["M3"].ceiling_bytes is None         # never answered
+    assert not d.moves and d.reason == "no_headroom" and d.host == "M3"
+
+
+# ---------------------------------------------------------------------------
+# The routing ladder (issue #243): one label per test
+# ---------------------------------------------------------------------------
+# `routing_level()` is pure — three measured numbers (`resident`, `eligible`,
+# `loadable_anywhere`) and one operator decision (`locked`) in, one label out.
+# No host, no clock, no stored state: the seven labels in
+# `docs/routing-state.md` follow from the numbers, and a label that followed
+# from anything else could drift away from them. The page's payload is derived
+# from the same function, so these cases are the whole vocabulary; `/healthz`
+# only decides how the numbers are counted (`ProxyApp._residency_counts`).
+def test_two_protected_copies_are_resilient():
+    """n ≥ 2, locked: the loss of a node costs no load and RIPPLE keeps both.
+
+    `resilient` is the only level RIPPLE can reach on its own — preload a
+    second copy and lock it (#119) — which is why it is a target and not only a
+    badge. The lock promises RIPPLE will not unload the copy, not that nothing
+    else can take it (oMLX' prefill guard did, 2026-12-10).
+    """
+    assert routing_level(resident=2, eligible=2, locked=True,
+                         loadable_anywhere=True) == "resilient"
+
+
+def test_two_unprotected_copies_are_redundant():
+    """n ≥ 2, unlocked: either node serves it, but a neighbour may take a copy."""
+    assert routing_level(resident=2, eligible=3, locked=False,
+                         loadable_anywhere=True) == "redundant"
+
+
+def test_one_protected_copy_is_pinned():
+    """n = 1, locked: protected, and a single point of failure."""
+    assert routing_level(resident=1, eligible=2, locked=True,
+                         loadable_anywhere=True) == "pinned"
+
+
+def test_one_unprotected_copy_is_single():
+    """n = 1, unlocked: one copy and nothing protects it."""
+    assert routing_level(resident=1, eligible=2, locked=False,
+                         loadable_anywhere=True) == "single"
+
+
+def test_nothing_resident_but_offered_is_cold():
+    """n = 0, m ≥ 1, somebody could load it: the first request pays that load.
+
+    The lock is not part of the answer here: a locked model nobody loaded is
+    `cold`, not `pinned` — a lock refuses an unload, and there is nothing to
+    unload. `locked` alone never moves a level.
+    """
+    assert routing_level(resident=0, eligible=2, locked=False,
+                         loadable_anywhere=True) == "cold"
+    assert routing_level(resident=0, eligible=2, locked=True,
+                         loadable_anywhere=True) == "cold"
+
+
+def test_nothing_resident_and_nothing_loadable_is_blocked():
+    """n = 0, m ≥ 1, no eligible node can load it: `blocked`, not `cold`.
+
+    The seventh level, and it is a measurement (2026-12-12, the real fleet):
+    `GLM-5.2-oQ4` (n=0, m=1) and `Qwen3.5-122B-A10B-4bit` (n=0, m=2) answered
+    `loadable: false` on every eligible host. `cold` would have said "the first
+    request pays a load" — the one thing that could not happen. `blocked` says
+    what is true: the request cannot be served until the fleet makes room.
+    """
+    assert routing_level(resident=0, eligible=1, locked=False,
+                         loadable_anywhere=False) == "blocked"
+
+
+def test_an_unknown_forecast_is_cold_never_blocked():
+    """`loadable_anywhere is None` is "nobody asked", and unknown is not a no.
+
+    The guard being off means oMLX checks nothing before loading
+    (`docs/routing-state.md`), so the node *could* load it — the question is
+    unanswered, not answered with "no". This is the case that would turn a
+    guardless fleet into a page full of `blocked` rows, which is why it is
+    pinned here and not left to the counting code.
+    """
+    assert routing_level(resident=0, eligible=1, locked=False,
+                         loadable_anywhere=None) == "cold"
+    assert routing_level(resident=0, eligible=2, locked=True,
+                         loadable_anywhere=None) == "cold"
+
+
+def test_no_host_may_carry_it_gets_no_row():
+    """m = 0: no level at all — the model is not offered, so there is no row.
+
+    `None` and not `cold`: "nothing resident" is a statement about a model the
+    fleet can hold, and a model no host may carry has no place on the ladder.
+    It is also the guard that keeps `resident` from inventing a label for a
+    model nothing can serve — and it wins over `loadable_anywhere`, which is
+    `False`/`None` for a fleet that has no eligible host to ask.
+    """
+    assert routing_level(resident=0, eligible=0, locked=False,
+                         loadable_anywhere=False) is None
+    assert routing_level(resident=0, eligible=0, locked=True,
+                         loadable_anywhere=False) is None
+    assert routing_level(resident=0, eligible=0, locked=False,
+                         loadable_anywhere=None) is None

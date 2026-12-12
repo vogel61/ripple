@@ -460,15 +460,36 @@ function rendered() {
     parts['banners_' + name] = api.renderBanners(view);
   }
 
-  /* The model policy (#11): the fixture says which (host, model) pair carries
-     which level; the stub copies it into /healthz the way the backend does —
-     `policy` on the row, `dispatch` false for both levels. */
+  /* A load RIPPLE did not start (#249): `fixture.foreign` maps a name to a list
+     of `{host, load}` entries, and the stub writes them on to the host rows the
+     way `/healthz` carries them (`hosts[].load`). One run per name, so a test
+     can read the banner for a foreign load, for our own preload, and for two
+     nodes at once from the same page. */
+  for (const [name, loads] of Object.entries(fixture.foreign || {})) {
+    const view = JSON.parse(JSON.stringify(fixture.healthz));
+    for (const l of loads) {
+      const host = (view.hosts || []).find(x => x.name === l.host);
+      if (host) host.load = l.load;
+    }
+    parts['banners_' + name] = api.renderBanners(view);
+  }
+
+  /* The model policy (#11/#257): the fixture says which (host, model) pair
+     carries which state; the stub copies it into /healthz the way the backend
+     does — `policy` and `policy_source` on the row, `permitted` derived from
+     it (`permitted == (state == in_service)`), `dispatch` false for every
+     state that is not `in_service`. */
   const pol = fixture.policy || {};
   if (Object.keys(pol).length) {
     const view = JSON.parse(JSON.stringify(fixture.healthz));
     view.models.forEach(m => m.hosts.forEach(x => {
       const level = (pol[x.host] || {})[m.id];
-      if (level) { x.policy = level; x.dispatch = false; }
+      if (level) {
+        x.policy = level;
+        x.policy_source = 'store';
+        x.permitted = level === 'in_service';
+        x.dispatch = level === 'in_service';
+      }
     }));
     parts.models_policy = api.renderModels(view);
   }

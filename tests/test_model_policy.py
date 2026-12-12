@@ -80,21 +80,32 @@ def test_the_store_round_trips_through_the_file(tmp_path):
     assert again.level("A", "m2") is None
 
 
-def test_both_levels_block_the_dispatch_but_only_hidden_hides(tmp_path):
-    store = ModelPolicy(path=tmp_path / "models.yaml")
-    store.set("A", "m1", "disabled")
-    store.set("B", "m1", "hidden")
+def test_the_four_states_block_the_dispatch_and_two_of_them_hide(tmp_path):
+    """#257: `permitted == (state == in_service)`, one mechanism.
 
-    assert store.blocks("A", "m1") and not store.hides("A", "m1")
-    assert store.blocks("B", "m1") and store.hides("B", "m1")
-    assert not store.blocks("C", "m1")
+    `disabled` and `hidden` keep their old meaning; `unlisted` is the new
+    default-deny state and behaves like `hidden` on the listing side, because a
+    model the operator did not approve must not be advertised either.
+    """
+    store = ModelPolicy(path=tmp_path / "models.yaml")
+    store.set("A", "m1", "in_service")
+    store.set("B", "m1", "disabled")
+    store.set("C", "m1", "hidden")
+    store.set("D", "m1", "unlisted")
+
+    assert not store.blocks("A", "m1") and not store.hides("A", "m1")
+    assert store.blocks("B", "m1") and not store.hides("B", "m1")
+    assert store.blocks("C", "m1") and store.hides("C", "m1")
+    assert store.blocks("D", "m1") and store.hides("D", "m1")
+    assert not store.blocks("E", "m1")            # no rule: the seed decides
     assert store.clear("A", "m1") is True
     assert store.clear("A", "m1") is False          # idempotent
     assert not store.blocks("A", "m1")
 
 
-def test_the_levels_are_the_two_the_issue_names():
-    assert LEVELS == ("disabled", "hidden")
+def test_the_levels_are_the_four_the_issue_names():
+    """#257: one state per (host, model), four values, `in_service` included."""
+    assert LEVELS == ("in_service", "disabled", "hidden", "unlisted")
     with pytest.raises(ValueError):
         ModelPolicy().set("A", "m1", "off")
 
@@ -350,8 +361,14 @@ async def test_the_endpoints_need_the_admin_key_and_know_their_nodes(
     assert len(harness.ripple.policy) == 0
 
 
-async def test_the_admin_view_reports_four_different_answers(
+async def test_the_admin_view_reports_the_state_and_its_source(
         stub_factory, ripple_factory, tmp_path):
+    """#257: the row carries the effective state, where it came from, and the rule.
+
+    `state` is the one answer a select shows; `policy_source` says whether a
+    stored rule or the seed produced it; `level` stays the *stored* rule so the
+    page knows whether there is anything to undo.
+    """
     a = stub_factory(models=_models(MODEL))
     harness = await ripple_factory(_cfg(tmp_path, [host_config("A", a.url)]))
     await _set(harness, node="A", level="hidden", note="licence")
@@ -362,12 +379,18 @@ async def test_the_admin_view_reports_four_different_answers(
     assert body["levels"] == list(LEVELS)
     row = next(r for r in body["models"] if r["id"] == MODEL)
     assert row == {
-        "id": MODEL, "level": "hidden", "since": row["since"], "by": "dashboard",
-        "note": "licence", "offered": True, "allowed": True, "listed": False,
+        "id": MODEL, "state": "hidden", "policy_source": "store",
+        "level": "hidden", "since": row["since"], "by": "dashboard",
+        "note": "licence", "offered": True, "listed": False,
         "dispatch": False,
     }
 
-    # /healthz carries the same decision, so the dashboard and the soak report
+    # A model nobody decided about: the seed's answer, and no rule behind it.
+    other = await _set(harness, model="m9", node="A", level="unlisted")
+    row = next(r for r in other.json()["models"] if r["id"] == "m9")
+    assert row["state"] == "unlisted" and row["policy_source"] == "store"
+
+    # /healthz carries the same state, so the dashboard and the soak report
     # see it without a second call.
     health = await harness.healthz()
     host_row = next(h for h in health["models"] if h["id"] == MODEL)["hosts"][0]

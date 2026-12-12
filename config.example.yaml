@@ -201,7 +201,7 @@ auth:
                                    # 4-digit key is weak by nature — LAN only,
                                    # and /keys is the only door.
   allow_loopback: false            # true = requests from 127.0.0.1 need no key
-  hide_foreign_models: true        # a model outside a key's list → 404, not 403
+  # a model outside a key's list → 404 model_not_found, not 403 — unconditional
 
 # Replicating a model from one node to another (issue #13, docs/replication.md).
 # Off by default and inert without configuration: the endpoints answer 409 and

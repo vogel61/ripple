@@ -44,9 +44,16 @@ REASON_TOKENS = (
     "thread", "new_thread", "ephemeral", "one_shot", "rebind", "fallback",
     "slot_evict", "model_pinned", "degraded_host", "conflict", "no_healthy_host",
     "unknown_model", "model_list_unavailable", "no_candidate",
+    # A destination that cannot hold the model (issue #246): the page renders
+    # the chip's explanation from the token, so the sentence must exist.
+    "no_headroom",
     # A request that is not a conversation (issue #193): it reserved nothing, so
     # how the node was picked says less than what the request is.
     "utility",
+    # A bound node that lost the weights while another one holds them (#250):
+    # the thread moved instead of paying a cold load, and the page explains the
+    # chip from the token.
+    "model_gone",
 )
 
 # German words that must not appear in the code. Not a heuristic over every

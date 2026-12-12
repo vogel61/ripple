@@ -8,7 +8,7 @@ import pytest
 
 from ripple.placement import choose
 
-from tests.support import (chat_body, host_config, host_row, make_config,
+from tests.support import (StubModel, chat_body, host_config, host_row, make_config,
                            prompt_for, stub_model_loaded)
 
 
@@ -182,6 +182,78 @@ async def test_fa11_as5_fallback_when_one_host_is_down(stub_factory, ripple_fact
     assert Counter(hosts) == {"A": 10}
 
     assert host_row(await harness.healthz(), "A")["status"] == "healthy"
+
+
+async def test_issue250_a_bound_thread_does_not_pay_a_cold_load_the_fleet_can_avoid(
+        stub_factory, ripple_factory):
+    """#250: the bound node lost the weights, the other node holds them.
+
+    Measured on 10.12.: `x-ripple-host: A`, `x-ripple-reason: thread`,
+    `A.chat_calls: 1 -> 2` — a 400 GB cold start, although B had the model
+    resident. `admit()` asked `model_available()` ("would RIPPLE dispatch
+    here"), so the bound side had no residency gate at all. The turn belongs on
+    B, and the reason says why: not `fallback` (the node did not fail) but
+    `model_gone`.
+    """
+    a = stub_factory(models=[stub_model_loaded("m1")])
+    b = stub_factory(models=[stub_model_loaded("m1")])
+    harness = await ripple_factory(make_config([
+        host_config("A", a.url, node_id=a.state.node_id, weight=3),
+        host_config("B", b.url, node_id=b.state.node_id, weight=2),
+    ]))
+
+    first = await harness.ok(chat_body("m1", prompt_for(0), turns=2))
+    assert first.headers["x-ripple-host"] == "A"      # the deficit rule picks A
+    assert first.headers["x-ripple-reason"] == "new_thread"
+    thread = first.headers["x-ripple-thread"]
+
+    # oMLX takes A's copy away; B keeps its own. A still *lists* the model.
+    a.state.model("m1").loaded = False
+    await harness.host("A").refresh()
+    assert harness.host("A").model_available("m1") is True
+    assert harness.host("A").model_routable("m1") is False
+
+    second = await harness.ok(chat_body("m1", prompt_for(0), turns=3))
+
+    assert second.headers["x-ripple-host"] == "B"
+    assert second.headers["x-ripple-reason"] == "model_gone"
+    assert second.headers["x-ripple-thread"] == thread     # the same session
+    assert a.state.chat_calls == 1, "no second turn, no cold load on the old node"
+    assert a.state.load_calls == []
+    assert b.state.chat_calls == 1
+    assert (await harness.stats())["fallbacks"] == 1
+
+    # The thread object itself carries the new binding — the header alone could
+    # come from a fresh thread that happens to look the same.
+    moved = [t for t in harness.ripple.registry.threads.values() if t.label == thread]
+    assert len(moved) == 1 and moved[0].host == "B"
+
+
+async def test_issue250_a_cold_fleet_keeps_the_thread_where_it_is(
+        stub_factory, ripple_factory):
+    """The counter-case: nobody holds the model, so the bound node loads it.
+
+    A veto here would be wrong — the cold load is the only way this turn can be
+    answered, and `thread` is the honest reason.
+    """
+    a = stub_factory(models=[StubModel(id="m1", loaded=False)])
+    b = stub_factory(models=[StubModel(id="m1", loaded=False)])
+    harness = await ripple_factory(make_config([
+        host_config("A", a.url, node_id=a.state.node_id, weight=3),
+        host_config("B", b.url, node_id=b.state.node_id, weight=2),
+    ]))
+
+    first = await harness.ok(chat_body("m1", prompt_for(0), turns=2))
+    bound = first.headers["x-ripple-host"]
+    assert bound == "A"
+
+    second = await harness.ok(chat_body("m1", prompt_for(0), turns=3))
+
+    assert second.headers["x-ripple-host"] == "A"
+    assert second.headers["x-ripple-reason"] == "thread"
+    assert a.state.chat_calls == 2
+    assert b.state.chat_calls == 0
+    assert (await harness.stats())["fallbacks"] == 0
 
 
 async def test_allow_list_keeps_a_model_off_a_host_that_offers_it(

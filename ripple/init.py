@@ -1476,7 +1476,6 @@ def config_document(*, port: int, nodes: Sequence[Node], api_key: str,
             "keys_file": _state_path(home, "keys.yaml"),
             "admin_key_file": f"{secrets_ref}#admin",
             "allow_loopback": False,
-            "hide_foreign_models": True,
         },
         "placement": {
             "maintenance_file": _state_path(home, "maintenance.yaml"),
@@ -1642,7 +1641,7 @@ def _pick_model(ripple: Any) -> str:
     available: list[str] = []
     for host in ripple.fleet.hosts:
         for model_id, info in host.models.items():
-            if not host.cfg.model_allowed(model_id):
+            if not host.model_permitted(model_id):
                 continue
             (loaded if info.loaded else available).append(model_id)
     for pool in (loaded, available):

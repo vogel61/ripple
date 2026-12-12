@@ -163,6 +163,19 @@ representation as the other three (`source: "preload"`):
    load already running on the node does nothing.
 7. **Routing is unchanged.** A locked, cold model stays non-routable (issue
    #116); preloading changes residency, not dispatch.
+8. **An eviction nobody in RIPPLE caused is reported too** (issue #247). The
+   lock vetoes RIPPLE's own unloads and says nothing to oMLX' prefill guard: on
+   10.12.2026 the guard took 13.97 GB of reserve for a 213 270-token prompt and
+   evicted the idle, locked DeepSeek on alpha. A model that was `loaded` and
+   is now `loaded: false` — or gone from the list — is a transition, read in the
+   two places that replace `self.models` (`_read_models()` and
+   `_poll_loading()`), with the list as it stood before. It is recorded in the
+   same `displaced` dict as `{"by": None, "source": "external", "at": …}` and
+   logged once per transition (`model_gone host=… model=… source=external
+   size_gb=…`). While a preload of ours is running this stays silent: that
+   removal is the preload's, and `_preload_one` already names it. `/healthz`
+   carries the whole note as `models[].hosts[].gone`, and the model row's `▼`
+   says who took the model and how long ago — `evicted_by` is untouched.
 
 Tests: `tests/test_preload.py` — all of it against the stub, and
 `fleet.await_preloads()` instead of a sleep long enough for a 432 GB load.
@@ -265,6 +278,17 @@ them apart. `degraded_pool_decisions` counts placement *decisions* that used a
 degraded host, not requests: a `retry_other_node` hop decides again.
 `/healthz` per host: `state` (`healthy|loading|degraded|down`) and, while loading,
 `loading: {model, size_gb, started_at, eta_seconds}`.
+Beside it, since issue #249, `load: {model, source, foreign, size_gb, started_at,
+eta_s} | null` — the same load said in the operator's terms. `loading` is the
+probe record (`seen_loading`, `idle_unloaded`); `load` answers the one question
+the page has to answer while a load runs: did RIPPLE start it? `foreign` is
+`source not in {dispatch, preload, calibration, calibration_restore}`
+(`RIPPLE_LOAD_SOURCES`, `ripple/hosts.py:80`), so a source nobody here knows
+counts as foreign. oMLX has an admin API of its own (web UI, menubar, a script
+with the main key); a load started there is only *observed* by
+`_note_external_load()` (`source: "omlx"`, `ripple/hosts.py:1652`), and the
+dashboard shows it as a banner while it runs. `eta_s` is RIPPLE's own estimate,
+never a figure oMLX reported; `size_gb` is `null` when the node did not say.
 Request reason `degraded_host` when a degraded host was chosen — visible in
 `x-ripple-reason` and in the log line (`reason=degraded_host`).
 

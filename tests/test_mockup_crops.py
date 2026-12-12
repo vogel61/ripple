@@ -383,3 +383,42 @@ def test_every_picture_is_non_empty_and_has_plausible_dimensions():
         else:
             assert width % 2 == 0 and height % 2 == 0, (
                 "%s is a detail crop at 2x" % path.name)
+
+
+
+def test_the_pictures_show_the_ladder_the_manual_describes():
+    """#243: the mock fleet answered `/healthz` without a single level.
+
+    `_model()` wrote `id`, `lock` and `hosts`; the page's `levelIcon()` reads
+    `models[].level`, found nothing, and painted nothing — so every picture in
+    `docs/images/` showed a Models tab without one glyph while the manual
+    described four shapes. Nothing failed: the manifest matched the files, the
+    files matched the crops, and the crops showed a page that was not this one.
+
+    The counts are derived from `placement.routing_level` and from the same
+    gate `_residency_counts` uses (`permitted` decides eligibility), so a
+    picture cannot disagree with the code about what a level means.
+    """
+    health = fleet.healthz()
+    levels = {m["id"]: m["level"] for m in health["models"]}
+
+    # Every row carries the three numbers the ladder is made of, and the level
+    # follows from them — not the other way round.
+    for m in health["models"]:
+        assert set(("resident", "eligible", "level")) <= set(m), m["id"]
+        assert m["resident"] <= m["eligible"], m["id"]
+        reachable = [h for h in m["hosts"]
+                     if h.get("available", True) and h.get("permitted", True)]
+        assert m["eligible"] == len(reachable), m["id"]
+
+    # The four shapes the manual explains are all in the fleet, or the picture
+    # teaches a legend it does not show.
+    assert set(levels.values()) == {"resilient", "single", "cold", "blocked", None}
+
+    # And each one is where the story says it is.
+    assert levels[fleet.ATLAS32] == "resilient"      # two copies, locked
+    assert levels[fleet.ATLAS140] == "blocked"       # 108.4 GB, fits nowhere
+    assert levels[fleet.TIDE] == "cold"              # 4.1 GB, room on node-b
+    assert levels[fleet.SCRIBE_V] == "cold"          # 2.4 GB, room on node-a
+    # A model the operator hid on every node has no level at all: `m = 0`.
+    assert levels[fleet.ATLAS32_Q6] is None

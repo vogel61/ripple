@@ -24,7 +24,7 @@ import pytest
 from ripple.config import OptimizerConfig, PlacementConfig, RebindConfig
 
 from tests.support import make_config
-from tests.test_placement import (M3_CURVE, M5_CURVE, _FakeFleet, cfg, host,
+from tests.test_placement import (M3_CURVE, M5_CURVE, MODEL, _FakeFleet, cfg, host,
                                   idle_thread, registry_with)
 
 
@@ -90,6 +90,38 @@ def test_a_cold_load_is_not_a_destination() -> None:
     m5 = host("M5", curve=M5_CURVE, tg=18.3)
     m3 = host("M3", curve=M3_CURVE, tg=43.5, loaded=False)
     reg = registry_with(*[idle_thread(f"t{i}", "M5") for i in range(5)])
+
+    plan = _plan([m5, m3], reg)
+
+    assert not plan.moves
+    assert plan.reason == "no_target"
+
+
+def test_a_model_that_went_cold_on_the_destination_is_no_destination() -> None:
+    """A node that *had* the model and lost it is no rebind target either (#247).
+
+    Not the same state as the test above: there the node never carried the model,
+    so `model_available()` was already false. Here oMLX still lists it — the node
+    carries the weights as a cold entry, which is exactly what `/healthz` shows
+    after an eviction RIPPLE did not cause (`loaded: false` plus `gone`). The
+    destination gate is `resident`, and it is read in one place (`fleet_view`), so
+    the sweep and the arriving turn see the same answer: no thread is rebound onto
+    a node that would have to load the model back first.
+    """
+    from ripple.backends import ModelInfo
+    from ripple.placement import fleet_view
+
+    m5 = host("M5", curve=M5_CURVE, tg=18.3)
+    m3 = host("M3", curve=M3_CURVE, tg=43.5, loaded=False)
+    # Listed, not resident — the entry an eviction leaves behind.
+    m3.models[MODEL] = ModelInfo(id=MODEL, available=True, loaded=False)
+    reg = registry_with(*[idle_thread(f"t{i}", "M5") for i in range(5)])
+
+    view = fleet_view(_FakeFleet([m5, m3]), cfg(), reg, MODEL)
+    assert view.hosts["M3"].resident is False
+    # ... and it is the residency, not a hidden second gate: the node is in the
+    # pool and offers the model, so only `resident` can keep the thread away.
+    assert view.hosts["M3"].in_pool is True
 
     plan = _plan([m5, m3], reg)
 

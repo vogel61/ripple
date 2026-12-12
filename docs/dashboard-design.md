@@ -1016,6 +1016,27 @@ stehen in keiner Zelle, weil ein Preis pro Stufe die Karte in eine Tabelle verwa
 würde. Der Tooltip nennt Definition und Feld (`tip.curve_levels`, `/healthz →
 hosts[].curve_levels`), und `—` heißt keine Messung, nicht Stufe null.
 
+### Ein Ladevorgang, den RIPPLE nicht gestartet hat (issue #249)
+
+oMLX hat eine eigene Admin-API — Web-UI, Menubar, ein Skript mit dem
+Haupt-Schlüssel —, und was dort geladen wird, läuft an RIPPLE vorbei. Am 10.12.2026
+standen drei solche Aufrufe im oMLX-Log; RIPPLEs Seite sagte nichts, und der
+Betreiber konnte auf der einen Fläche, die die Flotte zeigt, seine eigene Tat nicht
+sehen. Der Zustand war da (`loading_external … source=omlx`), aber nur im Log und
+als kleines `src`-Kürzel in der Knotenkarte — und das Kürzel sagt „oMLX", nicht
+„nicht von RIPPLE".
+
+**Der Banner.** `/healthz → hosts[].load` trägt je Knoten `{model, source, foreign,
+size_gb, started_at, eta_s}`; `foreign: true` heißt: diese Ladung hat RIPPLE nicht
+gestartet. Der Satz nennt Modell, Größe, Knoten und seit wann, eine Zeile je
+fremder Ladung, über den Karten — ohne Ton, ohne Dialog, ohne Knopf. Er kommt aus
+dem laufenden Zustand und nicht aus einem Ereignis, verschwindet also von selbst,
+wenn die Ladung endet, und weil `renderBanners` ihn baut, steht er auf jedem Tab.
+Eine Zeile in der Modelltabelle war die Alternative: sie hätte nur die Flotte
+erreicht und wäre zwischen den Modellzeilen untergegangen — die Aussage gilt der
+Flotte, nicht einem Modell. Kein Alarm: der Betreiber ist nicht schuld, er soll es
+wissen.
+
 ### Der Fahrtenschreiber je Knoten (issue #83)
 
 Die Karte sagte bisher nur den Moment: 18,3 tok/s, 5 in flight. Ob das gut ist,
@@ -1494,7 +1515,7 @@ die Teile, nicht die Summe.
 | **ohne Aufteilung** | Anfragen ohne `usage`-Objekt (Client-Abbruch, Fehler, ein Backend, das nicht misst). Tokens sind vielleicht gezählt, die Aufteilung ist unbekannt und wird **nicht** geschätzt. | `/healthz → load.total.requests_without_usage` |
 | **seit** | Beginn des Fensters (letzter Reset oder Prozessstart) und seine Länge. | `/healthz → load.since, load.window_seconds` |
 | **Gegenprobe** | Die eigene Zählung der Knoten aus ihrer SQLite (`range=today`), neben RIPPLEs Buch und nie darin. Die Lücke zwischen beiden ist der Verkehr, der an RIPPLE vorbei ging. | `GET /admin/api/usage?range=today` je Knoten → `totals` |
-| **Zurücksetzen** | Setzt die Zählung auf null und zählt ab jetzt neu; die Datei auf der Platte hält die Nullen, bevor die Antwort kommt. Braucht den Admin-Schlüssel. | `POST /admin/stats/reset` |
+| **Zurücksetzen** | Setzt die Zählung auf null und zählt ab jetzt neu — **alle** Zahlen des Blocks: das Ledger und die Fensterreihen (`requests_by_model`, `tokens_by_model`, `work_by_model`), also auch die Tabelle je Modell und den Anfrageanteil der Verteilung. Die abgetastete Reihe (`hosts[].series`, die 15-Minuten-Kurve und die Rate) bleibt: sie misst, was die Knoten taten, sie zählt nicht, was geschah. Die Datei auf der Platte hält die Nullen, bevor die Antwort kommt. Braucht den Admin-Schlüssel. | `POST /admin/stats/reset` |
 
 ### Last je API-Token (2.2, issue #208)
 

@@ -3,6 +3,116 @@
 All notable changes to this project. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.5.0] - 2026-12-12
+
+### Added
+
+- **Seven levels, from numbers the fleet already reports** (issue #243). The page
+  said *routable* and meant five different things by it. A model's row now carries one
+  level, derived on every read from four facts — how many nodes hold the weights, how
+  many may carry them, whether RIPPLE holds a lock, and whether any of those nodes
+  could load it now: `resilient` and `redundant` (two or more copies, locked or not),
+  `pinned` and `single` (one), `cold` (none, but a node could load it) and `blocked`
+  (none, and no node could — the level that was missing, because a row used to promise
+  a cold start that could not happen), and `null` where no node offers the model at
+  all — seven states, six of them a word. `/healthz` gains `models[].resident`,
+  `models[].eligible` and `models[].level` plus `hosts[].permitted` and
+  `hosts[].loadable`; the level is never stored, so it cannot drift from the numbers
+  it is made of. `resilient` and `pinned` are promises about **RIPPLE's own unloads**
+  and about nothing else — measured 2026-12-10, oMLX' prefill guard took a copy RIPPLE
+  had locked.
+
+- **A gate before the move, not after the eviction** (issue #246). RIPPLE would move a
+  thread to a node whose memory was already at its admission target, evict a model to
+  make room, and pay a reload when the eviction turned out not to be enough — measured:
+  `M5 at 100% of its admission target: 497.6 GB of 497.3 GB`, and the thread paid a
+  79.7 s reload. A move now carries `no_headroom` and does not start; the percentage is
+  against the admission target, because that is the number the refusal is about.
+
+- **A load RIPPLE did not start is visible** (issues #247 and #249). Two doors lead to
+  the same memory: RIPPLE's own preload, and anything else that asks oMLX for a model —
+  the prefill guard, or an operator with the node's admin API. The second was invisible,
+  so RIPPLE reported a foreign load as its own `loading_external` and then explained the
+  eviction it caused as an idle timeout. `/healthz` now carries `hosts[].load` (model,
+  source, whether it is foreign, size, started_at, eta) and the page shows a banner
+  above the cards until the load ends.
+
+- **`model_gone`: the copy a request was routed to can disappear** (issue #250). When
+  the node no longer holds the model the request was dispatched to, the answer is a 503
+  with that reason token instead of a cold start that cannot happen.
+
+- **One forecast, two projections** (issue #251). `preload_forecast` and `loadable` now
+  share one arithmetic; a profile row whose engine is already warm adds no bytes, and
+  "the guard is off" is `null`, never `yes`.
+
+- **One state per (node, model), four values — and one control** (issue #257). Two
+  mechanisms said the same thing and were ANDed: the allow-list (`hosts.<n>.models`, edit
+  and restart) and the model policy (`disabled`/`hidden`, a click). Both set
+  `permitted=false`, the page needed two sentences to say which one had spoken, and #256's
+  attempt to make both editable at runtime left two controls per row — measured on the
+  rendered page: eleven "take off the list" buttons and one "allow", with the button
+  missing exactly on the rows whose policy was `disabled`, so the operator had to put a
+  model back in service before taking it off the list. There is now **one state**:
+  `in_service`, `disabled`, `hidden`, `unlisted`, with `permitted` derived from it in one
+  place (`HostRuntime.model_policy_state`) as rule → seed → `unlisted`. The seed is
+  `config.yaml → hosts.<n>.models`: the deployment record, versioned, unchanged. The store
+  is the operator's override and wins per pair; `/healthz` reports `hosts[].policy` and
+  `policy_source` (`store` | `seed`). **The guard is default-deny, not a second list**: a
+  model that newly appears on a node is named by no seed and has no rule, so it is
+  `unlisted` — the 453.6 GB eviction of 2026-12-10 without a second data structure. An
+  existing `allow:` section is migrated once at startup into explicit rules, so the
+  operator's clicks survive; `ripple doctor` warns for a node with no seed (it approves
+  everything it offers) and when the store and the seed disagree.
+
+### Changed
+
+- **The Models tab paints the ladder** (step 2 of #243). One glyph before the model
+  name: a hub with three arrows (`load-balancer`) for two or more copies, a single dot
+  for one, and `route-off` for none — solid and red for `blocked`, dashed and amber for
+  `cold`, because those two are the difference between a wait and a refusal. The level
+  word and `resident n/m` live in the tooltip: the cell is 100 px wide, and #139 shrank
+  a boxed badge to an icon for exactly this reason. Rows sort by level, then loaded,
+  then id. Colour answers "can I use it right now" — green for loaded, amber for a load
+  that would come first, red for none — and the shape answers "how many copies": the hub
+  for two or more, `route` for one, a struck route for none. A green route is the ordinary
+  case, servable at once and not redundant. The dot that stood for one copy from #243 to
+  2026-12-12 is gone — it was a second family for a state the route already says, and it
+  left `route-off` negating a sign that no longer existed.
+
+- **The Models tab has one control per row again** (issue #257). The policy select offers
+  the four target states — *in Betrieb*, *deaktiviert*, *ausgeblendet*, *nicht zugelassen* —
+  and writes all of them through the route that already existed; the second button, the
+  five `/admin/nodes/{n}/allow` routes and the two-door sentences are gone. The node cell
+  tells one sentence per state, and a row that is `unlisted` is painted a step quieter
+  (`--fg-3`), never amber: amber in this page means "a load could still happen", which is
+  the one thing such a row cannot do.
+
+- **The node cell says what the node is doing**, in five sentences instead of one:
+  `serving here`, `resident here`, `listed but not loaded`, `not loadable: …` with the
+  reason, and one refusal sentence per state (`unlisted`, `disabled`, `hidden`) — the last
+  two used to be one sentence that blamed the node for RIPPLE's own list.
+
+### Fixed
+
+- The Distribution's `Ist` column named no denominator while the column beside it counted
+  requests, so 116 : 6 requests next to "50 %" read as a contradiction (#258). The header
+  now carries the currency — `Ist (Slots)` / `Ist (Anfragen)` / `Ist (Token)`, following the
+  block's key. The number is unchanged; only its denominator is named.
+- The node column of the Models tab was 108 px and the policy select inside it 90, so the
+  fourth state was cut off in thirteen of sixteen languages — Hungarian needs 138 px for
+  "nincs engedélyezve", the German "nicht zugelassen" 122 (#257's own state, invisible in
+  most catalogs). The column is 156 px now, paid for by "loaded" (108 → 80; its header
+  needs 56 px, its cell at most 28) and by the model column's `auto` remainder. A phone
+  never showed it: below 700 px the table becomes cards and the select gets the row.
+
+- `cold` and `blocked` were the same pixels: both the solid struck route, both red, so
+  the new seventh level was invisible without hovering (#253).
+- The redundancy glyph was `route` while `docs/routing-state.md` had named
+  `load-balancer` since #244; both are Tabler outlines with two endpoints and no test
+  read the sentence and the code together (#254).
+- The manual still described the pre-#243 cell and never named the levels, so a reader
+  of the PDF saw four shapes and could not look them up (#255).
+
 ## [0.4.0] - 2026-12-08
 
 ### Added
@@ -20,7 +130,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 - **Section 2.1 is titled after its three tables, and the third one says which
   model carries the load** (issue #240). The heading was the name of its first
-  table, so the per-API-key table that #208 added had no title of its own and
+  table, so the per-API-key table an earlier release added had no title of its own and
   the question *which model carries the load* had no table at all. The section
   is `Loads (hosts, API, models)` in all sixteen catalogs, every table has its
   own caption above it, and the new one reads `Model · RQ · Token · tok/s`: one
@@ -128,7 +238,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
   (issue #232). Only a fully contiguous list became a range, so `1, 2, 3, 5`
   was printed level by level although `1 … 4` was a range. Every run of three
   or more is a range now, a run of one or two stays numbers — `3–4` is no
-  shorter than `3, 4` and reads as a value range, the mistake #222 fixed once
+  shorter than `3, 4` and reads as a value range, a mistake fixed once before and
   already.
 
 - **The rate formula no longer swallows its source** (issue #234). The tooltip

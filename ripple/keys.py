@@ -76,8 +76,10 @@ def _norm_models(models: list[str] | None) -> list[str]:
 
     Sorted because the file is read by humans and diffed by tools: an unsorted
     list reorders itself and makes every save look like a change. Empty is not
-    "nothing allowed" but "no restriction", the same convention as a host's
-    allow-list (`HostConfig.model_allowed`).
+    "nothing allowed" but "no restriction", the same convention as the host seed
+    (`HostConfig.model_allowed`: an empty `hosts.<n>.models` means "everything
+    this node offers"). The host's policy state is the other way round — a
+    *seeded* node denies what its list does not name (issue #257).
     """
     if not models:
         return []

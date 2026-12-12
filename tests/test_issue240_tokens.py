@@ -151,3 +151,35 @@ def test_the_window_is_the_served_one(ripple_factory):
     src = inspect.getsource(Ripple._tokens_by_model)
     assert "SERIES_WINDOW_SECONDS" in src
     assert "_tokens_by_model(self, window_s" in src
+
+
+async def test_a_reset_clears_the_window_the_table_reads(fleet, ripple_factory, tmp_path):
+    """One button, one block, one answer (#240).
+
+    The per-model table and the distribution's request share read the window
+    series, not the ledger the button zeroed until 08.12.2026 — so a reset left
+    the third table standing unchanged beside two zeroed ones. The sampled
+    series is *not* cleared: the chart is a measurement of what the nodes were
+    doing, and a reset that blanks it deletes evidence rather than a count.
+    """
+    from ripple.config import AuthConfig
+    from tests.support import bearer
+    ADMIN = bearer("test-admin-key")
+    stub, cfg = fleet([stub_model_loaded(CHAT, model_type="llm")])
+    cfg.auth = AuthConfig(enabled=False, keys_file=str(tmp_path / "keys.yaml"),
+                          admin_key="test-admin-key")
+    harness: Harness = await ripple_factory(cfg)
+
+    await harness.ok({"model": CHAT, "stream": True,
+                      "messages": [{"role": "user", "content": "hi"}]})
+    before = _rows(await harness.healthz())["A"]
+    assert before["tokens_by_model"] == {CHAT: 15}
+    assert before["requests_by_model"] == {CHAT: 1}
+
+    resp = await harness.client.post("/admin/stats/reset", headers=ADMIN)
+    assert resp.status_code == 200
+
+    after = _rows(await harness.healthz())["A"]
+    assert after["tokens_by_model"] == {}          # the table has no row left
+    assert after["requests_by_model"] == {}
+    assert after["work_by_model"] == {}

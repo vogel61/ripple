@@ -112,6 +112,9 @@ def _host(name: str, *, role: str, site: str, address: str, ceiling: int,
         "target_share": 0.5, "enabled": True, "address": address,
         "addresses": [address], "state": "healthy", "status": "healthy",
         "maintenance": None, "loading": None, "healthy": True,
+        # Who started a running load (issue #249). `None` when nothing loads;
+        # the shape `/healthz` now carries on every host row.
+        "load": None,
         "node_id": f"node-{name}", "node_id_expected": f"node-{name}",
         "identity_ok": True, "version": "0.8.0rc1", "guard_enabled": True,
         "hard_threshold": 0.95, "ceiling_bytes": ceiling,
@@ -316,7 +319,15 @@ def _healthz() -> dict:
                                       "measured_at": 1_763_000_000.0}}),
         ],
         "models": [
-            {"id": DEEPSEEK, "lock": False, "lock_reason": None, "hosts": [
+            # Die Stufe je Modell (#243): `level`, `resident` und `eligible` sind
+            # die drei Felder, die `/healthz` seit Schritt 1 trägt — abgeleitet
+            # über die ganze Flotte, nicht je Zeile. Die Zahlen hier sind die,
+            # die der Server zu diesen Zeilen liefern würde: DeepSeek liegt auf
+            # beiden Knoten (`redundant`, kein Lock), GLM kann nur M5 tragen
+            # (`cold`), und MarkItDown sowie das 9B sind `dispatch: false` auf
+            # jedem Knoten — `eligible: 0`, also keine Stufe und keine Glyphe.
+            {"id": DEEPSEEK, "lock": False, "lock_reason": None,
+             "level": "redundant", "resident": 2, "eligible": 2, "hosts": [
                 {"host": "beta", "available": True, "loaded": True,
                  "estimated_size": 453_635_361_950,
                  "actual_size": 431_961_763_456, "context_len": 524288,
@@ -330,7 +341,8 @@ def _healthz() -> dict:
                  "allowed": True, "policy": None, "dispatch": True, "phase": "tg",
                  "lock": False, "loading": False},
             ]},
-            {"id": "GLM-5.2-oQ4", "lock": False, "lock_reason": None, "hosts": [
+            {"id": "GLM-5.2-oQ4", "lock": False, "lock_reason": None,
+             "level": "cold", "resident": 0, "eligible": 1, "hosts": [
                 # Cold load: not resident yet, but the request that caused the
                 # load is already waiting for its first token — the dot is empty
                 # *and* in prefill (issue #18).
@@ -344,7 +356,8 @@ def _healthz() -> dict:
             # The oMLX-internal tool (#107): resident, but `dispatch: false` and
             # `allowed: false` on every node, `actual_size: 0`, `tg_tps: null` —
             # the shape the live fleet sends. It must never get a row in `2`.
-            {"id": "MarkItDown", "lock": False, "lock_reason": None, "hosts": [
+            {"id": "MarkItDown", "lock": False, "lock_reason": None,
+             "level": None, "resident": 0, "eligible": 0, "hosts": [
                 {"host": "beta", "available": True, "loaded": True,
                  "estimated_size": 0, "actual_size": 0, "context_len": None,
                  "vision": False, "threads": 0, "inflight": 0, "tg_tps": None,
@@ -356,7 +369,8 @@ def _healthz() -> dict:
                  "allowed": False, "policy": None, "dispatch": False, "phase": "pp",
                  "lock": False, "loading": False},
             ]},
-            {"id": "Qwen3.5-9B-oQ4e-mtp", "lock": False, "lock_reason": None, "hosts": [
+            {"id": "Qwen3.5-9B-oQ4e-mtp", "lock": False, "lock_reason": None,
+             "level": None, "resident": 0, "eligible": 0, "hosts": [
                 {"host": "beta", "available": True, "loaded": True,
                  "estimated_size": 6_542_399_089, "actual_size": 10_111_095_848,
                  "context_len": 262144, "vision": True, "threads": 0,
@@ -2199,13 +2213,74 @@ def test_the_maintenance_strip_label_is_lilac_too(css):
     assert _rule(css, ".maint.on .maint-lbl").strip() == "color:var(--maint)"
 
 
-def test_the_not_routable_badge_takes_the_down_red(css):
-    """Item 4: grey → the red of `down`, the same red as the label at the top."""
-    badge = _rule(css, ".badge")
-    assert "background:var(--down-bg)" in badge
-    assert "border:1px solid var(--down-bd)" in badge
-    assert "color:var(--down)" in badge
-    assert "var(--surface-3)" not in badge
+def test_the_level_glyph_takes_the_down_red_for_no_copy(css):
+    """Item 4 of #19, carried into #243: "no copy" is a failure state, not a
+    neutral grey — it takes the red of `down`, the same red as the label at the
+    top. The chip that used to carry it is gone (#139 made it a glyph, #243 gave
+    the glyph the ladder); the colour rule moved with it.
+
+    #253 changed one of the two: `blocked` (nothing resident, nothing can load
+    it) keeps the red, `cold` (nothing resident, a load is possible) takes amber.
+    Both shared red and the same solid glyph until the live page showed that the
+    seventh level was therefore invisible; the dash in the glyph now carries the
+    difference, so the colour is not the only statement."""
+    assert "color:var(--warn)" in _rule(css, '.lvl[data-level="cold"]')
+    assert "color:var(--down)" in _rule(css, '.lvl[data-level="blocked"]')
+    # green means "loaded and servable", not "redundant" (operator, 2026-12-12):
+    # one copy is the normal case and has to read as a yes, not as "nothing
+    # special" — the shape (dot against hub) is what says how many copies there
+    # are, and the padlock says whether RIPPLE would give one up.
+    for level in ("resilient", "redundant", "single", "pinned"):
+        assert "color:var(--ok-bright)" in _rule(css, '.lvl[data-level="%s"]' % level), level
+    base = _rule(css, ".lvl")
+    assert "color:var(--fg-2)" in base          # kein Level: keine Aussage
+    assert "var(--surface-3)" not in base
+    # the boxed chip of #19 is not coming back
+    assert ".badge{" not in css
+
+
+def test_cold_and_blocked_are_not_the_same_glyph(js):
+    """#253: the two levels without a copy must not render the same pixels.
+
+    `cold` keeps the route drawn **dashed** — the way exists, nothing is on it
+    yet; `blocked` keeps it solid and struck through — there is no way. A
+    pattern difference survives greyscale and red-green blindness, which colour
+    alone would not, and the page's legend has always demanded shape over colour.
+    """
+    assert "ROUTE_OFF_DASHED" in js
+    assert 'stroke-dasharray="4 3"' in js
+    # the selection is by level, not by copy count alone — that was the defect
+    assert "lv === 'cold' ? ROUTE_OFF_DASHED : ROUTE_OFF" in js
+
+
+def test_the_redundancy_glyph_is_the_load_balancer(js):
+    """#254: the specification named this icon before the code did.
+
+    `docs/routing-state.md` has said `load-balancer` for >= 2 copies since #244; the
+    code drew `route` from step 2 of #243 until #254, and nothing noticed because the
+    two are both Tabler outlines with two endpoints and the sentence was prose. The
+    shapes say different things: `route` is a path between two points ("there is a
+    connection"), `load-balancer` is a hub with three arrows ("traffic leaves one
+    point and arrives at two") — which is what a second copy means.
+
+    The path data is pinned so that a later tidy-up has to read this test first.
+    """
+    assert "const LOAD_BALANCER" in js
+    assert 'M9 13a3 3 0 1 0 6 0a3 3 0 1 0 -6 0' in js       # the hub
+    assert 'M14.894 12.227l6.11 -2.224' in js               # the right way out
+    assert 'M9.101 12.214l-6.075 -2.211' in js              # the left one
+    assert "n >= 2 ? LOAD_BALANCER" in js
+    # the old glyph is gone, not merely unused — a dead constant gets re-used
+    assert "const ROUTE_ON =" not in js
+
+
+def test_the_routing_note_names_the_glyph_the_code_draws(js):
+    """The sentence in `docs/routing-state.md` is the specification of the cell; the
+    code is the cell. They disagreed for a day (#254) because no test read both.
+    """
+    doc = (ROOT / "docs" / "routing-state.md").read_text(encoding="utf-8")
+    assert "`load-balancer` for ≥ 2" in doc
+    assert "const LOAD_BALANCER" in js
 
 
 def _number(pattern: str, text: str) -> float:
@@ -2278,18 +2353,132 @@ def _model_cell_title(markup: str, model: str, host: str) -> str:
 
 
 def test_a_truncated_model_name_keeps_its_state_in_the_title(rendered):
-    """Item 2: the cell cuts the name with `…` and cuts the badge with it, so
-    the `title` has to carry the state — otherwise hovering a long name loses
-    the one fact the badge was there for."""
-    blocked = _model_cell_title(rendered["parts"]["models"], "Qwen3.5-9B-oQ4e-mtp",
-                                "beta")
-    assert blocked == "Qwen3.5-9B-oQ4e-mtp · not routable"
-    # ... also when the state comes from the policy store rather than the allow-list
-    assert _model_cell_title(rendered["parts"]["models_policy"], DEEPSEEK,
-                             "alpha") == DEEPSEEK + " · not routable"
-    # a routable model keeps the plain name: the title invents no second state
-    assert _model_cell_title(rendered["parts"]["models"], "GLM-5.2-oQ4",
-                             "alpha") == "GLM-5.2-oQ4"
+    """Item 2: the cell cuts the name with `…` and cuts the level glyph with it,
+    so the `title` has to carry the state — otherwise hovering a long name loses
+    the one fact the glyph was there for.
+
+    Seit #243 ist dieser Zustand die Stufe des Modells (`models[].level`), nicht
+    mehr ein Prädikat der Ansicht: sie steht als Etikett im `title`, und wo der
+    Server keine Stufe liefert (`m = 0`: kein Knoten darf das Modell tragen),
+    erfindet der Titel keine.
+    """
+    cold = _model_cell_title(rendered["parts"]["models_expanded"], "GLM-5.2-oQ4",
+                             "alpha")
+    assert cold == "GLM-5.2-oQ4 · " + _msg("level.cold")
+    # zwei Kopien, in der Gruppe der geladenen Modelle
+    assert _model_cell_title(rendered["parts"]["models"], DEEPSEEK,
+                             "alpha") == DEEPSEEK + " · " + _msg("level.redundant")
+    # keine Stufe: der Titel ist der Name, kein zweiter Zustand
+    assert _model_cell_title(rendered["parts"]["models"], "MarkItDown",
+                             "alpha") == "MarkItDown"
+
+
+# -- who took the model away, and when (issue #247) -------------------------
+# `loaded: false` on its own is the state the incident left on the page for two
+# minutes: a locked model, gone, with nothing saying who did it. `/healthz →
+# models[].hosts[].gone` now carries the note behind the ▼ glyph, and the
+# tooltip says the source and the age of the event.
+#
+# The three ids are a parallel child's (issue #247 owns the catalogs), so on this
+# branch the page prints them literally and `tests/test_i18n.py` is what reports
+# that. `_gone_text` resolves the expected sentence through the catalog when it
+# is there and falls back to the id — which is exactly what the page does, so
+# these assertions hold on both sides of that merge.
+GONE_AT = 1_762_999_700.0          # the fixture's `server_time` minus 300 s
+
+
+def _gone_text(id_: str, **params) -> str:
+    text = _en().get(id_)
+    return id_ if text is None else text.format(**params)
+
+
+def _healthz_with_gone(reason: str | None = None) -> dict:
+    """The fixture with two absences on it, one of each kind."""
+    h = json.loads(json.dumps(_healthz()))
+    at = datetime.fromtimestamp(GONE_AT).astimezone().isoformat(timespec="seconds")
+    for m in h["models"]:
+        for x in m["hosts"]:
+            if m["id"] == DEEPSEEK and x["host"] == "alpha":
+                # oMLX' prefill guard took it; nobody in RIPPLE unloaded it.
+                x.update(loaded=False, evicted_by=None,
+                         gone={"by": "external", "source": "external",
+                               "at": at, "reason": reason})
+            elif m["id"] == "Qwen3.5-9B-oQ4e-mtp" and x["host"] == "beta":
+                # RIPPLE's own preload of DeepSeek displaced it (#119).
+                x.update(loaded=False, evicted_by=DEEPSEEK,
+                         gone={"by": DEEPSEEK, "source": "preload",
+                               "at": at, "reason": None})
+    return h
+
+
+@pytest.fixture(scope="module")
+def gone_marks(tmp_path_factory) -> dict:
+    """The model table with one foreign and one own eviction on it."""
+    return _run_stub(tmp_path_factory.mktemp("dashboard-gone"),
+                     _stub_fixture(healthz=_healthz_with_gone()))
+
+
+@pytest.fixture(scope="module")
+def gone_with_reason(tmp_path_factory) -> dict:
+    """The same, with the node having said why it took the model."""
+    return _run_stub(tmp_path_factory.mktemp("dashboard-gone-reason"),
+                     _stub_fixture(healthz=_healthz_with_gone(
+                         reason="prefill reserve for 213 270 tokens")))
+
+
+def _gone_marker(markup: str, model: str, host: str):
+    row = _row_markup(markup, model, host)
+    return re.search(r'<span class="(evicted[^"]*)" data-tip="([^"]*)">▼</span>', row)
+
+
+def test_a_model_the_node_took_away_names_the_source_and_the_time(gone_marks):
+    """`gone.source == external`: the glyph is RIPPLE's, the cause is not.
+
+    It takes the second tone (`gone-external`, `--down`) because a removal RIPPLE
+    did not decide is not the same news as its own preload — and the tooltip
+    carries the age, so `loaded: false` is no longer a state without a history.
+    """
+    marker = _gone_marker(gone_marks["parts"]["models"], DEEPSEEK, "alpha")
+    assert marker, "no marker on the row of the model that was taken away"
+    assert marker.group(1) == "evicted tip gone-external"
+    ago = _en()["fleet.ago_min"].format(v="5")     # GONE_AT is 300 s before now
+    assert html.unescape(marker.group(2)) == _gone_text("models.gone_external", ago=ago)
+
+
+def test_a_preload_keeps_its_own_sentence(gone_marks):
+    """The two kinds of absence read differently: own preload, not "the node".
+
+    The glyph stays in the preload tone and the sentence names the model that
+    cost it — the distinction the operator acts on.
+    """
+    marker = _gone_marker(gone_marks["parts"]["models"], "Qwen3.5-9B-oQ4e-mtp",
+                          "beta")
+    assert marker
+    assert marker.group(1) == "evicted tip"        # no `gone-external`
+    ago = _en()["fleet.ago_min"].format(v="5")
+    assert html.unescape(marker.group(2)) == _gone_text(
+        "models.gone_preload", model=DEEPSEEK, ago=ago)
+
+
+def test_a_reason_the_node_gave_is_repeated(gone_with_reason):
+    """A sentence from the node is passed through, not paraphrased.
+
+    `reason` is `null` for every case measured so far — oMLX' status answer has
+    no field for it — so the page must not invent one; when a node does say why,
+    the same cell repeats its words verbatim.
+    """
+    marker = _gone_marker(gone_with_reason["parts"]["models"], DEEPSEEK, "alpha")
+    assert marker and marker.group(1) == "evicted tip gone-external"
+    ago = _en()["fleet.ago_min"].format(v="5")
+    assert html.unescape(marker.group(2)) == _gone_text(
+        "models.gone_external_reason", ago=ago,
+        reason="prefill reserve for 213 270 tokens")
+
+
+def test_a_model_nobody_took_away_carries_no_marker(rendered):
+    """No note, no glyph — the marker is news, not decoration."""
+    assert not _gone_marker(rendered["parts"]["models"], DEEPSEEK, "alpha")
+    assert not _gone_marker(rendered["parts"]["models"], "GLM-5.2-oQ4", "alpha")
 
 
 def test_the_size_slash_is_as_bright_as_the_numbers(js, rendered):
@@ -2511,8 +2700,11 @@ def test_the_fleet_is_one_block_of_its_own_above_the_models(dist_model_share):
     assert "50.0" in m5 and "60.0" in m5 and "-10.0" in m5
     assert "50.0" in m3 and "40.0" in m3 and "+10.0" in m3
     # the block carries the same labelled columns as a model block
-    for label in ("dist.th_target", "dist.th_actual", "dist.th_delta", "dist.th_node"):
+    for label in ("dist.th_target", "dist.th_delta", "dist.th_node"):
         assert _en()[label] in fleet
+    # ... and "actual" names its currency (issue #258): the fleet block counts
+    # slots, and "Actual" alone next to "Requests" invited 116 : 6 to read as 95 %.
+    assert _en()["dist.th_actual"] + " (" + _en()["dist.unit_slots"] + ")" in fleet
 
 
 def test_the_target_column_says_it_is_the_nodes_weight(dist_model_share):
@@ -3338,26 +3530,55 @@ def _row_markup(markup: str, model: str, host: str) -> str:
 
 def test_every_model_and_node_row_carries_the_policy_control(rendered):
     """Every (model, node) row, including the ones behind the collapse row —
-    a model that is only on disk can still be switched off."""
+    a model that is only on disk can still be approved.
+
+    One control, four target states (#257). The label is a catalog entry
+    (`models.policy_active` … `models.policy_unlisted`), the value is the token
+    the store keeps — in German the same select reads „in Betrieb", „deaktiviert",
+    „ausgeblendet", „nicht zugelassen".
+    """
     markup = rendered["parts"]["models_expanded"]
+    states = (("in_service", "models.policy_active"),
+              ("disabled", "models.policy_disabled"),
+              ("hidden", "models.policy_hidden"),
+              ("unlisted", "models.policy_unlisted"))
     for m in _healthz()["models"]:
         for x in m["hosts"]:
             row = _row_markup(markup, m["id"], x["host"])
             assert row.count('<select class="pol-sel"') == 1, (m["id"], x["host"])
-            # three states, in the words the endpoint and the store use; the
-            # label is a catalog entry (`models.policy_disabled`), the value is
-            # the token — in German the same select reads "deaktiviert"
-            assert '<option value="" selected>in service</option>' in row
-            assert '<option value="disabled">disabled</option>' in row
-            assert '<option value="hidden">hidden</option>' in row
+            for value, label in states:
+                assert ('<option value="%s">%s</option>' % (value, _msg(label))) in row, \
+                    (m["id"], x["host"], value)
             # the state is the one /healthz reports, addressed by node and model
-            assert 'data-level=""' in row
             assert 'data-node="%s"' % x["host"] in row
             assert 'data-model="%s"' % m["id"] in row
+    # this payload is from before #257: no row carries `policy`, and none of the
+    # four options claims to be the state in force — the field shows the empty
+    # placeholder instead (`data-level=""`)
+    row = _row_markup(markup, DEEPSEEK, "beta")
+    assert 'data-level=""' in row
+    assert '<option value="" selected disabled>—</option>' in row
+    assert " selected>" not in row.replace('<option value="" selected disabled>', '')
+
+
+def test_the_select_writes_all_four_states_to_the_same_route(js):
+    """#257: one write path for four target states — no second call, no DELETE.
+
+    `in_service` is a state like the other three and has to work for a model
+    that stands in no seed either, so it is written as `?level=in_service`, not
+    by clearing a rule.
+    """
+    assert "const POLICY_STATES = [['in_service', 'models.policy_active']," in js
+    assert "['disabled', 'models.policy_disabled']," in js
+    assert "['hidden', 'models.policy_hidden']," in js
+    assert "['unlisted', 'models.policy_unlisted']];" in js
+    assert ("await adminApi('POST', policyPath(node, model) +\n"
+            "                               '?level=' + encodeURIComponent(level))") in js
+    assert "adminApi('DELETE', policyPath" not in js
 
 
 def test_a_set_level_shows_up_in_the_row_it_belongs_to(rendered):
-    """A state set through the endpoints comes back in /healthz `policy` and is
+    """A state set through the endpoint comes back in /healthz `policy` and is
     what the row shows — per (model, node), not per model."""
     markup = rendered["parts"]["models_policy"]
 
@@ -3365,15 +3586,22 @@ def test_a_set_level_shows_up_in_the_row_it_belongs_to(rendered):
     assert 'data-level="disabled"' in disabled
     assert '<option value="disabled" selected>' in disabled
     assert '<option value="hidden" selected>' not in disabled
+    # `disabled` is not a refusal: the row keeps the ordinary dimming and is not
+    # the quiet grey of an unapproved one (#257)
+    start = markup.index('data-key="%s|alpha"' % DEEPSEEK)
+    tag = markup[markup.rindex("<tr", 0, start):start]
+    found = re.search(r'class="([^"]*)"', tag)
+    assert found and found[1].split() == ["group-start"], tag
 
     hidden = _row_markup(markup, DEEPSEEK, "beta")
     assert 'data-level="hidden"' in hidden
     assert '<option value="hidden" selected>' in hidden
+    # ... and the sentence of the cell names the state the operator set
+    assert _msg("models.host_hidden") in html.unescape(hidden)
 
-    # a model nobody switched off keeps its default, and `nicht routbar` still
-    # follows `dispatch: false` — the badge is not a second, invented state
+    # a model nobody touched keeps no state at all: this payload comes from a
+    # server before #257 (`policy` absent), and the page claims none
     assert 'data-level=""' in _row_markup(markup, "MarkItDown", "beta")
-    assert "not routable" in _row_markup(markup, DEEPSEEK, "alpha")
 
 
 def test_without_the_admin_key_the_policy_field_is_off_and_says_why(rendered):
@@ -3405,22 +3633,29 @@ def test_the_policy_tooltip_names_the_state_and_its_source(rendered):
 
 
 def test_the_page_calls_the_model_policy_endpoints(js, page):
-    # the three routes, built from node and model; the model id keeps its
-    # slash because the backend takes `{model:path}`
+    # one route, built from node and model; the model id keeps its slash
+    # because the backend takes `{model:path}`
     assert "'/admin/nodes/' + encodeURIComponent(node) +" in js
     assert "'/models/' + String(model).split('/').map(encodeURIComponent).join('/')" in js
-    assert "adminApi('POST', policyPath(node, model) + '?level='" in js
-    assert "adminApi('DELETE', policyPath(node, model))" in js
-    # `hidden` is client-visible: the page asks first and names the clients
+    assert "adminApi('POST', policyPath(node, model) +" in js
+    # #257: every one of the four states goes through that one call — the page
+    # has no second write path for a model state and no DELETE for it either
+    assert "adminApi('DELETE', policyPath" not in js
+    # `hidden` and `not approved` are client-visible: the page asks first and
+    # names the clients
     assert "window.confirm(" in js
     assert "policy.confirm_hide" in js                # the dialog text is a catalog id
     assert "Hermes und opencode" in _de()["policy.confirm_hide"]
     assert "Hermes and opencode" in _en()["policy.confirm_hide"]
+    assert "policy.confirm_unlist" in js
     assert "policy.confirm_restore" in js
     assert "back in service" in _en()["policy.confirm_restore"]
-    # the shell explains both levels and names the panel the notice lands in
+    # the shell explains all four states and names the panel the notice lands in
     assert 'id="policyPanel"' in page
-    assert "<b>disabled</b>" in _en()["sec.policy.body"] and "<b>hidden</b>" in _en()["sec.policy.body"]
+    body = _en()["sec.policy.body"]
+    for word in ("<b>in service</b>", "<b>disabled</b>", "<b>hidden</b>",
+                 "<b>not approved</b>"):
+        assert word in body, word
     assert "placement.model_policy_file" in _en()["sec.policy.body"]
 
 
@@ -3457,7 +3692,11 @@ async def test_the_switch_the_page_sends_changes_what_the_table_reads(
 
     cell = next(x for m in (await harness.healthz())["models"] if m["id"] == "m1"
                 for x in m["hosts"] if x["host"] == "A")
-    assert cell["policy"] is None and cell["dispatch"] is True
+    # `DELETE` drops the rule, so the seed answers again: the state is
+    # `in_service` with `policy_source == "seed"` (issue #257 — the field used
+    # to be `null`, which was the rule level and not the state).
+    assert cell["policy"] == "in_service" and cell["dispatch"] is True
+    assert cell["policy_source"] == "seed"
 
 
 # -- a rule without a table row (issue #16) ---------------------------------
@@ -3480,8 +3719,9 @@ const jsPath = process.argv[2], fixturePath = process.argv[3];
 const fixture = JSON.parse(fs.readFileSync(fixturePath, 'utf8'));
 
 /* `policy_before` / `policy_after` are the admin view of each node before and
-   after the operator takes the rule back — the fake backend flips on the DELETE
-   exactly like the real one, whose store no longer holds the rule. */
+   after the operator puts the model back in service — the fake backend flips on
+   the POST with `level=in_service` exactly like the real one, whose store then
+   holds that state for the pair (#257). */
 let state = 'before';
 const requests = [];
 const elements = new Map();
@@ -3510,7 +3750,7 @@ const document = {
 };
 
 let adminKey = null;
-/* The DELETE goes to `/admin/nodes/{n}/models/{m}`, the GET to
+/* The write goes to `/admin/nodes/{n}/models/{m}`, the GET to
    `/admin/nodes/{n}/models`: both name the same node view, so a per-model path
    falls back to its node. */
 function adminView(path) {
@@ -3526,7 +3766,7 @@ async function fetchStub(url, init) {
   const path = String(url).split('?')[0];
   let body;
   if (path.indexOf('/admin/nodes/') === 0) {
-    if (method === 'DELETE') state = 'after';
+    if (method === 'POST' && String(url).indexOf('level=in_service') !== -1) state = 'after';
     body = adminView(path);
   } else {
     body = fixture[path.replace(/^\//, '')];
@@ -3587,9 +3827,10 @@ sandbox.globalThis = sandbox;
   await api.tick();
   out.tick_after_read = requests.slice(mark);
 
-  /* `in Betrieb` on the rule without a row: DELETE, then one re-read in the
-     tick that follows — and the tick after that is back to three requests. */
-  const sel = {value: '', getAttribute: k => ({
+  /* `in Betrieb` on the rule without a row: one POST with the target state,
+     then one re-read in the tick that follows — and the tick after that is back
+     to three requests. */
+  const sel = {value: 'in_service', getAttribute: k => ({
     'data-node': 'alpha', 'data-model': fixture.ghost, 'data-level': 'disabled',
   })[k]};
   mark = requests.length;
@@ -3619,7 +3860,8 @@ def _policy_view(node: str, *, ghost: bool) -> dict:
         rows.append({"id": GHOST, "level": "disabled", "since": "2026-11-15T18:04:11+01:00",
                      "by": "dashboard", "note": "", "offered": False, "allowed": True,
                      "listed": False, "dispatch": False})
-    return {"node": node, "levels": ["disabled", "hidden"], "models": rows}
+    return {"node": node, "levels": ["in_service", "disabled", "hidden", "unlisted"],
+            "models": rows}
 
 
 @pytest.fixture(scope="module")
@@ -3655,7 +3897,7 @@ def test_a_rule_without_a_table_row_is_listed_with_the_same_control(policy_run):
     assert 'data-node="alpha"' in panel
     assert 'data-model="%s"' % GHOST in panel
     assert 'data-level="disabled"' in panel
-    assert '<option value="">in service</option>' in panel
+    assert '<option value="in_service">in service</option>' in panel
     assert "2026-11-15 18:04" in panel          # since, as a date, not a raw ISO string
     # only the rules without a row: the offered models stay in the table
     assert DEEPSEEK not in panel
@@ -3683,11 +3925,12 @@ def test_without_a_key_the_page_calls_no_admin_endpoint(policy_run):
     assert "admin key" in policy_run["panel_without_key"]
 
 
-def test_in_betrieb_on_a_rule_without_a_row_clears_it_and_the_list_follows(policy_run):
-    """The way back: the same DELETE the table sends, then the tick re-reads the
-    admin view once — the rule is gone from the panel and the store."""
+def test_in_betrieb_on_a_rule_without_a_row_sets_it_and_the_list_follows(policy_run):
+    """The way back: the same POST the table sends (`level=in_service`), then the
+    tick re-reads the admin view once — the rule is gone from the panel because
+    the pair is back in service."""
     assert policy_run["change_requests"] == [
-        "DELETE /admin/nodes/alpha/models/" + GHOST,
+        "POST /admin/nodes/alpha/models/" + GHOST + "?level=in_service",
         "GET /healthz", "GET /stats", "GET /config",     # the tick that follows
         "GET /admin/nodes/alpha/models",                 # ... and its one re-read
         "GET /admin/nodes/beta/models",
@@ -4464,31 +4707,498 @@ def test_every_model_row_carries_a_padlock_above_the_name(rendered):
         assert "<svg viewBox=\"0 0 24 24\"" in cell
         assert "currentColor" in cell
         assert "<img" not in cell and "url(" not in cell and "href=" not in cell
-    # the badge still sits with the name it belongs to, and the title still
-    # carries the state of a truncated name (#19)
-    blocked = _model_cell_by_name(markup, "Qwen3.5-9B-oQ4e-mtp")
-    # Seit #139 ist das Abzeichen ein Zeichen, kein Kasten: 84 x 35 px im
-    # 100-px-Modellfeld war der Grund, und der Grund selbst steht jetzt im
-    # Tooltip statt nur das Wort „not routable".
-    assert '<span class="badge">not routable</span>' not in blocked
-    assert 'class="nrt tip" role="img"' in blocked
-    assert 'aria-label="not routable · ' in blocked
-    assert "not routable" in _model_cell_title(markup, "Qwen3.5-9B-oQ4e-mtp", "beta")
-    # Und das Gegenstueck: wo RIPPLE ausliefert, steht dasselbe Zeichen ohne
-    # Strich, in Gruen — rot allein saehe aus wie ein Fehler neben einem Nichts.
-    # dieselbe Regel wie `routableNow()` im Skript: `routable` wenn vorhanden,
-    # sonst die Ersatzrechnung `dispatch !== false and loaded`
-    def _routable(x):
-        if x.get("routable") is not None:
-            return x["routable"] is True
-        return x["dispatch"] is not False and x.get("loaded") is True
-    routable = [m for m in models if _routable(m["hosts"][0])]
-    assert routable, "die Fixture hat kein routbares Modell — dann prueft das nichts"
-    green = _model_cell_by_name(markup, routable[0]["id"])
-    assert 'class="nrt ok tip" role="img"' in green
-    assert 'aria-label="routable here' in green or 'aria-label="hier routbar' in green
-    # derselbe Kasten, nur ohne den Strich: `route` statt `route-off`
-    assert "M3 19a2" in green and "M4 19a2" not in green
+    # Seit #139 ist das Abzeichen ein Zeichen, kein Kasten; seit #243 ist das
+    # Zeichen die Stufe des Modells, die der Server rechnet (`models[].level`).
+    # Der Kasten ist weg, die Glyphe steht neben dem Schloss, und ein Modell
+    # ohne Stufe (`eligible: 0` — kein Knoten darf es tragen) trägt auch keine
+    # Glyphe: die Zelle erfindet keine.
+    assert '<span class="badge">not routable</span>' not in markup
+    many = _model_cell(markup, DEEPSEEK)                 # zwei Kopien
+    assert 'class="lvl tip" data-level="redundant" role="img"' in many
+    assert "M9 13a3 3 0 1 0 6 0a3 3 0 1 0 -6 0" in many  # der Verteiler (#254)
+    assert "M3 3l18 18" not in many                      # kein Strich
+    assert 'aria-label="' + _msg("level.redundant") + " · " in many
+    assert "M11 20a1" in many                              # der Fuß des Verteilers
+    # Ein Modell ohne Stufe: kein Zeichen, kein Etikett im Titel
+    none = _model_cell(markup, "Qwen3.5-9B-oQ4e-mtp")
+    assert 'class="lvl' not in none
+    assert _model_cell_title(markup, "Qwen3.5-9B-oQ4e-mtp", "beta") == "Qwen3.5-9B-oQ4e-mtp"
+
+
+# -- #242/#243: the model cell answers for the model, the node cell for the row
+SPLIT_MODEL = "Split-Model-Second-Host"    # loaded on the second row only
+SPLIT_OLD = "Split-Model-Without-The-Field"  # the same shape, older payload
+ALLOW_ONLY = "Not-Approved-For-This-Node"  # oMLX lists it, the pair is not approved
+UNLISTED = "Unlisted-Model"                # no node lists it any more
+PRELOAD = "Preloading-Model"               # cold, but `pp`: the load is in flight (#18)
+
+
+def _healthz_model_cell_badge() -> dict:
+    """The three shapes the live fleet showed on 2026-12-09 (#242).
+
+    `SPLIT_MODEL` is DeepSeek's shape: `alpha` stands first (the fleet
+    order), does not hold the model, `beta` serves it with three threads —
+    the model is resident once, so its level is `single`, and the cell spans
+    both rows: it has to read the model. `SPLIT_OLD` is the same payload from a
+    server before `level` — no level, no glyph. `ALLOW_ONLY` is the eight Qwen4
+    variants: `available: true, allowed: false, permitted: false` — oMLX lists
+    them, the pair is not approved, and the sentence must say that instead of
+    "this node does not offer the model". `UNLISTED` is the other door: the
+    node does not list it, while the pair is approved.
+    """
+    h = json.loads(json.dumps(_healthz()))
+    h["models"].extend([
+        {"id": SPLIT_MODEL, "lock": False, "lock_reason": None, "routable": True,
+         "level": "single", "resident": 1, "eligible": 2,
+         "hosts": [_resident("alpha", loaded=False, actual_size=None, type="llm",
+                             routable=False),
+                   _resident("beta", threads=3, type="llm", routable=True)]},
+        {"id": SPLIT_OLD, "lock": False, "lock_reason": None,
+         "hosts": [_resident("alpha", loaded=False, actual_size=None, type="llm"),
+                   _resident("beta", threads=3, type="llm")]},
+        {"id": ALLOW_ONLY, "lock": False, "lock_reason": None, "routable": False,
+         "level": None, "resident": 0, "eligible": 0,
+         "hosts": [_resident("beta", loaded=False, actual_size=None, type="llm",
+                             permitted=False, policy="unlisted", policy_source="store",
+                             dispatch=False, routable=False)]},
+        {"id": UNLISTED, "lock": False, "lock_reason": None, "routable": False,
+         "level": None, "resident": 0, "eligible": 0,
+         "hosts": [_resident("alpha", available=False, loaded=False,
+                             actual_size=None, permitted=True, dispatch=False,
+                             routable=False),
+                   _resident("beta", available=False, loaded=False,
+                             actual_size=None, permitted=True, dispatch=False,
+                             routable=False)]},
+        # the load is in flight while the weights are still missing (#18): the
+        # model has no copy yet (`cold`), and the row says what it is doing
+        {"id": PRELOAD, "lock": False, "lock_reason": None, "routable": False,
+         "level": "cold", "resident": 0, "eligible": 1,
+         "hosts": [_resident("alpha", loaded=False, actual_size=None, type="llm",
+                             phase="pp", routable=False)]},
+    ])
+    return h
+
+
+@pytest.fixture(scope="module")
+def model_cell_badge(tmp_path_factory) -> dict:
+    return _run_stub(tmp_path_factory.mktemp("dashboard-model-badge"),
+                     _stub_fixture(healthz=_healthz_model_cell_badge()))
+
+
+def test_the_model_cell_level_is_read_not_recomputed_from_the_rows(model_cell_badge):
+    """#242/#243: the cell spans the rows, so it answers for the model — and the
+    answer is `models[].level`, the server's derivation over the whole fleet.
+
+    The fixture keeps the order that produced the bug (#242): `alpha` stands
+    first and holds nothing, `beta` serves it with three threads. A view that
+    recomputed the level from the first row would paint `route-off` there; the
+    payload says `single`, and the cell shows one node. A payload without the
+    field gets no level at all — the page does not compute one.
+    """
+    markup = model_cell_badge["parts"]["models_expanded"]
+    # the fixture has to keep the order that produced the bug, or it proves nothing
+    rows = re.findall(r'data-key="%s\|([^"]+)"' % re.escape(SPLIT_MODEL), markup)
+    assert rows == ["alpha", "beta"], rows
+
+    cell = _model_cell_by_name(markup, SPLIT_MODEL)
+    assert 'class="lvl tip" data-level="single" role="img"' in cell
+    # `route`: beide Endpunkte, kein Verteiler, kein Strich (12.12.). Der Punkt,
+    # der hier von #243 bis zum 12.12. stand, war eine zweite Familie für einen
+    # Zustand, den die Route schon ausdrückt.
+    assert "M3 19a2" in cell and "M19 7a2" in cell
+    assert "M9 13a3 3 0 1 0 6 0a3 3 0 1 0 -6 0" not in cell  # kein Verteiler
+    assert "M3 3l18 18" not in cell           # kein Strich
+    # a level is no invented second state: the title carries it, not a claim
+    assert _model_cell_title(markup, SPLIT_MODEL, "alpha") == \
+        SPLIT_MODEL + " · " + _msg("level.single")
+
+    # the node that does not hold it keeps its own state: the dot in its row
+    first = _row_markup(markup, SPLIT_MODEL, "alpha")
+    second = _row_markup(markup, SPLIT_MODEL, "beta")
+    assert '<span class="dot off"' in first
+    assert '<span class="dot on"' in second
+
+    # an older payload carries no level — and the cell invents none
+    old = _model_cell_by_name(markup, SPLIT_OLD)
+    assert 'class="lvl' not in old
+    assert _model_cell_title(markup, SPLIT_OLD, "alpha") == SPLIT_OLD
+
+    # #18's fact — a load is in flight — is said by the node cell now: the model
+    # has no copy (`cold`), the row says what it is doing
+    preload = _model_cell_by_name(markup, PRELOAD)
+    assert 'class="lvl tip" data-level="cold" role="img"' in preload
+    assert _msg("models.host_serving") in html.unescape(
+        _row_markup(markup, PRELOAD, "alpha"))
+
+
+def test_the_node_cell_names_the_missing_approval_not_a_missing_model(model_cell_badge):
+    """#116/#243/#257: `permitted: false` and `available: false` are two doors,
+    and the node cell names the one that is shut.
+
+    `permitted: false` is not `available: false`: oMLX lists the model, the pair
+    is simply not approved (`policy: unlisted`). The old sentence — "this node
+    does not offer the model" — was wrong for the eight Qwen4 variants, and
+    since #243 the sentence is per (model, node) row instead of one for the cell.
+    """
+    markup = model_cell_badge["parts"]["models_expanded"]
+
+    def _sentence(model: str, host: str) -> str:
+        found = re.search(r'class="node-name tip" data-tip="([^"]*)"',
+                          _row_markup(markup, model, host))
+        assert found, (model, host)
+        return html.unescape(found.group(1))
+
+    unapproved = _sentence(ALLOW_ONLY, "beta")
+    # #257: the row that is not approved says so, and only so — the node is not
+    # the one that said no
+    assert _msg("models.host_unlisted") == unapproved.split("  Source:")[0], unapproved
+    assert "not approved" in unapproved, unapproved
+    assert "does not list the model" not in unapproved, unapproved
+
+    unlisted = _sentence(UNLISTED, "alpha")
+    assert "does not list the model" in unlisted, unlisted
+    assert "not approved" not in unlisted, unlisted
+
+    # both still carry their source: the sentence is never a bare claim
+    for text in (unapproved, unlisted):
+        assert "Source:" in text
+
+
+# -- #243: the ladder on the page — one glyph, seven labels, one order -------
+# One model per level, with the three numbers the server derives it from. The
+# fixture keeps `level`, `resident` and `eligible` in agreement the way
+# `placement.routing_level()` produces them; the page must read all three and
+# derive none of them.
+LEVEL_ROWS = [
+    # (id, level, resident, eligible, locked)
+    ("Ladder-Resilient", "resilient", 2, 2, True),
+    ("Ladder-Redundant", "redundant", 2, 2, False),
+    ("Ladder-Pinned", "pinned", 1, 2, True),
+    ("Ladder-Single", "single", 1, 2, False),
+    ("Ladder-Cold", "cold", 0, 2, False),
+    ("Ladder-Blocked", "blocked", 0, 1, False),
+    ("Ladder-No-Level", None, 0, 0, False),
+]
+
+
+def _healthz_ladder() -> dict:
+    h = json.loads(json.dumps(_healthz()))
+    h["models"] = []
+    for mid, level, resident, eligible, locked in LEVEL_ROWS:
+        rows = []
+        if resident >= 1:
+            rows.append(_resident("beta", lock=locked))
+        if resident >= 2:
+            rows.append(_resident("alpha", lock=locked))
+        if not rows:
+            # cold/blocked/none still have a row where the node lists the model
+            rows.append(_resident("beta", loaded=False, actual_size=None,
+                                  dispatch=level is not None, allowed=level is not None,
+                                  routable=False))
+        h["models"].append({"id": mid, "lock": locked, "lock_reason": None,
+                            "level": level, "resident": resident,
+                            "eligible": eligible, "hosts": rows})
+    return h
+
+
+@pytest.fixture(scope="module")
+def ladder(tmp_path_factory) -> dict:
+    return _run_stub(tmp_path_factory.mktemp("dashboard-ladder"),
+                     _stub_fixture(healthz=_healthz_ladder()))
+
+
+def _level_label(cell: str) -> str:
+    """The label the level glyph carries — read from `aria-label`, not guessed."""
+    found = re.search(r'class="lvl[^"]*" data-level="[^"]*" role="img" aria-label="([^"]*)"',
+                      cell)
+    assert found, cell
+    return html.unescape(found.group(1))
+
+
+def test_the_model_cell_paints_the_level_as_one_glyph(ladder):
+    """#243: two copies, one copy, none — three shapes out of the two Tabler
+    glyphs the page already carries. The level itself is read (`m.level`), and
+    `resident` only picks the picture."""
+    markup = ladder["parts"]["models_expanded"]
+
+    two = _model_cell_by_name(markup, "Ladder-Redundant")
+    assert 'class="lvl tip" data-level="redundant" role="img"' in two
+    assert "M9 13a3 3 0 1 0 6 0a3 3 0 1 0 -6 0" in two   # der Verteiler (#254)
+    assert "M3 3l18 18" not in two                      # kein Strich
+    assert _level_label(two).startswith(_msg("level.redundant"))
+
+    one = _model_cell_by_name(markup, "Ladder-Single")
+    assert 'data-level="single"' in one
+    # eine Kopie ist ein Weg, kein Verteiler — und kein Punkt (12.12.)
+    assert "M3 19a2" in one and "M19 7a2" in one
+    assert "M9 13a3 3 0 1 0 6 0a3 3 0 1 0 -6 0" not in one
+    assert "M3 3l18 18" not in one
+
+    none = _model_cell_by_name(markup, "Ladder-Cold")
+    assert 'data-level="cold"' in none
+    assert "M3 3l18 18" in none                          # route-off
+    assert _level_label(none).startswith(_msg("level.cold"))
+
+    # `level: null` (m = 0 — no node may carry it) is no level: no glyph, no
+    # label, and the title keeps the plain name
+    absent = _model_cell_by_name(markup, "Ladder-No-Level")
+    assert 'class="lvl' not in absent
+    assert _model_cell_title(markup, "Ladder-No-Level", "beta") == "Ladder-No-Level"
+
+    # the padlock keeps carrying protection: a locked level still has it
+    assert 'class="model-lock tip"' in two or 'class="model-lock tip"' in _model_cell_by_name(
+        markup, "Ladder-Resilient")
+
+
+def test_a_blocked_model_says_blocked_and_not_a_cold_start(ladder):
+    """#243/#247: `blocked` is `cold` with no door open — nothing resident and no
+    eligible node that can load it now. Same glyph (`route-off`, no copies), its
+    own label and its own sentence: the one thing that must not stand there is
+    "the first request pays a load"."""
+    markup = ladder["parts"]["models_expanded"]
+    cell = _model_cell_by_name(markup, "Ladder-Blocked")
+    assert 'class="lvl tip" data-level="blocked" role="img"' in cell
+    assert "M3 3l18 18" in cell                          # dieselbe route-off wie `cold`
+    label = _level_label(cell)
+    assert label.startswith(_msg("level.blocked"))
+    assert _msg("tip.level_blocked") in label
+    assert _msg("tip.level_cold") not in label
+    # the count is in the sentence, from `resident`/`eligible`
+    assert "0" in label and "1" in label
+    assert _model_cell_title(markup, "Ladder-Blocked", "beta") == \
+        "Ladder-Blocked · " + _msg("level.blocked")
+
+
+def test_the_ladder_orders_the_rows(ladder):
+    """#243: level first, then `loaded`, then the id.
+
+    `resilient` at the top is the point of the ladder — it is what an operator
+    wants to see first; `blocked` stands behind `cold` (neither has a copy, but
+    only `cold` can start one), and a model without a level stands last."""
+    markup = ladder["parts"]["models_expanded"]
+    ids = re.findall(r'<span class="model-name">([^<]+)</span>', markup)
+    assert ids == [row[0] for row in LEVEL_ROWS], ids
+
+
+# -- #243/#257: the sentence of the node cell, state by state ------------------
+NO_FIT = "No-Fit-Model"              # loadable false: passt nicht ohne Verdrängen
+NO_FORECAST = "No-Forecast-Model"    # loadable null: keine Prognose
+NOT_APPROVED = "Not-Approved-Model"  # policy unlisted → die fehlende Zulassung
+PAUSED = "Paused-Model"              # policy disabled → pausiert, aber zugelassen
+HIDDEN_MODEL = "Hidden-Model"        # policy hidden → ausgeblendet
+OLD_PAYLOAD = "Old-Payload-Model"    # kein `policy`: der gemeinsame Satz (#243)
+COLD_FITS = "Cold-But-Loadable"      # loadable true → der Kaltstart-Satz
+
+
+def _without_policy(**over) -> dict:
+    """A host row from before #257: `permitted` is there, `policy` is not."""
+    row = _resident("beta", **over)
+    row.pop("policy", None)
+    return row
+
+
+def _healthz_host_cell() -> dict:
+    h = json.loads(json.dumps(_healthz()))
+    h["models"] = [
+        {"id": NO_FIT, "lock": False, "lock_reason": None, "level": "blocked",
+         "resident": 0, "eligible": 1,
+         "hosts": [_resident("beta", loaded=False, actual_size=None,
+                             loadable=False, routable=False)]},
+        {"id": NO_FORECAST, "lock": False, "lock_reason": None, "level": "cold",
+         "resident": 0, "eligible": 1,
+         "hosts": [_resident("beta", loaded=False, actual_size=None,
+                             loadable=None, routable=False)]},
+        {"id": NOT_APPROVED, "lock": False, "lock_reason": None, "level": None,
+         "resident": 0, "eligible": 0,
+         "hosts": [_resident("beta", loaded=False, actual_size=None,
+                             permitted=False, policy="unlisted",
+                             policy_source="store", dispatch=False,
+                             routable=False)]},
+        {"id": PAUSED, "lock": False, "lock_reason": None, "level": None,
+         "resident": 0, "eligible": 0,
+         "hosts": [_resident("beta", loaded=False, actual_size=None,
+                             permitted=False, policy="disabled",
+                             policy_source="store", dispatch=False,
+                             routable=False)]},
+        {"id": HIDDEN_MODEL, "lock": False, "lock_reason": None, "level": None,
+         "resident": 0, "eligible": 0,
+         "hosts": [_resident("beta", loaded=False, actual_size=None,
+                             permitted=False, policy="hidden",
+                             policy_source="seed", dispatch=False,
+                             routable=False)]},
+        {"id": OLD_PAYLOAD, "lock": False, "lock_reason": None, "level": None,
+         "resident": 0, "eligible": 0,
+         "hosts": [_without_policy(loaded=False, actual_size=None,
+                                   permitted=False, dispatch=False,
+                                   routable=False)]},
+        {"id": COLD_FITS, "lock": False, "lock_reason": None, "level": "cold",
+         "resident": 0, "eligible": 1,
+         "hosts": [_resident("beta", loaded=False, actual_size=None,
+                             loadable=True, policy="in_service",
+                             policy_source="seed", permitted=True,
+                             routable=False)]},
+    ]
+    return h
+
+
+@pytest.fixture(scope="module")
+def host_cell(tmp_path_factory) -> dict:
+    return _run_stub(tmp_path_factory.mktemp("dashboard-host-cell"),
+                     _stub_fixture(healthz=_healthz_host_cell()))
+
+
+def _host_sentence(markup: str, model: str, host: str) -> str:
+    found = re.search(r'class="node-name tip" data-tip="([^"]*)"',
+                      _row_markup(markup, model, host))
+    assert found, (model, host)
+    return html.unescape(found.group(1))
+
+
+def test_loadable_false_and_no_forecast_are_two_sentences(host_cell):
+    """#243/#251: "would not fit" is a refusal, "no forecast" an open question.
+
+    The page must not fold them into one word, and it must not turn either into
+    the cold sentence — that is the sentence the 2026-12-09 measurement killed
+    ("the first request pays a cold start", which was the one thing that could
+    not happen)."""
+    markup = host_cell["parts"]["models_expanded"]
+    no_fit = _host_sentence(markup, NO_FIT, "beta")
+    no_forecast = _host_sentence(markup, NO_FORECAST, "beta")
+    assert no_fit != no_forecast
+    assert _msg("models.host_not_loadable") in no_fit
+    assert _msg("models.host_no_forecast") in no_forecast
+    assert _msg("models.host_no_forecast") not in no_fit
+    assert _msg("models.host_not_loadable") not in no_forecast
+    # neither claims a load the request could pay
+    for text in (no_fit, no_forecast):
+        assert _msg("models.nr_resident") not in text
+        assert "Source: /healthz → models[].hosts[].loadable" in text
+    # ... and where a cold load *can* start, the cold sentence stands
+    assert _msg("models.nr_resident") in _host_sentence(markup, COLD_FITS, "beta")
+
+
+def test_the_host_cell_says_one_sentence_per_state(host_cell):
+    """#257: one state per (node, model), one sentence per state.
+
+    `permitted: false` used to be two doors with two sentences (#256). Now it is
+    one state with four values, and the cell names the value that is in force:
+    `unlisted` is the missing approval, `disabled` and `hidden` are the
+    operator's own decisions. A payload from before #257 carries no `policy` and
+    keeps the combined sentence of #243 instead of guessing at a state.
+    """
+    markup = host_cell["parts"]["models_expanded"]
+    unlisted = _host_sentence(markup, NOT_APPROVED, "beta")
+    paused = _host_sentence(markup, PAUSED, "beta")
+    hidden = _host_sentence(markup, HIDDEN_MODEL, "beta")
+    old = _host_sentence(markup, OLD_PAYLOAD, "beta")
+    assert len({unlisted, paused, hidden}) == 3
+    assert _msg("models.host_unlisted") == unlisted.split("  Source:")[0]
+    assert _msg("models.host_disabled") == paused.split("  Source:")[0]
+    assert _msg("models.host_hidden") == hidden.split("  Source:")[0]
+    # each names the field it read — the state, and where the state comes from
+    for text in (unlisted, paused, hidden):
+        assert "Source: /healthz → models[].hosts[].policy, policy_source" in text, text
+        assert "does not list the model" not in text
+    # ... and no sentence is another state's sentence
+    for a, b in ((unlisted, paused), (unlisted, hidden), (paused, hidden)):
+        assert a.split("  Source:")[0] not in b
+    # the payload without `policy`: the id of #243, no state claimed — and the
+    # sentence no longer names a second list that does not exist any more
+    assert _msg("models.host_not_permitted") == old.split("  Source:")[0]
+    assert "Source: /healthz → models[].hosts[].permitted, policy" in old
+    assert "allow-list" not in old
+
+
+def test_no_allow_button_is_left_anywhere(host_cell, rendered, js, page):
+    """#257: the second control is gone — one select, four states, no button.
+
+    #256 had a select **and** a button per row (eleven buttons on one screen),
+    and the button forced the order "first in service, then take it off the
+    list". The allow-list is no longer a second mechanism, so nothing of it
+    survives: no markup, no handler, no route, no catalog id.
+    """
+    for part in ("models_expanded", "models_admin", "models_policy"):
+        markup = host_cell["parts"][part]
+        assert 'class="allow-act' not in markup, part
+    # the same on the plain fixture, which has a row for every state of #256
+    for part, markup in rendered["parts"].items():
+        if not isinstance(markup, str):
+            continue
+        assert 'class="allow-act' not in markup, part
+    # and in the page's own code: no handler, no path, no label
+    for gone in ("modelAllow", "allowPath", "allowTip", "allowControl",
+                 "models.allow_grant", "models.allow_revoke", "models.allow_added",
+                 "models.allow_removed", "models.allow_failed", "models.allow_aria",
+                 "models.host_allow_denied", "models.host_policy_denied"):
+        assert gone not in js, gone
+    assert ".allow-act" not in _css_text()
+    assert 'data-act="grant"' not in page and 'data-act="revoke"' not in page
+
+
+def _css_text() -> str:
+    return (ROOT / "ripple" / "static" / "dashboard.css").read_text(encoding="utf-8")
+
+
+def test_only_an_unapproved_row_is_the_quiet_grey(host_cell, css):
+    """#257: amber is `cold`'s colour and means a load could still happen.
+
+    "Not approved" is the opposite: nothing will happen. That row — and only
+    that one — takes the `off` class, the stylesheet dims it to `--fg-3`, and
+    the rule stands after `tr.dim` so that a row which is both is the quieter of
+    the two. `disabled` and `hidden` are decisions about an approved model, so
+    they keep the ordinary dimming.
+    """
+    markup = host_cell["parts"]["models_expanded"]
+
+    def _classes(model: str) -> str:
+        start = markup.index('data-key="%s|beta"' % model)
+        tag = markup[markup.rindex("<tr", 0, start):start]
+        found = re.search(r'class="([^"]*)"', tag)
+        assert found, tag
+        return found[1]
+
+    assert _classes(NOT_APPROVED).split() == ["group-start", "dim", "off"]
+    assert "off" not in _classes(PAUSED).split()
+    assert "off" not in _classes(HIDDEN_MODEL).split()
+    # a row that is only not loaded keeps its own dimming and no `off`
+    assert _classes(COLD_FITS).split() == ["group-start", "dim"]
+    rule = _rule(css, "tr.off td")
+    assert "color:var(--fg-3)" in rule
+    assert "var(--warn" not in rule and "var(--maint" not in rule
+    # the ordering: `tr.off` is written after `tr.dim`, and dims the model cell too
+    assert css.index("tr.dim td{") < css.index("tr.off td{")
+    assert "color:var(--fg-3)" in _rule(css, "tr.off .model-cell")
+
+
+def test_the_manual_names_the_four_states():
+    """#257: one state with four values is a manual chapter, not a code comment.
+
+    §5.2 is where the operator reads the Node column; §6.2 is where the policy
+    chapter lives. Both must name the four states, both must say that a model
+    starts in `not approved` (the protection that replaced the second list), and
+    §5.2 must keep the row colour rule: grey, never the amber of `cold`.
+    """
+    manual = (ROOT / "docs" / "manual-en.md").read_text(encoding="utf-8")
+    models = manual[manual.index("### 5.2 The Models tab"):manual.index("### 5.3 The Threads tab")]
+    policy = manual[manual.index("### 6.2 Model policy"):manual.index("### 6.3 Calibration")]
+    for part in (models, policy):
+        assert "policy" in part
+        for word in ("`in service`", "`disabled`", "`hidden`", "`not approved`"):
+            assert word in part, (word, part[:60])
+        # the starting state, and why it is the protection
+        assert "not approved" in part
+    # the two doors and the whitelist are gone; seed and store are what is left
+    assert "two doors" not in models.lower()
+    assert "whitelist" not in models.lower()
+    assert "seed" in models and "store" in models
+    assert "453.6 GB" in models
+    assert "erlauben" not in models                    # English, not German
+    # the row colour, and that it is not the amber of `cold`
+    assert "grey" in models and "amber" in models
+    assert "6.2" in models
+    # §6.2 names the control and the one write route, and keeps the doctor note
+    assert "one control" in policy
+    assert "ripple doctor" in policy
 
 
 def test_the_open_padlock_is_neutral_and_the_closed_one_is_the_refusal_colour(css,
@@ -11109,9 +11819,15 @@ def test_below_seven_hundred_pixels_the_model_table_is_a_block_per_model(css):
 
 def test_the_model_table_above_the_breakpoint_is_what_it_was(css, js):
     """Ab 1440 px bleibt die Tabelle eine Tabelle: acht Spalten, 840 px Sockel,
-    Modellspalte als Rest. Gemessen vor und nach der Änderung an derselben
-    Instanz (1440 × 1000): Tabelle 1374 px, Spalten 634 · 108 · 108 · 104 · 96 ·
-    100 · 122 · 102, Modellzelle 634 px — in beiden Fassungen gleich."""
+    Modellspalte als Rest.
+
+    Die Knotenspalte ist am 12.12.2026 von 108 auf 156 px gewachsen und die
+    Spalte „geladen" von 108 auf 80: das Policy-Auswahlfeld schnitt in dreizehn
+    von sechzehn Sprachen ab (Ungarisch braucht 138 px für „nincs
+    engedélyezve", die Zelle gab 90 her), und auf dem Telefon fiel es nicht auf,
+    weil die Tabelle dort zu Karten wird. Die 48 px kommen zur Hälfte aus
+    „geladen" (Kopf 56 px im längsten Katalog, Zelle höchstens 28) und zur
+    Hälfte aus der Modellspalte, die `auto` ist."""
     assert re.search(r"#models table\{min-width:840px\}", css)
     # Der Sockel steht nicht in der 700-px-Regel, sondern in den Grundregeln:
     # sonst gälte er nur noch auf dem Telefon.
@@ -11119,7 +11835,7 @@ def test_the_model_table_above_the_breakpoint_is_what_it_was(css, js):
     assert block
     assert "840px" not in block[1]
     cols = re.findall(r'<col style="width:(\d+)px">', js)
-    assert cols == ["108", "108", "104", "96", "100", "122", "102"], cols
+    assert cols == ["156", "80", "104", "96", "100", "122", "102"], cols
     assert '<col style="width:auto">' in js
 
 
@@ -11448,3 +12164,320 @@ def test_the_model_appears_once_when_a_host_carries_members(tmp_path):
     keys = re.findall(r'data-key="' + re.escape(DEEPSEEK) + r'\|([^"]*)"', models)
     assert keys == ["alpha", "beta"], keys
     assert ">192.0.2.21:8000<" not in models
+
+
+# ── a load RIPPLE did not start (issue #249) ────────────────────────────────
+# Measured 10.12.2026, 09:06–09:09 on alpha: three admin calls unloaded two
+# models and loaded a third through oMLX's own admin API — the web UI, the
+# menubar, a script with the main key. None of it passed through RIPPLE, which
+# logged `loading_external … source=omlx` and had nothing to say on the page.
+# `hosts[].load` is that record in the operator's terms: `foreign: true` means
+# the load is in no RIPPLE lock and behind no RIPPLE decision, and the banner
+# says so while it runs. It is not an alarm: the operator is not at fault.
+GLM = "GLM-5.3-Flash-oQ4e-mtp"
+GLM_BYTES = 402_690_000_000
+FOREIGN_LOAD = {"model": GLM, "source": "omlx", "foreign": True,
+                "size_gb": 402.69, "started_at": FROZEN - 120, "eta_s": 300.0}
+
+
+async def test_a_load_omlx_started_is_in_healthz(stub_factory, ripple_factory):
+    """Acceptance (b), the data half: a foreign load is a fact on the host row.
+
+    The node reports `is_loading` for a model RIPPLE never asked for — the
+    `/v1/models/status` signal `_note_external_load()` reads
+    (`ripple/hosts.py:1652`). `/healthz → hosts[].load` has to name the load,
+    its origin and its size; `loading` stays the record the card counts down.
+    """
+    a = stub_factory(models=[StubModel(id=GLM, estimated_size=GLM_BYTES)])
+    harness = await ripple_factory(make_config([
+        host_config("A", a.url, node_id=a.state.node_id)]))
+    host = harness.host("A")
+
+    a.state.start_load(GLM)          # oMLX loads it; RIPPLE only watches
+    await host.refresh()
+
+    row = host_row(await harness.healthz(), "A")
+    assert row["load"]["model"] == GLM
+    assert row["load"]["source"] == "omlx"
+    assert row["load"]["foreign"] is True
+    assert row["load"]["size_gb"] == pytest.approx(402.69, abs=0.01)
+    assert row["load"]["started_at"] is not None
+    # `loading` is unchanged: the node card's countdown still reads it.
+    assert row["loading"]["model"] == GLM
+
+
+async def test_ripples_own_preload_is_not_a_foreign_load(stub_factory,
+                                                         ripple_factory, tmp_path):
+    """Counter-test: `source: preload` is our own load and gets no banner.
+
+    The preload is the lock being paid (§5.2.2) — RIPPLE started it, so the
+    page must not read it as something that arrived behind its back.
+    """
+    a = stub_factory(models=[StubModel(id=GLM, estimated_size=GLM_BYTES)])
+    harness = await ripple_factory(make_config([
+        host_config("A", a.url, node_id=a.state.node_id)]))
+    host = harness.host("A")
+
+    host.begin_loading(GLM, size_gb=402.69, eta_seconds=120.0, source="preload")
+    row = host_row(await harness.healthz(), "A")
+    assert row["load"]["source"] == "preload"
+    assert row["load"]["foreign"] is False
+
+    data = _stub_fixture()
+    data["foreign"] = {"preload": [{"host": "alpha", "load": row["load"]}]}
+    out = _run_stub(tmp_path, data)
+    assert out["parts"]["banners_preload"] == ""
+
+
+def test_every_node_with_a_foreign_load_gets_its_own_line(tmp_path):
+    """One banner per host, not one for the fleet.
+
+    `renderBanners` builds a sentence per host row from `hosts[].load`; a single
+    banner naming only the largest load would hide the second one on a fleet
+    that is, by definition, more than one machine.
+    """
+    second = dict(FOREIGN_LOAD, model="Qwen4-35B-A3B-oQ5h-mtp", size_gb=40.05)
+    data = _stub_fixture()
+    data["foreign"] = {"two": [{"host": "alpha", "load": FOREIGN_LOAD},
+                               {"host": "beta", "load": second}]}
+    out = _run_stub(tmp_path, data)
+    banners = out["parts"]["banners_two"]
+    assert banners.count('<div class="banner">') == 2, banners
+
+
+def test_the_foreign_load_banner_names_the_model_its_size_and_its_age(tmp_path):
+    """The sentence says what the operator has to know, and it is the catalog's.
+
+    `models.foreign_load` is reported with this branch and lands in the sixteen
+    catalogs afterwards, so until then `t()` falls back to the id and there is
+    no sentence to read — the test says that instead of inventing the English
+    text here (a second copy of the sentence would be a second source of truth).
+    """
+    sentence = _en().get("models.foreign_load")
+    if sentence is None:
+        pytest.skip("models.foreign_load is not in the catalogs yet (issue #249)")
+
+    data = _stub_fixture()
+    data["foreign"] = {"foreign": [{"host": "alpha", "load": FOREIGN_LOAD}]}
+    out = _run_stub(tmp_path, data)
+    text = html.unescape(re.sub(r"<[^>]+>", "", out["parts"]["banners_foreign"]))
+    # model, size, host and age are the four facts the sentence carries
+    assert GLM in text, text
+    assert "402.7 GB" in text, text
+    assert "alpha" in text, text
+    assert "2 min ago" in text, text
+    assert "did not start this load" in text, text
+
+# ── the routing ladder in /healthz (issue #243) ─────────────────────────────
+# Two measured numbers per model — how many nodes hold the weights, how many
+# may carry them — plus the lock, and the level they imply. The labels
+# themselves are pinned in `tests/test_placement.py` (one test per label); the
+# four cases here pin how `/healthz` *counts* the numbers, that `loadable` is
+# the host's own tri-state and not a second arithmetic, and that the older
+# fields keep their old meaning beside the new ones.
+LADDER = "Ladder-70B-oQ4"
+LADDER_SIZE = 70_000_000_000
+
+
+def _ladder_cfg(tmp_path, hosts):
+    """A config whose operator stores point into `tmp_path` (never `~/.ripple`)."""
+    cfg = make_config(hosts)
+    cfg.placement = PlacementConfig(model_policy_file=str(tmp_path / "models.yaml"),
+                                    maintenance_file=str(tmp_path / "maintenance.yaml"))
+    return cfg
+
+
+def _ladder_row(health: dict, model: str) -> dict:
+    return next(m for m in health["models"] if m["id"] == model)
+
+
+def _ladder_cell(health: dict, model: str, host: str) -> dict:
+    return next(h for h in _ladder_row(health, model)["hosts"] if h["host"] == host)
+
+
+async def test_one_resident_of_two_eligible_reads_as_single(stub_factory,
+                                                           ripple_factory, tmp_path):
+    """Acceptance (a): a node that holds the model, a node that only lists it.
+
+    `eligible` is what the fleet *may* carry — the second node is enabled, in
+    the pool, its list is readable and the model is in it — and `resident` is
+    the subset that holds the weights now. One of two, unlocked: `single`. The
+    two new doors sit beside the old fields and change none of them: `policy`
+    is the one state of the pair (issue #257; both nodes have no seed, so it is
+    `in_service`), `dispatch` the cold-load-included question, `routable` the
+    residency one.
+    """
+    a = stub_factory(models=[StubModel(id=LADDER, loaded=True,
+                                       estimated_size=LADDER_SIZE)])
+    b = stub_factory(models=[StubModel(id=LADDER, loaded=False,
+                                       estimated_size=LADDER_SIZE)])
+    harness = await ripple_factory(_ladder_cfg(tmp_path, [
+        host_config("A", a.url, node_id=a.state.node_id),
+        host_config("B", b.url, node_id=b.state.node_id),
+    ]))
+
+    health = await harness.healthz()
+    row = _ladder_row(health, LADDER)
+    assert (row["resident"], row["eligible"]) == (1, 2)
+    assert row["level"] == "single" and row["lock"] is False
+
+    cold = _ladder_cell(health, LADDER, "B")
+    assert cold["loaded"] is False and cold["routable"] is False
+    assert cold["permitted"] is True          # the node may carry it, it is cold
+    assert cold["policy"] == "in_service" and cold["dispatch"] is True  # unchanged
+    assert cold["loadable"] is True           # 70 GB against a 463 GB target
+    warm = _ladder_cell(health, LADDER, "A")
+    assert warm["loaded"] is True and warm["routable"] is True
+
+
+async def test_loadable_is_null_when_the_guard_is_off(stub_factory, ripple_factory,
+                                                     tmp_path):
+    """Acceptance (b): guard off is `null`, never `true`.
+
+    `docs/routing-state.md`: oMLX checks nothing before loading when the guard
+    is off, so the question is *unanswered*. `preload_forecast()` folds that
+    into `([], None)` for its two callers; the payload reads `loadable()` and
+    keeps the distinction. The cell must carry the host's answer, not a second
+    arithmetic that would call a guardless node loadable.
+    """
+    guardless = stub_factory(models=[StubModel(id=LADDER, loaded=True,
+                                              estimated_size=LADDER_SIZE),
+                                    StubModel(id="Next-20B-oQ4", estimated_size=20_000_000_000)])
+    guardless.state.final_ceiling = 0         # the node reports no ceiling
+    (tmp_path / "guardless").mkdir()
+    harness = await ripple_factory(_ladder_cfg(tmp_path / "guardless", [
+        host_config("A", guardless.url, node_id=guardless.state.node_id),
+    ]))
+    host = harness.host("A")
+    assert host.guard_enabled is False
+
+    cell = _ladder_cell(await harness.healthz(), "Next-20B-oQ4", "A")
+    assert cell["loadable"] is None           # not a yes, and not a no
+    assert host.loadable("Next-20B-oQ4") is None
+    # The collapse the preload path reads stays exactly as it was (#251).
+    assert host.preload_forecast("Next-20B-oQ4") == ([], None)
+
+
+async def test_a_disabled_node_with_a_resident_copy_does_not_count(
+        stub_factory, ripple_factory, tmp_path):
+    """Acceptance (c): a copy that serves nothing is not a copy the operator has.
+
+    Both nodes hold the weights, so the per-host fact is `routable` on both —
+    but B is switched off, so it counts as neither `eligible` nor `resident`.
+    Counting it would paint a fleet that can survive the loss of a node when
+    only one node is reachable.
+    """
+    a = stub_factory(models=[StubModel(id=LADDER, loaded=True,
+                                       estimated_size=LADDER_SIZE)])
+    b = stub_factory(models=[StubModel(id=LADDER, loaded=True,
+                                       estimated_size=LADDER_SIZE)])
+    harness = await ripple_factory(_ladder_cfg(tmp_path, [
+        host_config("A", a.url, node_id=a.state.node_id),
+        host_config("B", b.url, node_id=b.state.node_id),
+    ]))
+    assert _ladder_row(await harness.healthz(), LADDER)["resident"] == 2
+
+    harness.host("B").cfg.enabled = False     # the operator took the node out
+    health = await harness.healthz()
+    row = _ladder_row(health, LADDER)
+
+    assert harness.host("B").model_routable(LADDER) is True   # its copy is there
+    assert harness.host("B").in_pool is False
+    assert (row["resident"], row["eligible"]) == (1, 1)
+    assert row["level"] == "single"
+
+
+async def test_an_unreadable_model_list_is_not_eligible(stub_factory, ripple_factory,
+                                                        tmp_path):
+    """Acceptance (d): a list that could not be read is unknown, not absent.
+
+    B answers `/health` but refuses its model list (issue #53). Counting it as
+    eligible would put a guess into the level; counting its silence as "does
+    not carry it" would be the same guess with the other sign. It simply takes
+    no part, so the ladder reads what is actually known: one node, one copy.
+    """
+    a = stub_factory(models=[StubModel(id=LADDER, loaded=True,
+                                       estimated_size=LADDER_SIZE)])
+    b = stub_factory(models=[StubModel(id=LADDER, loaded=True,
+                                       estimated_size=LADDER_SIZE)],
+                     models_status_code=401)
+    harness = await ripple_factory(_ladder_cfg(tmp_path, [
+        host_config("A", a.url, node_id=a.state.node_id),
+        host_config("B", b.url, node_id=b.state.node_id),
+    ]))
+
+    assert harness.host("B").model_list_unreadable is True
+    health = await harness.healthz()
+    row = _ladder_row(health, LADDER)
+    assert (row["resident"], row["eligible"]) == (1, 1)
+    assert row["level"] == "single"
+
+
+async def test_nothing_resident_and_nothing_loadable_reads_as_blocked(
+        stub_factory, ripple_factory, tmp_path):
+    """Acceptance (e): n = 0 and no eligible node can load it — `blocked`.
+
+    The state measured on the real fleet 2026-12-12 (`GLM-5.2-oQ4` n=0 m=1,
+    `Qwen3.5-122B-A10B-4bit` n=0 m=2, `loadable: false` on every eligible
+    host). `cold` promised that "the first request pays a load"; here the load
+    cannot happen at all, because the model is larger than the node's admission
+    target and nothing on it may be evicted. `/healthz` has to read that from
+    the host's own forecast — the same `loadable` cell it already publishes —
+    and not from a second arithmetic.
+    """
+    a = stub_factory(models=[StubModel(id=LADDER, loaded=False,
+                                       estimated_size=LADDER_SIZE)])
+    a.state.final_ceiling = 60_000_000_000   # 70 GB against a 57 GB target
+    (tmp_path / "blocked").mkdir()
+    harness = await ripple_factory(_ladder_cfg(tmp_path / "blocked", [
+        host_config("A", a.url, node_id=a.state.node_id),
+    ]))
+
+    health = await harness.healthz()
+    row = _ladder_row(health, LADDER)
+    assert (row["resident"], row["eligible"]) == (0, 1)
+    assert _ladder_cell(health, LADDER, "A")["loadable"] is False
+    assert row["level"] == "blocked"
+
+
+async def test_a_guardless_node_is_cold_and_never_blocked(stub_factory, ripple_factory,
+                                                          tmp_path):
+    """The counter-test: guard off is `null`, and `null` must not read `blocked`.
+
+    Same model, same cold node — only the ceiling is missing, so oMLX checks
+    nothing before loading and the question is *unanswered*. Turning that into
+    `blocked` would paint a fleet that cannot serve a model it in fact can, and
+    unknown is not a no anywhere else in this ladder either.
+    """
+    a = stub_factory(models=[StubModel(id=LADDER, loaded=False,
+                                       estimated_size=LADDER_SIZE)])
+    a.state.final_ceiling = 0
+    (tmp_path / "guardless-blocked").mkdir()
+    harness = await ripple_factory(_ladder_cfg(tmp_path / "guardless-blocked", [
+        host_config("A", a.url, node_id=a.state.node_id),
+    ]))
+
+    health = await harness.healthz()
+    row = _ladder_row(health, LADDER)
+    assert (row["resident"], row["eligible"]) == (0, 1)
+    assert _ladder_cell(health, LADDER, "A")["loadable"] is None
+    assert row["level"] == "cold"
+
+
+
+def test_the_actual_column_names_its_currency(dist_model_share, js):
+    """#258: "Ist" said nothing about what it is a share of.
+
+    Measured on the live page 2026-12-12: the fleet block read "Ist 50,0 %" next
+    to "Anfragen 116 / 6". Both were right — 3 : 3 thread slots is 50 %, and the
+    requests are a different currency — and nothing on the row said so. The
+    number stays; the header now carries the denominator, and it follows the
+    block's key (`slots`, `requests`, `work`).
+    """
+    assert "const actualHead = key =>" in js
+    assert "dist.unit_slots" in js and "dist.unit_work" in js
+    # the requests key reuses the word the request column already uses
+    assert "'dist.th_req'" in js
+    for code, cat in _catalogs().items():
+        assert cat.get("dist.unit_slots"), code
+        assert cat.get("dist.unit_work"), code

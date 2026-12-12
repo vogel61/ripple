@@ -33,7 +33,10 @@ out of the way, and a **locked or pinned** model is preloaded as soon as its nod
 is healthy (§5.2.2) — the lock is a promise of residency, so RIPPLE pays it
 without waiting for a request, displacing an idle unlocked model if that is what
 it takes, but never a model that is serving. Nothing else asks oMLX to load or
-unload anything. What it does own is *routing state* — which
+unload anything. RIPPLE is not the only door, though: oMLX has an admin API of its
+own — its web UI, its menubar, a script with the main key — and a load or unload
+started there never passes through RIPPLE at all. RIPPLE only watches that happen,
+and the page says so while it runs (§5.2.1). What it does own is *routing state* — which
 conversation lives where, which (node, model) pair is switched off, which machine
 is in maintenance — and it keeps that state in its own files under `~/.ripple/`,
 never in oMLX's settings. If RIPPLE is stopped, the nodes keep serving on their own
@@ -70,7 +73,7 @@ pressing Enter takes it.
 |---|---|---|
 | **Port** | Where the proxy listens. If the port is taken, `init` names the process holding it and offers the next free one. A port outside 8010–8099 is accepted but named with its consequence (the dashboard, `ripple doctor` and `ripple start` follow it) and confirmed once, default no — the range is documented, not enforced, and a typo like `8199` for `8099` should not pass as a decision. | `8010` |
 | **Use these nodes?** | Whether the discovered addresses become the fleet. Without `--host`, `init` probes exactly one address, `http://127.0.0.1:8000`; a network sweep is a separate command (`ripple discover --scan …`). | yes |
-| **Name, weight, models** (per node) | The name is the stable key for thread slots, affinity and every log line — pick something you will recognise. A node typed at the address question gets a suggestion (`local` for loopback, otherwise `node-…` from its `node_id`), and an empty answer keeps it. The weight is the target share of new threads: `3` and `2` mean 60 % / 40 %. The question takes whole numbers 1–20 and asks again on anything else — `abc`, `1.5`, `0` and `21` each get their own sentence instead of being silently replaced by the default; the configuration file itself accepts any positive float, so a hand-edited `1.5` stays valid. An empty answer takes the chat-capable models (`model_type` `llm`, `vlm`, …) and `init` names the utility engines it left out (`markitdown`, `embedding`); answer `all` to keep the list empty — *everything this node offers*, utility engines included — and a written list is an allow-list, written exactly as typed, that freezes today's fleet. The type is the node's own declaration and not always what an operator would call a chat model — a speculative-decoding draft model (`…-drafter`) is declared `llm`; name it out or hide it with the policy (§6.2). | `local`, `1`, empty |
+| **Name, weight, models** (per node) | The name is the stable key for thread slots, affinity and every log line — pick something you will recognise. A node typed at the address question gets a suggestion (`local` for loopback, otherwise `node-…` from its `node_id`), and an empty answer keeps it. The weight is the target share of new threads: `3` and `2` mean 60 % / 40 %. The question takes whole numbers 1–20 and asks again on anything else — `abc`, `1.5`, `0` and `21` each get their own sentence instead of being silently replaced by the default; the configuration file itself accepts any positive float, so a hand-edited `1.5` stays valid. An empty answer takes the chat-capable models (`model_type` `llm`, `vlm`, …) and `init` names the utility engines it left out (`markitdown`, `embedding`); answer `all` to keep the list empty — *everything this node offers*, utility engines included — and a written list is the node's seed (`hosts.<n>.models`), written exactly as typed, that freezes today's fleet — anything it does not name stays `not approved` (§5.2.4). The type is the node's own declaration and not always what an operator would call a chat model — a speculative-decoding draft model (`…-drafter`) is declared `llm`; name it out or hide it with the policy (§6.2). | `local`, `1`, empty |
 | **Site name and networks** | Where the machine stands — a room, a building, a city — and the networks (CIDR) that belong to it. The site is checked against the address a node is actually reached through, by `doctor` and on the fleet card. A blank name means *no site*, and nothing is checked. | `local`, derived from the default route |
 | **Scan the networks?** | Offered right after the networks, default **no** (a sweep is traffic on someone else's network). `y` sweeps every CIDR for oMLX on port 8000 and asks each node it finds name, weight and models; a node already in the fleet is skipped by `node_id`. |
 | **The oMLX key** (per node) | Asked **before** the node list (issue #180), so the discovery line can carry the model count it actually read; taken from `$OMLX_API_KEY`, from `~/.omlx/api_key.txt` if it is there, or typed (not echoed). The first answer is the fleet default: every further node is asked `same oMLX key as node 1?`, because a fleet of clones is the normal case. A node that answers `401` with the key it was given is asked once more for its own — machines each with their own `~/.omlx/api_key.txt` are just as normal — and a key that differs is written as `hosts.<name>.api_key_file` — the value itself goes to `~/.ripple/secrets.yaml` (mode 0600), so the configuration can be shared without the keys in it (`ripple doctor` says `OK secrets` when that holds). An empty answer is valid and means read-only: the node then answers `401` on its model list, and RIPPLE can route but not see what the node carries. | the key if found |
@@ -300,21 +303,33 @@ cell has two lines:
 
 ```
 3 / 8
-target 60 % · 16 %
+target 60 %
 ```
 
 The first line is the slots in use against `max_threads` — how many conversations hold
-a slot on this node right now. The second is the comparison the optimizer works from:
-the **target share** from the node's weight (`3` and `2` mean 60 % / 40 %) on the left,
-the **relative load** on the right, as a bare number. Read them together: the target is
-the intention, the load is the reality. A node well below its target with a low load is
-doing its share comfortably; a node at its target with a load near 100 % has nothing
-left for the streams it carries. A `—` instead of a number means *not measured yet*,
-not zero load: without a measurement nothing is being said about the machine. The word
-"load" is not on the card — it is in the tooltip of the cell, with the definition and
-the field it comes from (`/healthz → hosts[].relative_load`). Two percentage figures
-and no room for two words in sixteen languages is the trade the design made; the
-reasoning is in `docs/dashboard-design.md`.
+a slot on this node right now. The second is the **target share** from the node's weight
+(`3` and `2` mean 60 % / 40 %): an intention, not a measurement, and a property of the
+node rather than of a model.
+
+The **relative load** is the other half of the comparison and it is **not on the card** —
+it is the cell's tooltip, in a sentence of its own:
+
+```
+Load 16 % — it is losing 16 % of its single-stream speed right now; 0 % means it runs at full speed.
+```
+
+That number is not a percentage of capacity: it is the share of the node's **own
+single-stream rate** that is gone right now (`1 − current rate / solo rate`, from
+`/healthz → hosts[].relative_load`). `0 %` means the node still answers at the speed one
+stream alone would get; the figure rises as the streams it carries share the machine, so
+a node at its target with a load near 100 % has nothing left for the streams it carries.
+Read the two together: the target is the intention, the load is the reality; a node well
+below its target with a low load is doing its share comfortably. When the load was never
+measured the sentence says so — `Load not measured` — because without a measurement
+nothing is being said about the machine, and `0 %` would say something. The two figures
+used to stand side by side in the sub-label, and they read as target-versus-actual of one
+quantity although they are two; `#224` moved the load into the sentence, where it is
+explained where it is read. The reasoning is in `docs/dashboard-design.md`.
 
 **One log line per move.** A move is an event, not noise, so it is logged at `warning`:
 
@@ -534,8 +549,8 @@ warning on the page.
   an estimate of the remaining time;
 - six **metrics** of equal width: `inflight` against `max_inflight` (and the
   threshold from which new threads spill to another node), `thread slots` against
-  `max_threads` — with the node's target share and its **relative load** on the
-  second line of that cell, the number the optimizer decides on (§4.3) — `curve`,
+  `max_threads` — with the node's target share on the second line of that cell and its
+  **relative load** in the cell's sentence, the number the optimizer decides on (§4.3) — `curve`,
   the concurrency levels this node has a measured decode rate for (`1–4`, `1, 3`, or
   `—` for none), which is where the lookup starts; a level that is not there is
   interpolated, saturated or clamped, never a refusal (§4.2) —
@@ -896,8 +911,8 @@ not a node the model is served from.
 
 | Column | Meaning |
 |---|---|
-| **Model** | The model id, spanning its rows. A padlock sits above it (§5.2.1); a struck-through route (`route-off`) appears when that node cannot serve the model **right now** — hovering or tapping it names the reason: either RIPPLE would not dispatch to it at all, or the model is listed but not loaded, so the first request would pay a cold load. A **type chip** on the model row says what the model is — `llm`, `embedding`, `reranker` — in the node's own word. There is no chip when no node labelled it; the value is `""`, not a guess at `llm`. |
-| **Node** | The node, and the model policy field (`in service` / `disabled` / `hidden`). |
+| **Model** | The model id, spanning its rows. A padlock sits above it (§5.2.1) and a level glyph stands before it — the padlock says whether RIPPLE may take the memory away, the glyph says how many nodes hold the model. A **type chip** on the model row says what the model is — `llm`, `embedding`, `reranker` — in the node's own word. There is no chip when no node labelled it; the value is `""`, not a guess at `llm`. |
+| **Node** | The node and the model policy field (`in service` / `disabled` / `hidden` / `not approved`, §6.2) — one control, four target states, and the only control in the row. A sentence in the cell says what this node does with the model right now — `serving here` while a request is running, `resident here` while the weights sit in memory, `listed but not loaded` (the first request pays a load), `not loadable: …` with the reason, `not approved` when neither a rule nor the seed names the model for this node, `paused` when you disabled it, `hidden` when you hid it. Those are different sentences on purpose: one names the memory, one names RIPPLE's missing approval, two name your own decision. |
 | **Loaded** | A filled dot when the model is resident on that node. It blinks orange during prefill and green while tokens stream, so you can see what a node is doing *now* without reading the log. |
 | **tok/s** | The rate oMLX reports for *this model on this node*, smoothed by RIPPLE — and a dash until the first request has measured one. The calibrated capacity from `config.yaml` is a property of the *machine*, not of the model, so it lives in the tooltip (labelled as such) and never in the cell. A falling number under parallel load is normal; "not measured yet" and "measured zero" are different facts and look different. This is the one column that changes second by second, which is why it stands right after *Loaded* and is the only column set in bold. |
 | **Req** | Requests in flight for *this model on this node*, not for the node as a whole. |
@@ -907,6 +922,56 @@ not a node the model is served from.
 
 The four live numbers come first, the two static ones last: read left to right,
 a row says what is running, how fast, how much, and how big.
+
+**The glyph before the name: seven levels.** The glyph is not a status of the node, it is a count across the fleet: how many nodes
+hold these weights, and whether RIPPLE would give one up. `resident n/m` in its tooltip
+is the same number in words — `n` nodes resident, of `m` that may carry the model at all.
+
+| Shape | Levels | What you may conclude |
+|---|---|---|
+| **hub with three arrows** (`load-balancer`), green | `resilient`, `redundant` | two or more nodes hold it; either one can serve it without a load |
+| **route** (two endpoints), green | `pinned`, `single` | one way to the model — you can use it now; that node is a single point of failure |
+| **struck-through route, solid**, red | `blocked` | nothing resident **and** no node could load it: a request cannot be served until the fleet makes room |
+| **struck-through route, dashed**, amber | `cold` | nothing resident, but a node could load it: the first request pays that load |
+
+Four shapes carry seven words; the word itself is in the tooltip. Colour answers one
+question and shape answers the other: green means the weights are **loaded now**, amber
+that a load would come first, red that no load is possible — while the shape says how many
+nodes hold them (hub for two or more, the route for one, a struck route for none). A green
+route is therefore the ordinary case: servable at once, and not redundant. The route is
+the way from the requester to the node that serves it, which is why `route-off` can mean
+"no way in" for both levels without a copy. The pair `n/m` is what
+makes the difference between the last two rows visible: both are `n = 0`, and only the
+`m` and the answer to "could a node load it" tell a wait from a refusal.
+
+| Level | Condition | What it promises |
+|---|---|---|
+| `resilient` | `n ≥ 2`, locked | RIPPLE will not unload either copy — the model survives the loss of a node without a load |
+| `redundant` | `n ≥ 2`, unlocked | either node can serve it, but a memory-hungry neighbour may take one copy |
+| `pinned` | `n = 1`, locked | one copy, protected by RIPPLE; the node is a single point of failure |
+| `single` | `n = 1`, unlocked | one copy and nothing protects it |
+| `cold` | `n = 0`, a node could load it | the first request pays that load |
+| `blocked` | `n = 0`, no node could load it | nothing resident and no way in; the request fails until room is made |
+
+`resilient` and `pinned` are promises about **RIPPLE's own unloads**, and about nothing
+else. Two things outside RIPPLE take copies away regardless: oMLX' prefill guard, when a
+very large prompt needs the memory (§5.2.1), and an operator loading a model through
+oMLX' own API. The lock itself is described in §5.2.1.
+
+A level is never stored. It is computed on every read from what the fleet reports: how many
+nodes are resident, how many may carry the model, whether RIPPLE holds a lock on it, and
+whether any of those nodes could load it now. `m = 0` (no node may carry it) is the case with no glyph at all: the model has no
+row for that node, because it is not offered there.
+
+**A row that will not happen is grey, never amber.** The level describes the
+model across the fleet; a row describes one node. A model starts life in
+**`not approved`**, and that is the row RIPPLE draws in the darkest grey — never
+in amber. Amber is the colour of `cold`, the one level that means "a load would
+happen"; "not approved" means the opposite, that nothing will happen. A row that
+is merely not loaded keeps the lighter dimming, and `disabled` and `hidden` are
+decisions about an approved model, so they keep it too: of the two dimmings,
+"not approved" is the quieter one. What the four states do, and where they come
+from, is §5.2.4.
 
 **The dot does not wait for the end.** A dot says what a node is doing *now*.
 `pp` means the request is between dispatch and its first token. A non-streaming
@@ -923,14 +988,14 @@ list is fed by `/healthz`, so a model that no node currently offers has no row �
 and a policy rule for such a model is listed in the Operations tab instead (§6.2).
 
 **Four things this tab says at once, and they are not the same thing.** Whether a
-node *may* serve a model (its allow-list, `hosts[].models` in `config.yaml`),
-whether RIPPLE *routes* to it there (the policy field, §6.2), whether it may be
-*unloaded* (the padlock), and whether the weights are *resident now* (the dot).
-The table shows each of them in its own column, and none of them implies another.
-The full matrix is in `docs/model-policy.md` (*The four statements about a
-model*); the two you operate from this tab are the padlock and the policy field.
-The type chip is not a fifth statement in that list: it says what kind of work
-the model does, not what may happen to it.
+model is *approved* for a node at all (the policy field — four states, §5.2.4),
+whether it may be *unloaded* (the padlock), whether the weights are *resident
+now* (the dot), and how many nodes hold it (the glyph). The table shows each of
+them in its own place, and none of them implies another. The full matrix is in
+`docs/model-policy.md` (*The four statements about a model*); the two you operate
+from this tab are the padlock and the policy field. The type chip is not a fifth
+statement in that list: it says what kind of work the model does, not what may
+happen to it.
 
 #### 5.2.1 The padlock
 
@@ -944,7 +1009,7 @@ claim a per-node lock that does not exist (`ripple/static/dashboard.js:1553`).
 | padlock **closed**, red, model name in the load tone | locked, and the memory is protected wherever the model is resident | hover for the sentence: which nodes hold it, or that it refuses nothing |
 | padlock **closed** and the row is collapsed under `available, not loaded` | `locked, not resident` — the promise is set but nothing is resident to protect | nothing; the model is loaded at the next start or maintenance-window end (§5.2.2) |
 | padlock **closed**, dashed outline, `!` in the body | `locked, cannot be resident` — the lock is stored, but no node could hold the model right now: not enough memory anywhere, or every node that lists it refuses it | hover for the numbers: the tooltip names the node and the reason. Then unlock what blocks the model, or lock it on a node where it fits |
-| padlock closed, tooltip "not loaded anywhere right now — the lock refuses nothing" while the model **is** loaded on a node | the model is locked but no node would route to it — `disabled` there, or outside that node's allow-list. Nothing can be refused on its behalf | read the policy field next to it: this lock costs memory and protects nothing |
+| padlock closed, tooltip "not loaded anywhere right now — the lock refuses nothing" while the model **is** loaded on a node | the model is locked but no node would route to it — `disabled` or `hidden` there, or `not approved`. Nothing can be refused on its behalf | read the policy field next to it: this lock costs memory and protects nothing |
 | padlock closed, greyed out, its own tooltip, no policy field | an oMLX **builtin** (MarkItDown): resident without weights, routed to by nothing, always locked and never releasable | nothing — the lock is derived from what the node reports, not from a setting |
 
 The third state is **not** a refusal. The lock is written as before; it just
@@ -971,12 +1036,39 @@ on one a node does not currently list, and on one that no node routes to
 (`ripple/proxy.py:1852`). The one thing that cannot be locked is a builtin: it
 always is, and the write answers `409 lock_builtin`.
 
+**A lock is a veto against RIPPLE's own unloads, and against nothing else.** It
+does not make the model immortal on the node, and it is worth knowing exactly how
+far it reaches:
+
+* it does **not** stop oMLX' prefill guard. When a prefill needs the room, the
+  node throws out the largest idle model it holds — locked or not. The lock is
+  RIPPLE's state; the guard is the node's, and the node does not read RIPPLE's
+  files. What the lock does is keep RIPPLE from being the one that evicts it: a
+  request that would only fit by unloading a locked model is answered `503
+  model_locked` instead (`docs/model-policy.md`, *The refusal*), and a preload
+  never displaces one that is serving (§5.2.2);
+* it does **not** stop a load through oMLX' own admin API. The web UI, the
+  menubar and a script with the main key all reach the node directly; RIPPLE is
+  not in that path and cannot be. Such a load never asks the lock for permission,
+  and the unload it causes is not a RIPPLE unload either. Recorded on 10.12.2026:
+  three admin calls on alpha, none of them RIPPLE's — and the locks RIPPLE
+  held on the embedding and reranker models were paid for by oMLX without RIPPLE
+  having a word in it.
+
+What RIPPLE does about that second case is say it out loud: while a load runs that
+RIPPLE did not start, a banner sits over the cards with the model, its size and
+the node, and the sentence that RIPPLE did not start it (`hosts[].load.foreign`).
+It is not a warning and not a button — nothing is wrong with the load, and there
+is nothing on this page to undo; the operator only has to be able to see it. A
+model that such a load displaced is marked on its row as taken away by the node
+itself, not by RIPPLE.
+
 #### 5.2.2 `locked, not resident`, and the preload
 
 A lock promises residency, so RIPPLE delivers it: a locked or pinned model is
 loaded as soon as one of its nodes becomes healthy — at start-up, when a node
-comes back, and at the end of a maintenance window — on every node whose
-allow-list contains it (the preload pass in `ripple/hosts.py`). You will see
+comes back, and at the end of a maintenance window — on every node where it is
+`in service` (the preload pass in `ripple/hosts.py`). You will see
 three things while this happens:
 
 * the node card shows the ordinary loading line with `source: preload` and a
@@ -1008,14 +1100,62 @@ is how a model later goes missing with nobody able to say why:
 
 | you mean | where it goes | what you see afterwards |
 |---|---|---|
-| it is on this node's disk and I do not want it routed | the node's allow-list, `hosts[].models` in `config.yaml` (`ripple/config.py:165`) | the model still appears on the node as offered, no request goes there, and the change is one line you can take back |
+| it is on this node's disk and I do not want it routed | the policy field: `disabled` (paused, still offered) or `hidden` (paused and not offered) | the model stays on the node's disk, no request goes there, and the change is one selection you can take back |
 | it should not exist on this machine at all | oMLX — remove it from the model directory | the node stops listing it; RIPPLE has no route that deletes weights and will only observe the result |
 
-The allow-list is per host, visible in the config and reversible; deleting from
-oMLX is neither. RIPPLE's own two write routes touch only
-`~/.ripple/models.yaml` (`ripple/proxy.py:1884`, `ripple/proxy.py:1919`), so
+Both are per host and reversible; deleting from oMLX is neither. RIPPLE's own
+write routes touch only `~/.ripple/models.yaml` (the state and the lock), so
 nothing you do on this page can move a model off a disk — and nothing you do in
 oMLX can quietly change a routing rule.
+
+#### 5.2.4 Four states, one control
+
+One **(model, node)** pair has exactly **one** state, and the field in the node
+cell is the only control that writes it. It has four target values:
+
+| State | RIPPLE routes here | In `/v1/models` | Meaning |
+|---|---|---|---|
+| `in service` | yes | yes | approved and in use |
+| `disabled` | no | yes — as long as another node offers the model | paused; the weights stay on the node |
+| `hidden` | no | no — once **every** node that offers it hides it | approved, but not offered to clients |
+| `not approved` | no | no | not admitted — **where every newly discovered model starts** |
+
+**Why a starting state and not a second list.** Until #257 a model needed two
+things to be routable: an entry on the node's allow-list **and** a policy that
+did not switch it off. Two mechanisms that AND together need two controls, and
+the page had them: a select and a button, eleven buttons on one screen, and the
+button only existed in one of the two states — it forced you to put a model *in
+service* first and take it off the list afterwards. The protection itself never
+needed the second list. It needed a **starting state**: a model that no rule and
+no seed names is `not approved`, so a freshly pulled 400 GB model cannot become
+routable just because oMLX starts listing it. That is the incident of
+2026-12-10 — a 453.6 GB model was discovered and evicted a locked one — closed
+by a default instead of by a second list to keep in sync.
+
+**Where the state comes from — one place.** Two sources, in this order:
+
+| Source | What it is | Who writes it |
+|---|---|---|
+| the **store** | a rule per (node, model) in `~/.ripple/models.yaml` | you, through this field; it wins over the seed |
+| the **seed** | `config.yaml → hosts.<n>.models` — the list the node was deployed with | the deployment, in version control, reproducible |
+
+The seed is the deployment record; the store is your override, and it wins per
+pair. A node **without** a seed approves everything it offers — the
+backward-compatible reading of an installation that never wrote a list — and
+`ripple doctor` says so, because that node has no protection against a model
+appearing on its own. `/healthz → models[].hosts[]` reports both facts:
+`policy` (one of the four words above) and `policy_source` (`store` or `seed`),
+plus `permitted`, which is `policy == in_service` and nothing else.
+
+The write is one call per change — `POST
+/admin/nodes/{name}/models/{model}?level=<state>` — and the row follows on the
+next tick. The two states that take a model out of `/v1/models` (`hidden` and
+`not approved`) are client-visible: Hermes and opencode lose it from their list,
+which is why the page asks before it sets one. Without the admin key the field is
+visible and inert — the sentence above the table says why, the same rule as the
+padlock (§5.2.1). A builtin gets no field: it is in no list and has no state.
+The sentence in the cell names the state that is in force, and the tooltip names
+the field it read: `policy` and `policy_source`.
 
 ### 5.3 The Threads tab
 
@@ -1082,9 +1222,9 @@ status, and the oldest and the newest of them, in that order.
 
 The reason is a token and the chip carries it unchanged; the tooltip repeats the
 same sentence from the page's catalog (`reason.<token>`). The table names the
-twenty-five tokens that can stand in that column, in the order an operator meets
+twenty-six tokens that can stand in that column, in the order an operator meets
 them: why the request is here, why a thread moved or did not, why it failed, why
-it landed on the second-best node. The catalog translates twenty-one of them;
+it landed on the second-best node. The catalog translates twenty-two of them;
 `resident`, `cold_load`, `evict_idle` and `model_locked` have no entry yet and
 appear as bare tokens.
 
@@ -1096,6 +1236,7 @@ appear as bare tokens.
 | `ephemeral` | A short one-off request: no slot, no cache, only load decides. |
 | `moved` | The thread was moved: the prefill pays for itself over the turns that remain. |
 | `rebind` | The sweep moved the thread to smooth the distribution. |
+| `no_headroom` | The node cannot hold the model: it already sits at its memory admission target, so a load there would evict another model and reload it later. |
 | `no_repayment` | The prefill would cost more than the remaining turns save. |
 | `cost_exceeds_ttl` | The prefill would take longer than the thread's slot has left. |
 | `gain_below_band` | The gain clears the cost but not the cost times the safety factor plus the measured noise band. |
@@ -1103,6 +1244,7 @@ appear as bare tokens.
 | `pinned` | The conversation has spent its moves inside the window. |
 | `budget` | The fleet's hourly move budget is spent. |
 | `fallback` | The first node failed; the request was retried on the other one. |
+| `model_gone` | The node the thread was bound to no longer holds the model; the turn went to the node that does. |
 | `no_candidate` | No further node left for a retry. |
 | `no_healthy_host` | No healthy node offers this model. |
 | `unknown_model` | No node knows this model. |
@@ -1373,18 +1515,42 @@ are not sure you will come back to it. The card distinguishes `draining (n)` fro
 still running — but a maintenance window ends by itself, while a node that has
 been removed or disabled does not come back on its own.
 
-### 6.2 Model policy — `disabled` and `hidden`
+### 6.2 Model policy — four states, one control
 
-**What it does.** Switches a **(model, node)** pair off without touching oMLX.
-Two levels, and the difference matters to your clients:
+**One state, four values.** A **(model, node)** pair has exactly one state, and
+there is exactly one control that writes it: the field in the node cell (§5.2.4).
+The four values are `in service` (approved and routed), `disabled` (not routed,
+still in `/v1/models`), `hidden` (not routed, not offered) and `not approved` —
+the state every newly discovered model starts in. `not approved` is the
+protection: a model that no rule and no seed names cannot be routed, so a model
+that appears on a node on its own stays out until you approve it. That is the
+453.6 GB incident of 2026-12-10, closed by a starting state instead of by a
+second list (§5.2.4).
 
-| Level | Dispatch to this node | Appears in `/v1/models` |
-|---|---|---|
-| `disabled` | no | yes — as long as another node still offers the model |
-| `hidden` | no | no — once **every** node that offers it hides it |
+Until #257 this was two mechanisms that AND together — an allow-list **and** this
+policy — with a select and a button per row, and the button forced the order
+"first *in service*, then take it off the list". There is no second list any
+more: `hosts[].models` in `config.yaml` is the **seed** (what the node was
+deployed with), `~/.ripple/models.yaml` is the **store** (your override, which
+wins per pair), and anything neither names is `not approved`. A node without a
+seed approves everything it offers, and `ripple doctor` says so. A row that is
+`not approved` is grey in the table, never amber: nothing will happen there.
 
-`hidden` implies `disabled`. Hiding a model but still routing to it would answer a
-client that knows the id while telling everyone else the model does not exist.
+**What it does.** Switches a **(model, node)** pair's state without touching oMLX.
+The four states, and what each does to routing and to the model list:
+
+| State | Dispatch to this node | Appears in `/v1/models` | Client-visible |
+|---|---|---|---|
+| `in service` | yes | yes | — |
+| `disabled` | no | yes — as long as another node still offers the model | no |
+| `hidden` | no | no — once **every** node that offers it hides it | yes |
+| `not approved` | no | no | yes |
+
+`hidden` and `not approved` both take the model out of `/v1/models`, and both are
+why the page asks before it sets one: Hermes and opencode lose the model from
+their lists the moment the last node stops offering it, and their next request
+for it fails as "unknown model". `disabled` is the quiet one — the model stays
+listed and moves to another node.
 
 This `disabled` is the **model's** state on one node, not the node's: a node can
 be `disabled` as well (§5.1), and the two are independent — a disabled node takes
@@ -1392,25 +1558,26 @@ its whole model list out of the pool, a disabled model takes one model off one
 node.
 
 **What it costs.** `disabled` costs nothing visible: the model stays in the list
-and moves to the other node. `hidden` is **client-visible**: Hermes and opencode
-lose the model from their lists the moment the last node hides it, and their next
-request for it fails as "unknown model". That is why the page asks before it sets
-one.
+and moves to the other node. `hidden` and `not approved` are **client-visible**:
+Hermes and opencode lose the model from their lists the moment the last node
+stops offering it, and their next request for it fails as "unknown model". That
+is why the page asks before it sets one.
 
-**What can go wrong.** A rule can outlive the model it names — after an allow-list
-change or an oMLX update, the node no longer offers it, and the rule would have no
-row in the table (the table is fed by `/healthz`). Block **6.2** lists exactly
-those rules beside the table and lets you undo them; that is the only place they
-are visible. A missing or corrupt policy file means "nothing is switched off" —
-the expensive direction is deliberately the one that cannot happen.
+**What can go wrong.** A rule can outlive the model it names — after the node's
+seed changes or after an oMLX update, the node no longer offers it, and the rule
+would have no row in the table (the table is fed by `/healthz`). Block **6.2**
+lists exactly those rules beside the table and lets you undo them; that is the
+only place they are visible. A missing or corrupt policy file means "no rule" —
+which for a seeded model is the seed's state and for an unseeded one is
+`not approved`: the expensive direction is deliberately the one that cannot
+happen.
 
-**Not to be confused with the lock.** `disabled` and `hidden` decide *where a
-model may be routed*; the padlock in the Models tab decides *whether it may be
-unloaded* (§5.2.1). The lock is not a policy level and the policy is not a lock:
-`disabled` + locked is the drain pattern — stop sending new threads, keep the
-model warm — and it is a legitimate combination, not a contradiction. Which of
-the four statements you are changing, and what each combination does, is in
-`docs/model-policy.md`.
+**Not to be confused with the lock.** The state decides *where a model may be
+routed*; the padlock in the Models tab decides *whether it may be unloaded*
+(§5.2.1). The lock is not a state and the state is not a lock: `disabled` +
+locked is the drain pattern — stop sending new threads, keep the model warm — and
+it is a legitimate combination, not a contradiction. Which of the four statements
+you are changing, and what each combination does, is in `docs/model-policy.md`.
 
 ### 6.3 Calibration — measure what a node can do
 
@@ -1742,10 +1909,13 @@ x-ripple-thread: sid:8f14e45f
 
 `x-ripple-host` is the node that answered. `x-ripple-reason` is a short token from
 the same vocabulary as the History tab: `resident`, `cold_load`, `evict_idle`,
-`thread`, `new_thread`, `rebind`, `moved`, `fallback`, `one_shot`, `ephemeral`,
-`slot_evict`, `model_pinned`, `degraded_host`, `utility`. Three of them —
-`resident`, `cold_load`, `evict_idle` — have no entry in the dashboard catalog
-yet and appear as bare tokens; their meaning is in the table in §5.4.
+`thread`, `new_thread`, `rebind`, `moved`, `fallback`, `model_gone`, `one_shot`,
+`ephemeral`, `slot_evict`, `model_pinned`, `degraded_host`, `utility`. Three of
+them — `resident`, `cold_load`, `evict_idle` — have no entry in the dashboard
+catalog yet and appear as bare tokens; their meaning is in the table in §5.4.
+`model_gone` is the one fallback that is not a failure: the bound node lost the
+model's weights while another node held them, so the thread moved instead of
+paying a cold load (§9.2).
 `x-ripple-thread` names the slot the request used. Together they answer "where
 did this go, and why" without opening the dashboard — which is what makes them
 useful in a client's log. A utility request is the case with no third header: it
@@ -1984,6 +2154,13 @@ about RIPPLE — and that is where the time goes.
 node on its first request and keeps its prefix cache there: the prompt the node
 has already read, warm on that machine and nowhere else (§4).
 
+**The bound node is not a promise.** If the node loses the model's weights while
+a thread is bound to it — an unload in the oMLX UI, a restart there — the next
+turn is not admitted into a cold load as long as another node holds the model:
+the thread is rebound to that node and the reason is `model_gone` (#250). On a
+fleet where no node holds the model, the bound node loads it and the reason stays
+`thread`: a cold start is then the honest answer.
+
 **Why it is not balanced per stream.** A move costs a full re-prefill of the
 prompt on the receiving node — `prompt_tokens / pp_tps`, which is 11 s for a 40 k
 context on the M5 and 41 s on the M3 at the measured prefill rates (3 680 and 970
@@ -2060,7 +2237,8 @@ size never touches the ceiling.
 
 **What the operator sees.** The Distribution block, per model, one row per node:
 target share, actual share, and the difference. Thread slots on each card, `3 / 20`
-with `target 60 % · 16 %` underneath. In the KPI strip, thread hits as a share of
+with `target 60 %` underneath — the relative load is in that cell's tooltip, as a
+percentage of the node's own single-stream speed (§4.3). In the KPI strip, thread hits as a share of
 all requests — in a team that number is high, and that is the cache working:
 people come back to their conversation, and their conversation is where they left
 it.
@@ -2331,10 +2509,13 @@ printed in the slots cell as `target 60 %`. It is an intention, not a
 measurement. It is a property of the **node**: there is no per-model target,
 so the same 60/40 stands in every block of the Distribution and the column's
 sub-label says `node weight`. What a block measures against it is that model's
-own share of its slots (`Ist %`, from `threads.model_share`); the fleet's own
-split — every bound slot on the node, whatever model it holds — stands once
-above the blocks. And it is not the `relative load` in the same cell: the
-target is where the node ought to be, the relative load is what the traffic
+own share of its slots (`Ist %`, from `threads.model_share`); the
+fleet's own split — every bound slot on the node, whatever model it holds —
+stands once above the blocks. The header names the currency the share is
+measured in, because the column beside it counts **requests** — two different
+quantities that read like a contradiction: three slots on each of two nodes is
+50 %, while the same window may hold 116 requests on one and 6 on the other. And it is not the `relative load` the same cell's tooltip carries:
+the target is where the node ought to be, the relative load is what the traffic
 costs it right now.
 
 **Relative load.** The share of its own single-stream speed a node is losing

@@ -656,7 +656,7 @@ class Runner:
             for m in self.hz_model(hz, self.opts.probe).get("hosts") or []:
                 if m.get("host") == name:
                     entry = m
-            allowed = bool(entry and entry.get("allowed") and entry.get("available"))
+            allowed = bool(entry and entry.get("permitted") and entry.get("available"))
             if allowed:
                 offered.append(name)
             # Only the work host is required to offer it. Whether the keep host
@@ -664,7 +664,7 @@ class Runner:
             # not, the M5 can never be a candidate and the conflict message can
             # only name the work host. Reported, never fatal.
             add(f"ripple: {name} offers {self.opts.probe}", allowed,
-                f"allowed={entry.get('allowed') if entry else None} "
+                f"permitted={entry.get('permitted') if entry else None} "
                 f"available={entry.get('available') if entry else None}",
                 required=(name == work))
         if work not in offered:
@@ -672,8 +672,8 @@ class Runner:
                 f"offered_by={offered}")
         if keep not in offered:
             self.notes.append(
-                f"{keep} does not allow {self.opts.probe} (allow-list), so the "
-                "routing decision in AS-5b is constrained by the allow-list as "
+                f"{keep} does not permit {self.opts.probe} (policy state), so the "
+                "routing decision in AS-5b is constrained by that state as "
                 "well as by the eviction forecast, and the AS-5c conflict "
                 f"message can only name {work}.")
 
@@ -986,7 +986,7 @@ class Runner:
     def _offers(self, hz: dict, name: str, model: str) -> bool:
         for m in self.hz_model(hz, model).get("hosts") or []:
             if m.get("host") == name:
-                return bool(m.get("allowed") and m.get("available"))
+                return bool(m.get("permitted") and m.get("available"))
         return False
 
     # -- restore ------------------------------------------------------------

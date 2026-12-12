@@ -54,6 +54,7 @@ from .config import (Config, ConfigError, HostConfig, default_config_path,
 from .curve import CurveStore, seed_report
 from .hosts import ordered_addresses
 from .keys import KeyStore, KeyStoreError
+from .model_policy import load as load_model_policy
 from .sites import is_local_address, network_summary
 
 # The floor measured on the cold-start machine (Python 3.9.6: every module
@@ -350,6 +351,98 @@ def _check_secrets(cfg: Config) -> Check:
         f"whoever receives the file receives the keys. `ripple init --force` "
         f"writes them to ~/.ripple/secrets.yaml (mode 0600) and leaves "
         f"references behind; it backs both files up first")
+
+
+def _check_seed(cfg: Config) -> Check:
+    """Which nodes have no seed — and therefore permit everything they offer.
+
+    `config.yaml → hosts.<n>.models` is the seed of the one policy state (issue
+    #257): a model it names is `in_service`, one it does not name is `unlisted`.
+    An **empty** list is the older statement "everything this node offers", and
+    it is the one hole left in the default-deny guard: a freshly pulled 453.6 GB
+    model is routable there the moment the node lists it — the eviction incident
+    of 2026-12-10 that #257 exists to prevent, without a second list.
+
+    A WARN and never a FAIL: a fleet that has always run this way keeps working,
+    and the operator decides when to write the list down. The sentence says what
+    to put where, because "no seed" is not a word `config.yaml` uses.
+    """
+    open_hosts = [host.name for host in cfg.hosts if not host.models]
+    detail: Dict[str, Any] = {
+        "nodes": open_hosts,
+        "field": "hosts.<name>.models",
+        "config": str(cfg.source),
+    }
+    if not open_hosts:
+        return Check("seed", OK,
+                     "every node names its models in `hosts[].models` — a model "
+                     "that list does not name is not permitted (default-deny)",
+                     detail)
+    shown = ", ".join(open_hosts[:3]) + (" …" if len(open_hosts) > 3 else "")
+    return Check(
+        "seed", WARN,
+        f"{shown}: no `models:` list in config.yaml, so this node permits every "
+        f"model it offers — a model pulled tomorrow is routable there without a "
+        f"rule. Name the models under `hosts.<name>.models` to close it "
+        f"({len(open_hosts)} node(s))", detail)
+
+
+def _check_policy_seed(cfg: Config) -> Check:
+    """Does the store disagree with the seed — and which side wins? (issue #257)
+
+    One state per (host, model): a rule in `~/.ripple/models.yaml` wins,
+    otherwise `config.yaml → hosts.<n>.models` decides. That precedence is the
+    design, but it also means the two files can say different things and neither
+    one alone shows it: the config names a model the store has switched off, or
+    the store approves a model the deployment record has never heard of.
+
+    WARN, never FAIL: the store is allowed to win — that is what makes a model
+    approvable without editing `config.yaml` and restarting — but the operator
+    has to be able to see where the deployment record stopped describing the
+    fleet. The detail carries both directions separately so a caller does not
+    have to parse the sentence.
+    """
+    store = load_model_policy(cfg.placement.model_policy_file)
+    approved: list[Dict[str, str]] = []
+    denied: list[Dict[str, str]] = []
+    for host in cfg.hosts:
+        seeded = set(host.models)
+        for (name, model), rule in sorted(store.rules.items()):
+            if name != host.name:
+                continue
+            if rule.level == "in_service" and seeded and model not in seeded:
+                # A model the seed does not name, approved at runtime: the
+                # legitimate way to widen a node without a restart.
+                approved.append({"node": name, "model": model})
+            elif rule.level == "unlisted" and model in seeded:
+                # The seed says this node carries it, the store says no. The
+                # store wins, so the deployment record is now wrong.
+                denied.append({"node": name, "model": model})
+    detail: Dict[str, Any] = {
+        "file": str(cfg.placement.model_policy_file),
+        "approved": approved,
+        "denied": denied,
+        "in_force": "store",
+    }
+    if not approved and not denied:
+        return Check("policy-seed", OK,
+                     "the store and `hosts[].models` agree — no rule contradicts "
+                     "the seed", detail)
+    parts: list[str] = []
+    if approved:
+        pairs = ", ".join(f"{p['node']}/{p['model']}" for p in approved[:3])
+        parts.append(f"{len(approved)} model(s) approved at runtime that "
+                     f"config.yaml does not name ({pairs}"
+                     f"{' …' if len(approved) > 3 else ''})")
+    if denied:
+        pairs = ", ".join(f"{p['node']}/{p['model']}" for p in denied[:3])
+        parts.append(f"{len(denied)} model(s) the seed names but the store marks "
+                     f"`unlisted` ({pairs}{' …' if len(denied) > 3 else ''})")
+    return Check(
+        "policy-seed", WARN,
+        "; ".join(parts) + ". The store wins — the seed applies only where no "
+        "rule exists. `DELETE /admin/nodes/<node>/models/<model>` drops a rule "
+        "and hands the pair back to `hosts[].models`", detail)
 
 
 def _check_plist(config_path: str) -> Check:
@@ -1123,6 +1216,12 @@ async def diagnose(config_path: str, url: Optional[str],
         report.add(_check_curve(cfg))
         # …and would this file be safe to share? (issue #179)
         report.add(_check_secrets(cfg))
+        # …and does this file give the default-deny guard a seed at all (issue
+        # #257)? A node without `hosts[].models` permits everything it offers.
+        report.add(_check_seed(cfg))
+        # …and does the store contradict that seed? The store wins per pair, so a
+        # disagreement is invisible in either file alone.
+        report.add(_check_policy_seed(cfg))
         # …and does the installed job still carry a key it no longer needs? (#185)
         report.add(_check_plist(config_path))
 

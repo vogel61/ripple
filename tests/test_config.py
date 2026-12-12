@@ -26,9 +26,10 @@ from typing import Any
 import pytest
 import yaml
 
-from ripple.config import (EDITABLE_PATHS, FIELD_HELP, ConfigError, FleetOverlay,
-                           ProxyConfig, apply_overlay, empty_env_warning, load_config,
-                           load_overlay, policy_assign, policy_read, policy_refusal,
+from ripple.config import (EDITABLE_PATHS, FIELD_HELP, AuthConfig, ConfigError,
+                           FleetOverlay, ProxyConfig, apply_overlay,
+                           empty_env_warning, load_config, load_overlay,
+                           policy_assign, policy_read, policy_refusal,
                            policy_target, policy_value, save_overlay)
 
 from tests.support import (chat_body, closed_port, host_config, make_config, prompt_for,
@@ -1218,6 +1219,28 @@ def test_the_shipped_example_config_loads():
     """The documented shape is the proof the allowed set is complete."""
     cfg = load_config(_example_config())
     assert cfg.hosts
+
+
+def test_auth_has_no_hide_foreign_models_key(tmp_path):
+    """#245: the key was parsed, written by `ripple init`, and read by nothing.
+
+    The behaviour it promised never depended on it — `GET /v1/models` filters
+    through `ClientKey.model_allowed` and a request for a foreign model is a
+    404 (`tests/test_auth.py` pins both). A `false` would have advertised ids
+    the key cannot call, which is the one thing `docs/model-policy.md` forbids,
+    so the switch went instead of gaining a second code path.
+
+    A file that still carries the key loads: 0.4.0 wrote it, and a dead key in
+    a working `config.yaml` must not turn a restart into a traceback.
+    """
+    assert not hasattr(AuthConfig(), "hide_foreign_models")
+    assert "hide_foreign_models" not in _example_config().read_text(encoding="utf-8")
+
+    path = write_config(tmp_path)
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data["auth"]["hide_foreign_models"] = False
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    assert load_config(path).auth.enabled is False
 
 
 def test_a_key_that_defaults_legitimately_carries_is_not_a_root_key(tmp_path):

@@ -1051,6 +1051,9 @@ async def test_a_deployment_is_not_priced_against_one_machine(stub_factory,
     assert "big" in reason
     assert "2 machines" in reason
     assert "GB needed" not in reason
+    # ... and no `loadable` verdict either (issue #251): one machine's ceiling
+    # cannot answer "does the shard fit without evicting anything".
+    assert host.loadable("big") is None
 
 
 async def test_capacity_is_the_serving_members_and_never_a_sum(stub_factory,

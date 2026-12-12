@@ -111,7 +111,8 @@ async def test_the_admin_view_reports_the_same_pair(
     cell = next(h for h in row["hosts"] if h["host"] == "alpha")
     assert row["lock"] is True and row["lock_reason"] is None
     assert cell == {"host": "alpha", "offered": True, "loaded": False,
-                    "lock": False, "policy": None, "dispatch": True,
+                    "lock": False, "policy": "in_service",
+                    "policy_source": "seed", "dispatch": True,
                     "routable": False, "fits": True, "fit_reason": None}
 
 

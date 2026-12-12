@@ -815,8 +815,9 @@ def test_json_report_is_machine_readable(stub_factory, tmp_path, capsys) -> None
     names = [check["check"] for check in payload["checks"]]
     # `site` sits after `admin` (issue #67): it reads the address the probes
     # found, so it can only be answered once they are.
-    assert names == ["python", "config", "rebind", "curve", "secrets", "plist",
-                     "port", "node", "identity",
+    assert names == ["python", "config", "rebind", "curve", "secrets", "seed",
+                     "policy-seed",
+                     "plist", "port", "node", "identity",
                      "admin", "site", "keys", "dashboard", "completion"]
     assert all(check["status"] in ("OK", "WARN", "FAIL", "SKIP")
                for check in payload["checks"])
@@ -1097,3 +1098,123 @@ def test_no_plist_is_a_skip(tmp_path, monkeypatch):
     check = doctor._check_plist(str(tmp_path / "config.yaml"))
     assert check.status == doctor.SKIP
     assert "ripple -perm" in check.reason
+
+
+# ---------------------------------------------------------------------------
+# One state per (node, model): the seed and the store (issue #257)
+# ---------------------------------------------------------------------------
+def _policy_store(tmp_path: Path, rules: Dict[str, Any]) -> Path:
+    """`~/.ripple/models.yaml` with rules, written by hand.
+
+    The path `write_config` names, so doctor reads this file and not the
+    operator's. Written as YAML rather than through the store on purpose: a
+    hand-edited file is exactly the case doctor has to survive.
+    """
+    path = tmp_path / "models.yaml"
+    path.write_text(yaml.safe_dump({"version": 1, "models": rules}),
+                    encoding="utf-8")
+    return path
+
+
+def test_a_node_without_a_seed_warns_that_it_permits_everything(
+        stub_factory, tmp_path, capsys) -> None:
+    """#257: no `hosts[].models` is the one hole left in default-deny.
+
+    An empty list means "everything this node offers", so a model pulled tomorrow
+    is routable there without a rule — the 2026-12-10 incident. A WARN, never a
+    FAIL: the fleet keeps working, and the sentence says what to write where.
+    """
+    stub = stub_factory()
+    config = write_config(tmp_path, [host_entry("M5", stub.url)])
+
+    code = run_doctor(config, dead_url())
+    out = capsys.readouterr().out
+
+    assert code == 0, out
+    line = line_for(out, "seed")
+    assert line.startswith("WARN"), line
+    assert "M5" in line
+    assert "permits every model it offers" in line
+    assert "hosts.<name>.models" in line
+
+    check = doctor._check_seed(load_config(config))
+    assert check.status == doctor.WARN
+    assert check.detail["nodes"] == ["M5"]
+
+
+def test_a_seeded_fleet_passes_the_seed_check(stub_factory, tmp_path,
+                                              capsys) -> None:
+    """#257: the normal case — every node names its models, default-deny works."""
+    stub = stub_factory()
+    config = write_config(tmp_path, [host_entry("M5", stub.url, models=["m1"])])
+
+    code = run_doctor(config, dead_url())
+    line = line_for(capsys.readouterr().out, "seed")
+
+    assert code == 0
+    assert line.startswith("OK"), line
+    assert "default-deny" in line
+
+
+def test_a_store_that_marks_a_seeded_model_unlisted_warns_and_says_who_wins(
+        stub_factory, tmp_path, capsys) -> None:
+    """#257: the seed names it, the store says no — the store wins.
+
+    The deployment record and the operating state disagree, and neither file
+    shows it alone. WARN, name the pair, and say which side wins.
+    """
+    stub = stub_factory()
+    config = write_config(tmp_path, [host_entry("M5", stub.url, models=["m1"])])
+    _policy_store(tmp_path, {"M5": {"m1": {"level": "unlisted",
+                                           "by": "dashboard"}}})
+
+    code = run_doctor(config, dead_url())
+    out = capsys.readouterr().out
+
+    assert code == 0, out
+    line = line_for(out, "policy-seed")
+    assert line.startswith("WARN"), line
+    assert "M5/m1" in line and "unlisted" in line
+    assert "The store wins" in line
+    assert "DELETE /admin/nodes/<node>/models/<model>" in line
+
+    check = doctor._check_policy_seed(load_config(config))
+    assert check.status == doctor.WARN
+    assert check.detail["denied"] == [{"node": "M5", "model": "m1"}]
+    assert check.detail["approved"] == []
+
+
+def test_a_store_that_approves_an_unseeded_model_warns(
+        stub_factory, tmp_path, capsys) -> None:
+    """#257: a rule `in_service` for a model the seed does not name.
+
+    That write is the legitimate way to widen a node without a restart — and it
+    is still worth a WARN, because the deployment record no longer describes the
+    fleet. A node without a seed is not reported here: there the rule agrees
+    with the open seed by definition.
+    """
+    stub = stub_factory()
+    config = write_config(tmp_path, [host_entry("M5", stub.url, models=["m1"])])
+    _policy_store(tmp_path, {"M5": {"m2": {"level": "in_service",
+                                           "by": "dashboard"}}})
+
+    run_doctor(config, dead_url())
+    line = line_for(capsys.readouterr().out, "policy-seed")
+    assert line.startswith("WARN"), line
+    assert "M5/m2" in line and "approved at runtime" in line
+
+    check = doctor._check_policy_seed(load_config(config))
+    assert check.detail["approved"] == [{"node": "M5", "model": "m2"}]
+
+
+def test_store_and_seed_agreeing_is_ok(stub_factory, tmp_path, capsys) -> None:
+    """#257: no rule, no disagreement — and the check says so."""
+    stub = stub_factory()
+    config = write_config(tmp_path, [host_entry("M5", stub.url, models=["m1"])])
+
+    code = run_doctor(config, dead_url())
+    line = line_for(capsys.readouterr().out, "policy-seed")
+
+    assert code == 0
+    assert line.startswith("OK"), line
+    assert "agree" in line

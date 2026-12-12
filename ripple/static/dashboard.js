@@ -505,9 +505,19 @@ const SRC = {
   maint_by:     '/healthz → hosts[].maintenance.by',
   maint_drain:  '/healthz → hosts[].inflight',
   maint_done:   '/healthz → hosts[].inflight',
-  policy:       '/healthz → models[].hosts[].policy, dispatch (POST/DELETE /admin/nodes/{name}/models/{model})',
-  policy_orphans: 'GET /admin/nodes/{name}/models → models[].offered: false, level (POST/DELETE /admin/nodes/{name}/models/{model})',
+  policy:       '/healthz → models[].hosts[].policy, policy_source, permitted (POST /admin/nodes/{name}/models/{model}?level=)',
+  policy_orphans: 'GET /admin/nodes/{name}/models → models[].offered: false, level (POST /admin/nodes/{name}/models/{model}?level=)',
   lock:         '/healthz → models[].lock, models[].hosts[].lock',
+  /* Die Stufe des Modells (#243): eine Ableitung aus zwei gemessenen Zahlen und
+     einer Betreiber-Entscheidung — der Server rechnet sie, die Seite liest sie.
+     Alle sechs Etiketten haben dieselbe Quelle, weil sie dieselbe Rechnung
+     sind (`placement.routing_level`). */
+  level_resilient: '/healthz → models[].level (placement.routing_level), models[].resident, models[].eligible, models[].lock',
+  level_redundant: '/healthz → models[].level (placement.routing_level), models[].resident, models[].eligible, models[].lock',
+  level_pinned: '/healthz → models[].level (placement.routing_level), models[].resident, models[].eligible, models[].lock',
+  level_single: '/healthz → models[].level (placement.routing_level), models[].resident, models[].eligible, models[].lock',
+  level_cold:   '/healthz → models[].level (placement.routing_level), models[].resident, models[].eligible, models[].lock',
+  level_blocked: '/healthz → models[].level (placement.routing_level), models[].resident, models[].eligible, models[].lock',
   restart:      '/healthz → restart (GET/POST /admin/restart)',
   restart_supervised: '/healthz → restart.supervised, restart.supervisor',
   restart_inflight: '/healthz → restart.inflight (sum of hosts[].inflight), restart.hosts',
@@ -938,6 +948,24 @@ function renderBanners(h) {
      fleet has or takes, so an incomplete curve is not a finding and there is
      nothing for the operator to fix — `h.migration` is not read any more. */
   for (const w of (h.warnings || [])) out.push(w);
+  /* Eine Ladung, die RIPPLE nicht gestartet hat (issue #249): oMLX hat eine
+     eigene Admin-API — Web-UI, Menubar, ein Skript mit dem Haupt-Schlüssel —,
+     und so eine Ladung läuft an RIPPLE vorbei. `hosts[].load.foreign` ist die
+     eine Auskunft, die das sagt (`ripple/hosts.py:load_note`), und weil sie aus
+     dem laufenden Zustand kommt und nicht aus einem Ereignis, verschwindet die
+     Zeile von selbst, wenn die Ladung endet. Eine Zeile je Knoten, keine
+     Stimme, kein Dialog: der Betreiber ist nicht schuld, er soll es wissen.
+     Die Größe fehlt, wenn der Knoten sie nicht nennt (`size_gb: null`) — dann
+     steht `—`, keine Schätzung. */
+  for (const x of (h.hosts || [])) {
+    const L = x.load;
+    if (!L || !L.foreign) continue;
+    const size = (L.size_gb === null || L.size_gb === undefined)
+      ? '—' : nf(L.size_gb, 1) + ' GB';
+    const ago = isNum(L.started_at) ? ageText(Math.max(0, pageNow() - L.started_at)) : '—';
+    out.push(t('models.foreign_load',
+               {model: L.model, host: x.name, size: size, ago: ago}));
+  }
   return out.map(b => '<div class="banner">' + esc(b) + '</div>').join('');
 }
 
@@ -1720,6 +1748,14 @@ const routableNow = r => !!r && (r.phase === 'pp' || (r.routable !== undefined
   ? r.routable === true
   : r.dispatch !== false && r.loaded === true));
 
+/* Die Modelzelle fasst die Zeilen eines Modells zusammen, also antwortet sie
+   für das *Modell* — nicht für die erste Zeile, die der Server gerade oben
+   sortiert hat. Seit #243 ist diese Antwort die Stufe (`models[].level`), die
+   der Server aus `resident` und `eligible` über die ganze Flotte ableitet; die
+   Zelle liest sie und rechnet nichts nach. Ein Modell, das der zweite Knoten
+   geladen hat, ist nicht kalt, auch wenn die erste Zeile „nicht geladen“ sagt
+   (DeepSeek auf M5/M3, gemessen 2026-12-09). */
+
 /* The measured curve of one node (#210): the concurrency levels it has a decode
    rate for. A run of three or more levels reads as a range (`1–5`), a run of one
    or two stays as numbers (`1, 3`), and an empty list as the dash every empty
@@ -2037,43 +2073,67 @@ function renderKpis(h, s) {
 let showDim = true;
 
 /* ── Modell-Policy (Betreiberaktion, issue #11) ───────────────────────────── */
-/* Der Betreiber will ein Modell aus dem Betrieb nehmen, ohne oMLX anzufassen. Zwei
-   Stufen, beide je (Knoten, Modell) und beide reiner RIPPLE-Zustand:
-   `disabled` routet nicht mehr hierhin, das Modell bleibt aber in /v1/models,
-   solange ein anderer Knoten es anbietet; `hidden` bietet es Clients gar nicht
-   mehr an, sobald jeder Knoten es verbirgt. Das Bedienelement sitzt deshalb in
-   der Knotenzelle: eine Zeile ist ein (Modell, Knoten)-Paar, ein Zustand. */
+/* Ein Zustand je (Knoten, Modell), vier Zielwerte, und er ist reiner
+   RIPPLE-Zustand (#257):
+
+     in_service  geroutet und in /v1/models
+     disabled    nicht geroutet, bleibt in /v1/models  (pausiert)
+     hidden      nicht geroutet, nicht in /v1/models
+     unlisted    nicht zugelassen — der Anfangszustand jedes neuen Modells
+
+   #256 hatte dafür zwei Mechanismen (Allow-List **und** Policy), also zwei
+   Bedienelemente, die sich UND-verknüpfen: 11 Knöpfe und 1 Auswahlfeld auf
+   einem Bildschirm, und der Knopf erzwang die Reihenfolge „erst in Betrieb,
+   dann aus der Liste". Seit #257 gibt es eine Tür: Default-Deny ist der
+   Anfangszustand, nicht eine zweite Liste. Das Bedienelement sitzt deshalb in
+   der Knotenzelle — eine Zeile ist ein (Modell, Knoten)-Paar, ein Zustand. */
 /* Der Zustand ist ein Token (er geht so an den Server), das Wort kommt aus
    dem Katalog — `disabled` stand hier vorher als id und wurde deshalb im
    deutschen Bild englisch angezeigt. */
-const POLICY_STATES = [['', 'models.policy_active'],
+const POLICY_STATES = [['in_service', 'models.policy_active'],
                        ['disabled', 'models.policy_disabled'],
-                       ['hidden', 'models.policy_hidden']];
+                       ['hidden', 'models.policy_hidden'],
+                       ['unlisted', 'models.policy_unlisted']];
+
+const POLICY_LABEL = new Map(POLICY_STATES);
+
+/* Das Wort zu einem Zustand, oder `''` für einen Payload, der keinen nennt
+   (Seite gegen einen Server von vor #257: dort gibt es `policy` nicht). */
+const policyWord = state => (POLICY_LABEL.has(state) ? t(POLICY_LABEL.get(state)) : '');
 
 /* Der Tooltip nennt den Zustand, den /healthz meldet, und die Quelle — der
-   Zustand selbst ist ein Datum, kein Dekor. */
-const policyTip = level => tipBody(['policy']) + '\n' +
-  (level ? t('models.policy_tip', {level: level}) : t('models.policy_tip_none'));
+   Zustand selbst ist ein Datum, kein Dekor. Nennt der Payload keinen Zustand,
+   sagt der Tooltip auch keinen: „zurzeit in Betrieb" wäre für eine Zeile, von
+   der die Seite nichts weiß, eine Behauptung. */
+const policyTip = word => tipBody(['policy']) +
+  (word ? '\n' + t('models.policy_tip', {level: word}) : '');
 
 function policyControl(m, x, keyed) {
   /* Ein oMLX-Builtin bekommt kein Auswahlfeld (issue #118): es steht in keiner
-     Allow-List, `disabled`/`hidden` hätten dort keine Wirkung, und ein Feld, das
-     sich nie ändern lässt, sähe aus wie eine Entscheidung, die es nicht gibt.
-     Die Zelle bleibt ohne Feld; das Schloss daneben sagt, was das Modell ist. */
+     Liste, kein Zustand hätte dort eine Wirkung, und ein Feld, das sich nie
+     ändern lässt, sähe aus wie eine Entscheidung, die es nicht gibt. Die Zelle
+     bleibt ohne Feld; das Schloss daneben sagt, was das Modell ist. */
   if (m.builtin) return '';
-  const level = x.policy || '';
+  /* Fehlt `policy`, behauptet die Seite keinen Zustand: kein Eintrag ist
+     ausgewählt und ein leeres Feld steht davor. Ein Rückfall auf
+     „permitted ? in_service : disabled" wäre eine Erfindung — `permitted` sagt
+     nur, dass etwas nein gesagt hat, nicht wer. Dieselbe Regel wie beim
+     Payload ohne `allowed` in #243. */
+  const state = policyWord(x.policy) ? x.policy : '';
   const opts = POLICY_STATES.map(([value, label]) =>
-    '<option value="' + value + '"' + (value === level ? ' selected' : '') + '>' +
+    '<option value="' + value + '"' + (value === state ? ' selected' : '') + '>' +
     esc(t(label)) +
     '</option>').join('');
+  const none = state ? '' : '<option value="" selected disabled>—</option>';
   /* Ohne Schlüssel ist das Feld aus und die Tabelle sagt warum (keyHelp()) —
      dieselbe Regel wie bei Calibrate und Wartung: der Schlüssel liegt in
      sessionStorage['ripple_admin']. */
-  return '<select class="pol-sel" data-level="' + esc(level) + '"' +
+  return '<select class="pol-sel" data-level="' + esc(state) + '"' +
     ' data-node="' + esc(x.host) + '" data-model="' + esc(m.id) + '"' +
-    ' data-tip="' + esc(policyTip(level)) + '"' +
+    ' data-tip="' + esc(policyTip(policyWord(state))) + '"' +
     ' aria-label="' + esc(t('models.policy_aria', {model: m.id, host: x.host})) + '"' +
-    ' onchange="modelPolicy(this)"' + (keyed ? '' : ' disabled') + '>' + opts + '</select>';
+    ' onchange="modelPolicy(this)"' + (keyed ? '' : ' disabled') + '>' +
+    none + opts + '</select>';
 }
 
 /* Was ein Modell ist (issue #193): oMLX nennt den Typ in `/v1/models`, und
@@ -2091,6 +2151,35 @@ const typeChip = m => {
   const id = TYPE_CHIP[modelType(m)];
   return id ? '<span class="chip model-type">' + esc(t(id)) + '</span>' : '';
 };
+
+/* Wer ein Modell von einem Knoten weggenommen hat, und wann (issue #247).
+   `gone` trägt den ganzen Vorgang aus `/healthz → models[].hosts[].gone`:
+   `source` sagt, ob es RIPPLEs eigener Preload war (`preload`) oder der Knoten
+   selbst (`external` — oMLX' Prefill-Guard, die oMLX-Oberfläche, ein Client auf
+   :8000), `at` wann, `reason` den Satz des Knotens. Der ist `null`, solange
+   oMLX keinen liefert — dann wird auch keiner erfunden: die Seite sagt „der
+   Knoten hat es weggenommen", nicht warum. `evicted_by` bleibt der Rückfall für
+   eine Seite, die einen Payload von vor #247 hält (dieselbe Glyphe, wie
+   bisher). */
+const goneAge = g => {
+  const at = g && g.at;
+  const parsed = typeof at === 'string' ? Date.parse(at) : NaN;
+  return isFinite(parsed) ? ageText(Math.max(0, pageNow() - parsed / 1000)) : '—';
+};
+
+function goneTip(x) {
+  const g = x && x.gone;
+  if (g) {
+    const ago = goneAge(g);
+    if (g.source === 'external') {
+      return g.reason
+        ? t('models.gone_external_reason', {ago: ago, reason: g.reason})
+        : t('models.gone_external', {ago: ago});
+    }
+    return t('models.gone_preload', {model: g.by, ago: ago});
+  }
+  return x && x.evicted_by ? t('models.evicted_by', {model: x.evicted_by}) : null;
+}
 
 function modelRows(m, order, keyed, alias) {
   /* A cluster is one logical node (issue #194): if a payload lists one of its
@@ -2112,38 +2201,65 @@ function modelRows(m, order, keyed, alias) {
   const hosts = [...byHost.values()]
     .sort((a, b) => (order.get(a.host) ?? 9) - (order.get(b.host) ?? 9));
   return hosts.map((x, i) => {
-    const cls = [i === 0 ? 'group-start' : '', x.loaded ? '' : 'dim'].filter(Boolean).join(' ');
+    /* Zwei Dimmungen, und sie sind geordnet (#256/#257): `dim` heißt „nicht
+       geladen, aber erreichbar", `off` heißt „nicht zugelassen" — das ist die
+       leisere Aussage, deshalb steht `off` in der Klasse nach `dim` und das
+       Stylesheet malt sie zuletzt. Kein Amber: Amber ist die Farbe von `cold`
+       und heißt „eine Ladung könnte noch passieren", `off` heißt das Gegenteil.
+       Nur `unlisted` ist `off`: `disabled` und `hidden` sind Entscheidungen des
+       Betreibers über ein zugelassenes Modell, keine Absage — und ein Payload
+       ohne `policy` behauptet gar nichts, auch keine Dimmung. */
+    const cls = [i === 0 ? 'group-start' : '', x.loaded ? '' : 'dim',
+                 x.policy === 'unlisted' ? 'off' : ''].filter(Boolean).join(' ');
+    const goneNote = goneTip(x);
     let out = '<tr class="' + cls + '" data-key="' + esc(m.id + '|' + x.host) + '">';
     if (i === 0) {
-      /* Die Zelle kürzt lange Namen mit „…“; das Abzeichen „nicht routbar“ wird
-         mitgekürzt. Der `title` trägt den Zustand deshalb mit, sonst wäre er
+      /* Die Zelle kürzt lange Namen mit „…“; das Zeichen der Stufe wird
+         mitgekürzt. Der `title` trägt die Stufe deshalb mit, sonst wäre sie
          beim Überfahren eines gekürzten Namens verloren (#19). Über dem Namen
          steht seit #23 das Schloss des Locks — in dieser Zelle, weil der Lock je
          Modell gilt und die Zelle die Zeilen eines Modells zusammenfasst.
-         Seit #116 heißt „routbar“ Residency, nicht `dispatch`: ein gelistetes,
-         aber nicht geladenes Modell trägt das Abzeichen jetzt auch dann, wenn ein
-         Eviction-Lock gesetzt ist. Der Lock verhindert das Entladen — er belegt
-         nicht, dass geladen ist; sein Tooltip sagt das (`lock.nowhere`). */
-      const notHere = x.dispatch === false || !routableNow(x);
-      const state = notHere ? ' · ' + t('models.not_routable') : '';
-      out += '<td class="model-cell" rowspan="' + hosts.length + '" title="' + esc(m.id + state) + '">' +
+         Der Lock verhindert das Entladen — er belegt nicht, dass geladen ist;
+         sein Tooltip sagt das (`lock.nowhere`). */
+      /* Die Zelle fasst die Zeilen eines Modells zusammen und antwortet deshalb
+         für das Modell, nicht für `hosts[0]` (#242): die Stufe kommt als
+         `models[].level` vom Server, der sie aus `resident` und `eligible` über
+         die ganze Flotte ableitet — die Zelle liest sie und rechnet nichts nach
+         (#243). Der Zustand *eines* Knotens bleibt in seiner Zeile: der Satz in
+         der Knotenzelle trägt ihn. */
+      const lv = levelOf(m);
+      const label = lv === null ? '' : ' · ' + t(LEVELS[lv]);
+      out += '<td class="model-cell" rowspan="' + hosts.length + '" title="' + esc(m.id + label) + '">' +
              lockButton(m, keyed) +
              /* Neben dem Schloss, nicht hinter dem Namen: das Schloss steht
                 ohnehin über dem Namen und kostet keine Zeilenhöhe — das Zeichen
-                hier erbt denselben Trick (#139). Es steht immer da: rot für
-                „hier nicht", grün für „hier ja". */
-             nrIcon(x) +
+                hier erbt denselben Trick (#139). Es steht nur da, wenn der
+                Payload eine Stufe trägt. */
+             levelIcon(m) +
              '<span class="model-line"><span class="model-name">' + esc(m.id) + '</span>' +
              '</span>' + typeChip(m) + '</td>';
     }
     out += '<td class="node-cell" data-label="' + esc(t('models.th_node')) + '">' +
-           '<span class="node-name">' + esc(x.host) + '</span>' +
+           /* Der Knotenname trägt den Satz dieser Zeile (#243): was *dieser*
+              Knoten mit dem Modell tut, in der Reihenfolge der Tore. Er steht im
+              Tooltip und nicht als zweiter Text in der Zelle — die Spalte ist
+              schmal, und der Satz ist eine Erklärung, kein Wert. */
+           '<span class="node-name tip" data-tip="' + esc(hostTip(x)) + '">' + esc(x.host) + '</span>' +
            /* Ein Modell, das ein Preload verdrängt hat (issue #119), bleibt im
               Modell sichtbar: `evicted_by` nennt den Vorgang, der es gekostet
-              hat. Der Lock gewinnt die Eviction — verschwinden darf sie nicht. */
-           (x.evicted_by
-             ? '<span class="evicted tip" data-tip="' +
-               esc(t('models.evicted_by', {model: x.evicted_by})) + '">▼</span>'
+              hat. Der Lock gewinnt die Eviction — verschwinden darf sie nicht.
+              Seit #247 trägt dieselbe Glyphe auch den Fall, den RIPPLE *nicht*
+              verursacht hat: `gone.source === 'external'` heißt „der Knoten hat
+              es selbst weggenommen" (oMLX' Prefill-Guard, die Oberfläche, ein
+              Client auf :8000), und der Tooltip sagt wer und wann. Eigene
+              Klasse, weil das nicht RIPPLEs Entscheidung war — `--down` statt
+              `--warn`. Der Satz steht im Tooltip, nie in einem `::after`: der
+              Layer `#tip-layer` ist der einzige, den `.table-wrap` nicht
+              abschneidet. */
+           (goneNote
+             ? '<span class="evicted tip' +
+               (x.gone && x.gone.source === 'external' ? ' gone-external' : '') +
+               '" data-tip="' + esc(goneNote) + '">▼</span>'
              : '') +
            policyControl(m, x, keyed) + '</td>';
     /* Der Punkt sagt seit #18 auch, was der Knoten mit dem Modell tut: `pp`
@@ -2238,10 +2354,93 @@ const ROUTE_OFF =
   '<path d="M12 19h4.5c.71 0 1.372 -.212 1.924 -.576m1.545 -2.459a3.5 3.5 0 0 0 -3.469 -3.965h-.499m-4 0h-3.501a3.5 3.5 0 0 1 -2.477 -5.972m2.477 -1.028h3.5"/>' +
   '<path d="M3 3l18 18"/></svg>';
 
-/* Dasselbe Zeichen ohne Strich (`route`), für den Fall, dass der Knoten das
-   Modell hier ausliefert. Rot und Grün sind dann zwei Zustände eines Zeichens
-   und nicht ein Fehler neben einem Nichts — die Balance, die das Auge sucht. */
-const ROUTE_ON =
+/* Tabler `load-balancer` (outline, 24er Raster, Strichstärke 2, Pfade unverändert
+   aus dem Original, MIT) — das Zeichen für „zwei Knoten halten die Gewichte"
+   (issue #254). Es zeigt einen Punkt, von dem drei Wege ausgehen: Verkehr, der an
+   einer Stelle losgeht und an zwei ankommt. Das ist die Aussage der Stufe
+   `resilient`/`redundant`; `route` (ein Weg zwischen zwei Punkten) sagt nur, dass
+   es eine Verbindung gibt, nicht dass es eine zweite Kopie gibt.
+   `docs/routing-state.md` nennt dieses Zeichen seit #244 — der Code zeichnete
+   bis #254 das andere. */
+const LOAD_BALANCER =
+  '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor"' +
+  ' stroke-width="2" stroke-linecap="round" stroke-linejoin="round"' +
+  ' aria-hidden="true" focusable="false">' +
+  '<path d="M9 13a3 3 0 1 0 6 0a3 3 0 1 0 -6 0"/>' +
+  '<path d="M11 20a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"/>' +
+  '<path d="M12 16v3"/>' +
+  '<path d="M12 10v-7"/>' +
+  '<path d="M9 6l3 -3l3 3"/>' +
+  '<path d="M14.894 12.227l6.11 -2.224"/>' +
+  '<path d="M17.159 8.21l3.845 1.793l-1.793 3.845"/>' +
+  '<path d="M9.101 12.214l-6.075 -2.211"/>' +
+  '<path d="M6.871 8.21l-3.845 1.793l1.793 3.845"/></svg>';
+
+/* `route-off` **gestrichelt** — die Stufe `cold` (issue #253). Sie und `blocked`
+   teilen sich das Zeichen, weil beide keine Kopie haben; sie unterscheiden sich
+   darin, ob ein Weg dorthin offen ist. Ein Strichmuster ist der Unterschied, der
+   auch in Graustufen und bei Rot-Grün-Schwäche bleibt (die Legende verlangt Form
+   vor Farbe), und es ist derselbe Pfad — kein zweites Zeichen erfunden. */
+const ROUTE_OFF_DASHED =
+  '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor"' +
+  ' stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 3"' +
+  ' aria-hidden="true" focusable="false">' +
+  '<path d="M4 19a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/>' +
+  '<path d="M16 5a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/>' +
+  '<path d="M12 19h4.5c.71 0 1.372 -.212 1.924 -.576m1.545 -2.459a3.5 3.5 0 0 0 -3.469 -3.965h-.499m-4 0h-3.501a3.5 3.5 0 0 1 -2.477 -5.972m2.477 -1.028h3.5"/>' +
+  '<path d="M3 3l18 18"/></svg>';
+
+/* Die Stufe des Modells (issue #243, `docs/routing-state.md`): `models[].level`
+   aus `/healthz`, `models[].resident` und `models[].eligible` daneben. Die Seite
+   rechnet die Stufe **nicht** nach — sie liest sie. Ein Prädikat im Browser wäre
+   die zweite Arithmetik neben der des Dispatchers, und genau die driftet weg
+   (#116, #242); sechs Etiketten, die auf dem Server aus zwei gemessenen Zahlen
+   folgen, können das nicht.
+
+   Das Zeichen trägt die Zahl der Kopien, nicht die Stufe: `route` mit beiden
+   Endpunkten für zwei und mehr (dann lässt sich Last verteilen), der eine Knoten
+   desselben Zeichens für genau eine, `route-off` für keine. Drei Bilder für
+   sieben Stufen — die Zelle ist 100 px breit, und #139 hat dort schon einen
+   Kasten zu einem Zeichen geschrumpft. Was die Stufe heißt, sagt der Tooltip;
+   den Schutz trägt weiter das Schloss daneben. */
+const LEVELS = {
+  resilient: 'level.resilient', redundant: 'level.redundant',
+  pinned: 'level.pinned', single: 'level.single',
+  cold: 'level.cold', blocked: 'level.blocked',
+};
+
+/* Der Satz zu jeder Stufe. Als Tabelle und nicht als `'tip.level_' + lv`: die
+   Ids sind dann Literale, die der Katalog-Test sieht, und ein fehlender Satz
+   fällt beim Lesen auf, nicht erst im Browser. */
+const LEVEL_TIPS = {
+  resilient: 'tip.level_resilient', redundant: 'tip.level_redundant',
+  pinned: 'tip.level_pinned', single: 'tip.level_single',
+  cold: 'tip.level_cold', blocked: 'tip.level_blocked',
+};
+
+/* Die Reihenfolge der Leiter: was oben steht, will der Betreiber zuerst sehen.
+   `blocked` steht hinter `cold` — beide haben keine Kopie, aber `cold` kann eine
+   laden und `blocked` nicht; ohne Stufe (`m = 0`, das Modell wird nirgends
+   angeboten) steht zuletzt. */
+const LEVEL_RANK = {resilient: 0, redundant: 1, pinned: 2, single: 3, cold: 4, blocked: 5};
+
+/* `level` ist der Vertrag; ein Payload von vor #243 hat es nicht, und dann gibt
+   es keine Stufe — keine geratene. */
+const levelOf = m => (m && Object.prototype.hasOwnProperty.call(LEVELS, m.level)
+                      ? String(m.level) : null);
+const levelRank = m => { const lv = levelOf(m); return lv === null ? 9 : LEVEL_RANK[lv]; };
+
+/* `route` (Tabler, outline) — der Weg vom Nachfrager zum Knoten, der es
+   bedient. Genau eine Kopie heißt: es gibt einen Weg, und nur einen (#243, #254,
+   Betreiberentscheidung 12.12.). Zwischen #243 und dem 12.12. stand hier ein
+   einzelner Punkt („eine Kopie ist ein Knoten, kein Weg") — der war falsch
+   gedacht: `route-off` in amber und rot sagt „es gibt derzeit keinen Weg vom
+   Nachfrager zu einem Knoten, der es bedienen kann", also ist der Weg vom
+   Nachfrager zum Modell gemeint und nicht Maschine→Maschine. Damit war der
+   Punkt eine zweite Familie für einen Zustand, den die Route schon ausdrückt —
+   und `route-off` negierte ein Zeichen, das es nicht mehr gab. Die Zahl der
+   Kopien trägt der Tooltip (`resident n/m`) und die Form: Hub gegen Weg. */
+const ROUTE =
   '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor"' +
   ' stroke-width="2" stroke-linecap="round" stroke-linejoin="round"' +
   ' aria-hidden="true" focusable="false">' +
@@ -2249,33 +2448,135 @@ const ROUTE_ON =
   '<path d="M19 7a2 2 0 1 0 0 -4a2 2 0 0 0 0 4"/>' +
   '<path d="M11 19h5.5a3.5 3.5 0 0 0 0 -7h-8a3.5 3.5 0 0 1 0 -7h4.5"/></svg>';
 
-/* Das Abzeichen ist seit dem 21.11.2026 ein Zeichen, kein Kasten (#139): „nicht
-   routbar" stand als 84 × 35 px großer Chip in einer 100 px breiten Zelle und
-   brach auf zwei Zeilen — 21 davon in der Tabelle. Das Icon sagt dasselbe und
-   gibt der Zeile ihre Höhe zurück; der Tooltip nennt den Grund, den der Chip
-   nie genannt hat. Zwei Ursachen, zwei Sätze: `dispatch === false` heißt, der
-   Knoten bietet das Modell nicht an; sonst ist es gelistet, aber nicht geladen,
-   und die erste Anfrage zahlt einen Kaltstart. `role="img"` und `aria-label`,
-   weil ein Screenreader das Zeichen nicht sieht, den Satz aber hören soll. */
-const nrIcon = x => {
-  /* Jeder Tooltip der Seite nennt seine Quelle — dieser auch, sonst ist der Satz
-     eine Behauptung ohne Adresse (`test_every_tooltip_names_its_source`). */
-  const here = !(x.dispatch === false) && routableNow(x);
-  const text = (here ? t('models.routable')
-                     : t('models.not_routable') + ' · ' +
-                       t(x.dispatch === false ? 'models.nr_dispatch' : 'models.nr_resident')) +
-               '\n' + t('common.source') + ': /healthz → models[].hosts[].dispatch, .routable';
-  return '<span class="nrt' + (here ? ' ok' : '') + ' tip" role="img" aria-label="' + esc(text) +
-         '" data-tip="' + esc(text) + '">' + (here ? ROUTE_ON : ROUTE_OFF) + '</span>';
+/* Wie viele Knoten die Gewichte halten — die Zahl, die das Zeichen malt. Sie
+   kommt aus `models[].resident`; fehlt sie in einem älteren Payload, sagt die
+   Stufe dasselbe (sie ist aus genau dieser Zahl abgeleitet), und nur dann wird
+   sie hier gelesen. */
+const levelCopies = m => {
+  if (isNum(m.resident)) return m.resident;
+  const rank = levelRank(m);
+  return rank <= 1 ? 2 : (rank <= 3 ? 1 : 0);
+};
+
+/* Zustand, Zahl und Quelle in einem Satz — dieselbe Regel wie bei jeder Zahl. */
+const levelTip = m => {
+  const lv = levelOf(m);
+  if (lv === null) return '';
+  const parts = [t(LEVEL_TIPS[lv])];
+  if (isNum(m.resident) && isNum(m.eligible))
+    parts.push(t('level.count', {resident: nf(m.resident), eligible: nf(m.eligible)}));
+  parts.push(t('common.source') + ': ' + SRC['level_' + lv]);
+  return parts.join('\n');
+};
+
+const levelIcon = m => {
+  const lv = levelOf(m);
+  if (lv === null) return '';
+  const n = levelCopies(m);
+  /* Keine Kopie heißt zweierlei (#253): `cold` hat einen offenen Weg (gestrichelt),
+     `blocked` keinen (durchgestrichen). Ohne den Unterschied wären die beiden
+     Stufen dieselben Pixel — und die Stufe wäre auf der Seite unsichtbar. */
+  const svg = n >= 2 ? LOAD_BALANCER
+    : (n === 1 ? ROUTE : (lv === 'cold' ? ROUTE_OFF_DASHED : ROUTE_OFF));
+  const text = t(LEVELS[lv]) + ' · ' + levelTip(m);
+  return '<span class="lvl tip" data-level="' + esc(lv) + '" role="img" aria-label="' + esc(text) +
+         '" data-tip="' + esc(text) + '">' + svg + '</span>';
+};
+
+/* Der Satz der Knotenzelle (issue #243): was **dieser** Knoten mit diesem Modell
+   tut. Die Reihenfolge ist die der Tore aus `docs/routing-state.md` — das erste,
+   das zutrifft, gewinnt:
+
+     lädt gerade → bedient (inflight/Phase) → hält es (routable) →
+     nicht zugelassen (permitted false) → available false (der Knoten listet es
+     nicht) → loadable false (passt nicht ohne Verdrängen) → loadable null
+     (keine Prognose) → kalt.
+
+   Die beiden letzten sind zwei Sätze, nicht einer: „passt nicht" ist eine
+   Absage, „keine Prognose" eine offene Frage, und aus einer offenen Frage darf
+   die Seite kein Nein machen (#251). `permitted` und `available` sind ebenfalls
+   zwei Türen: die eine ist RIPPLEs Entscheidung, die andere die Liste des
+   Knotens — bis #116 stand für beide „der Knoten bietet es nicht an".
+
+   Die Absage selbst hat seit #257 **einen** Satz je Zustand statt zweier Türen
+   (#256): `unlisted` ist die fehlende Zulassung, `disabled` und `hidden` sind
+   Entscheidungen des Betreibers über ein zugelassenes Modell. Welcher der drei
+   gilt, sagt `policy` — fehlt das Feld (Payload von vor #257), bleibt der
+   gemeinsame Satz von #243 stehen, statt einen Zustand zu raten. */
+const HOST_WHERE = {
+  'models.host_loading': 'loading',
+  'models.host_serving': 'inflight, phase',
+  'models.host_resident': 'routable, loaded',
+  'models.host_unlisted': 'policy, policy_source',
+  'models.host_disabled': 'policy, policy_source',
+  'models.host_hidden': 'policy, policy_source',
+  'models.host_not_permitted': 'permitted, policy',
+  'models.nr_unlisted': 'available',
+  'models.host_not_loadable': 'loadable',
+  'models.host_no_forecast': 'loadable',
+  'models.nr_resident': 'loaded, routable',
+};
+
+/* Der Zustand, den `/healthz` meldet, und der Satz, der ihn erklärt (#257). */
+const HOST_REFUSAL = {'unlisted': 'models.host_unlisted',
+                      'disabled': 'models.host_disabled',
+                      'hidden': 'models.host_hidden'};
+
+/* Hält dieser Knoten die Gewichte? `hosts[].routable` ist die Antwort des
+   Servers; ein Payload von vor #243 trägt sie nicht, dort entscheidet `loaded`
+   mit `dispatch` wie bisher. */
+const hostHolds = x => (x.routable !== undefined
+  ? x.routable === true
+  : (!!x.loaded && x.dispatch !== false));
+
+/* Darf RIPPLE das Modell hier tragen? Seit #257 ist das eine Frage, kein UND:
+   `permitted` ist `policy === 'in_service'`, und der Server schickt beides.
+   Fehlt `permitted`, entscheidet der Zustand; fehlt auch der (Payload von vor
+   #257), sagen die alten Felder dasselbe: die Allow-List und der Policy-Level.
+   `dispatch` gehört nicht in diesen Rückfall — es enthält auch die Liste des
+   Knotens, und die ist eine andere Tür. */
+const hostPermitted = x => (x.permitted !== undefined
+  ? x.permitted === true
+  : (x.policy === 'in_service' ? true
+     : (x.policy ? false : x.allowed !== false)));
+
+const hostSentence = x => {
+  if (!x) return 'models.nr_resident';
+  if (x.loading) return 'models.host_loading';
+  if ((isNum(x.inflight) && x.inflight > 0) || x.phase) return 'models.host_serving';
+  if (hostHolds(x)) return 'models.host_resident';
+  if (!hostPermitted(x)) {
+    /* Ein Satz je Zustand (#257): der Betreiber liest, welcher der vier gilt,
+       und was er ändern muss. Ein Payload ohne `policy` trägt keinen Zustand —
+       dort bleibt der gemeinsame Satz, statt einen zu erfinden. */
+    return HOST_REFUSAL[x.policy] || 'models.host_not_permitted';
+  }
+  if (x.available === false) return 'models.nr_unlisted';
+  if (x.loadable === false) return 'models.host_not_loadable';
+  if (x.loadable === null) return 'models.host_no_forecast';
+  return 'models.nr_resident';
+};
+
+/* Jeder Tooltip der Seite nennt seine Quelle — dieser auch, sonst ist der Satz
+   eine Behauptung ohne Adresse (`test_every_tooltip_names_its_source`). */
+const hostTip = x => {
+  const id = hostSentence(x);
+  return t(id) + '  ' + t('common.source') + ': /healthz → models[].hosts[].' + HOST_WHERE[id];
 };
 
 function renderModels(h) {
   const keyed = !!adminKey();
   const order = new Map((h.hosts || []).map((x, i) => [x.name, i]));
   const models = (h.models || []).slice().sort((a, b) => {
+    /* Die Leiter zuerst (#243, `docs/routing-state.md`): `resilient` oben ist
+       der Zweck der Reihenfolge — es ist das, was der Betreiber zuerst sehen
+       will. Danach `loaded`, dann die Id; ein Payload ohne Stufe fällt auf die
+       alte Ordnung zurück, weil dann alle denselben Rang tragen. */
+    const ra = levelRank(a), rb = levelRank(b);
+    if (ra !== rb) return ra - rb;
     const la = a.hosts.some(x => x.loaded) ? 0 : 1;
     const lb = b.hosts.some(x => x.loaded) ? 0 : 1;
-    return la !== lb ? la - lb : a.id.localeCompare(b.id);
+    return la !== lb ? la - lb : String(a.id).localeCompare(String(b.id));
   });
   const loaded = models.filter(m => m.hosts.some(x => x.loaded));
   const dim = models.filter(m => !m.hosts.some(x => x.loaded));
@@ -2308,25 +2609,26 @@ function renderModels(h) {
   const why = keyed ? ''
     : '<div class="pol-why">' + esc(keyHelp()) + '</div>';
 
-  /* Acht Spalten in einem festen Raster; die Breiten sind aus den gemessenen
-     Textbreiten der Kopfzeilen abgeleitet, damit keine Unterzeile über ihre
-     Spalte hinausläuft. Die Knotenspalte trägt seit #11 zusätzlich das
-     Policy-Feld und ist deshalb breiter als der längste Knotenname.
+  /* Acht Spalten in einem festen Raster. Die Knotenspalte trägt seit #11
+     zusätzlich das Policy-Auswahlfeld — und seit #257 dessen vier Zustände, von
+     denen „nicht zugelassen" in jeder Sprache das längste Wort ist. Gemessen
+     am 12.12.2026 im Browser über alle sechzehn Kataloge (Select mit `width:
+     auto`, dieselbe Schrift): Ungarisch „nincs engedélyezve" 138 px, Griechisch
+     „απενεργοποιημένο" 133, Deutsch „nicht zugelassen" 122, Polnisch 118,
+     Chinesisch 62. Dazu 16 px Zellenpolster und 2 px Rahmen — daher 156 px.
+     Vorher standen hier 108, das Feld hatte 90 und schnitt in allen Sprachen ab
+     außer Englisch und Chinesisch; auf dem Telefon fiel es nicht auf, weil die
+     Tabelle dort unter 700 px zu Karten wird und das Feld die Zeile bekommt.
 
-     The fixed widths are the measured maxima of the header cells across all
-     sixteen catalogs, not estimates: Greek needs 105 px for "φορτωμένο",
-     Hungarian 105 for the node and 99 for the context, Russian 93 for "req",
-     Turkish 97 for threads. A column that is too narrow does not clip its
-     header — the text runs into the neighbouring column, which reads as a
-     rendering bug (#53). The last column keeps its 104 px: its subtitle names
-     the measurement (`measured here`), and the longest of the sixteen
-     translations still needs the room. Since #124 the cell holds one number —
-     the machine capability moved into the tooltip. */
+     Den Platz gibt die Spalte „geladen": ihr Kopf braucht im längsten Katalog
+     56 px (Griechisch „φορτωμένο"), ihre Zelle höchstens 28 (eine Zahl oder ein
+     Punkt), also reichen 80 statt 108. Der Rest (20 px) kommt aus der
+     Modellspalte, die `auto` ist und den Rest ohnehin teilt. */
   return `
     ${why}
     <table>
       <colgroup>
-        <col style="width:auto"><col style="width:108px"><col style="width:108px">
+        <col style="width:auto"><col style="width:156px"><col style="width:80px">
         <col style="width:104px"><col style="width:96px"><col style="width:100px">
         <col style="width:122px"><col style="width:102px">
       </colgroup>
@@ -2349,8 +2651,8 @@ function renderModels(h) {
 /* ── Regeln ohne Tabellenzeile (issue #16) ────────────────────────────────── */
 /* Die Tabelle oben wird aus /healthz gebaut und kennt deshalb nur Modelle, die
    ein Knoten **gerade** anbietet. Die Modelldatei kann aber eine Regel für ein
-   Modell halten, das der Knoten nicht mehr führt — nach einer Allow-List-
-   Änderung, einem oMLX-Update oder einer gelöschten Modelldatei. Diese Regel
+   Modell halten, das der Knoten nicht mehr führt — nach einer geänderten
+   Aussaat, einem oMLX-Update oder einer gelöschten Modelldatei. Diese Regel
    hätte keine Zeile, wäre also unsichtbar und nur über die Admin-Routen
    zurücknehmbar. Deshalb liest der Betriebsblock `GET /admin/nodes/{n}/models`
    und zeigt jede Regel mit `offered: false`.
@@ -2578,7 +2880,7 @@ function renderDist(h, s, c) {
      `loaded` and `dispatch` are per (model, node), and both are required: a
      model that is resident but not routed to is not part of the distribution.
      `MarkItDown` is an oMLX-internal tool and arrives as `dispatch: false`,
-     `allowed: false`, `actual_size: 0`, `tg_tps: null` on every node — it gets
+     `policy: "unlisted"`, `actual_size: 0`, `tg_tps: null` on every node — it gets
      no row until a policy says otherwise. Models that are not loaded (20 of 23
      today) stay out as before. */
   const residentRoutable = m => (m.hosts || []).some(
@@ -2602,6 +2904,15 @@ function renderDist(h, s, c) {
      Jetzt trägt sie dasselbe Raster wie jeder Modellblock: eine Zeile je Knoten,
      jede Zahl unter ihrer Beschriftung, in derselben Schriftgröße — die Zahl, die
      die Platzierung steuert, ist keine Fußnote. */
+  /* Die Währung in der Kopfzeile der Spalte „Ist" (issue #258). Sie hieß „Ist"
+     und nichts an der Zeile sagte, wovon — daneben stand „Anfragen", und der
+     Betreiber rechnete 116 zu 6 Anfragen und erwartete 95 %, während der Block
+     die Thread-Slots zeigte (3 : 3 = 50 %). Beides war richtig, nur nicht
+     dasselbe. Die Zahl bleibt, wie sie ist; ihr Nenner steht jetzt im Kopf. */
+  const actualHead = key => t('dist.th_actual') + ' (' +
+    t(key === 'requests' ? 'dist.th_req'
+      : key === 'work' ? 'dist.unit_work' : 'dist.unit_slots') + ')';
+
   const fleetBlock = (() => {
     const hosts = h.hosts || [];
     const act = th.actual_share || {};
@@ -2643,7 +2954,7 @@ function renderDist(h, s, c) {
           <span class="dc num drate"><b>${esc(t('fleet.series_per_thread'))}</b><span class="key">÷ n</span></span>
           <span class="dc num tip" data-tip="${esc(t('dist.requests_tip') + '  ' + t('common.source') + ': /stats → by_host[].requests')}"><b>${esc(t('dist.th_req'))}</b><span class="key">${esc(t('dist.th_req_sub', {n: nf(win)}))}</span></span>
           <span class="dc num"><b>${esc(t('dist.th_target'))}</b><span class="key">${esc(t('dist.th_target_sub'))}</span></span>
-          <span class="dc num"><b>${esc(t('dist.th_actual'))}</b><span class="key">%</span></span>
+          <span class="dc num"><b>${esc(actualHead('slots'))}</b><span class="key">%</span></span>
           <span class="dc num"><b>${esc(t('dist.th_delta'))}</b><span class="key">${esc(t('dist.th_delta_sub'))}</span></span>
         </div>
         ${rows}
@@ -2807,7 +3118,7 @@ function renderDist(h, s, c) {
           <span class="dc num drate"><b>${esc(t('fleet.series_per_thread'))}</b><span class="key">÷ n</span></span>
           <span class="dc num tip" data-tip="${esc(reqTip)}"><b>${esc(t('dist.th_req'))}</b><span class="key">${esc(t('dist.th_req_sub', {n: nf(win)}))}</span></span>
           <span class="dc num"><b>${esc(t('dist.th_target'))}</b><span class="key">${esc(t('dist.th_target_sub'))}</span></span>
-          <span class="dc num"><b>${esc(t('dist.th_actual'))}</b><span class="key">%</span></span>
+          <span class="dc num"><b>${esc(actualHead(key))}</b><span class="key">%</span></span>
           <span class="dc num"><b>${esc(t('dist.th_delta'))}</b><span class="key">${esc(t('dist.th_delta_sub'))}</span></span>
         </div>
         ${rows}
@@ -4592,11 +4903,12 @@ const policyPath = (node, model) => '/admin/nodes/' + encodeURIComponent(node) +
 /* Ein Satz aus der Antwort von GET/POST/DELETE — für den Betriebsblock. Die
    Felder sind die der Admin-Sicht und nicht erfunden: `level` (der Zustand),
    `listed` (wäre das Modell in /v1/models?) und `dispatch` (würde RIPPLE
-   hierhin routen?). */
+   hierhin routen?). Der Zustand ist ein Token; das Wort kommt aus dem Katalog
+   (#257), damit das deutsche Bild nicht `unlisted` schreibt. */
 const policyLine = (res, model) => {
   const row = ((res && res.models) || []).find(r => r.id === model);
   if (!row) return t('policy.saved');
-  return (row.level || t('models.policy_active')) +
+  return (policyWord(row.level) || row.level || t('models.policy_active')) +
     (row.listed ? ' · ' + t('policy.in_models') : ' · ' + t('policy.not_in_models')) +
     (row.dispatch ? ' · ' + t('policy.routes_here') : ' · ' + t('policy.no_route'));
 };
@@ -4607,23 +4919,32 @@ async function modelPolicy(sel) {
   const was = sel.getAttribute('data-level') || '';
   const level = sel.value || '';
   if (level === was) return;
+  /* Ein leeres Feld ist kein Zielzustand, sondern „der Payload nennt keinen"
+     (#257): die Auswahl dort ist der Platzhalter, kein Auftrag. */
+  if (!POLICY_LABEL.has(level)) { sel.value = was; return; }
   if (!adminKey()) { sel.value = was; policyNotice(keyHelp(), 'warn'); tick(); return; }
 
-  /* `hidden` ist die eine Stufe, die der Client sieht: Hermes und opencode
-     verlieren das Modell aus ihrer Liste. Deshalb vorher fragen — und beim
-     Zurücknehmen ebenso, weil auch das die Liste verändert. `disabled` ist die
-     stille Stufe und kommt ohne Rückfrage aus. */
-  const ask = level === 'hidden'
-    ? t('policy.confirm_hide', {model: model, node: node})
-    : level === ''
+  /* Die zwei Zielzustände, die der Client sieht: `hidden` und `unlisted`
+     nehmen das Modell aus /v1/models, sobald kein Knoten es mehr anbietet —
+     Hermes und opencode verlieren es dann aus ihrer Liste. Deshalb vorher
+     fragen, und ebenso beim Weg zurück nach `in_service`, weil auch der die
+     Liste verändert. `disabled` ist die stille Stufe und kommt ohne Rückfrage
+     aus, in beide Richtungen. */
+  const ask = level === 'hidden' ? t('policy.confirm_hide', {model: model, node: node})
+    : level === 'unlisted' ? t('policy.confirm_unlist', {model: model, node: node})
+    : (level === 'in_service' && (was === 'hidden' || was === 'unlisted'))
       ? t('policy.confirm_restore', {model: model, node: node})
       : '';
   if (ask && !window.confirm(ask)) { sel.value = was; return; }
 
   try {
-    const res = level
-      ? await adminApi('POST', policyPath(node, model) + '?level=' + encodeURIComponent(level))
-      : await adminApi('DELETE', policyPath(node, model));
+    /* Ein Weg für alle vier Zielzustände (#257): der Zustand ist der Wert, den
+       die Ablage speichert, also geht er als `level` an dieselbe Route, die das
+       Auswahlfeld schon schrieb. Kein zweiter Aufruf, kein DELETE: „in Betrieb"
+       ist ein Zustand wie die anderen drei und muss auch für ein Modell
+       funktionieren, das in keiner Aussaat steht. */
+    const res = await adminApi('POST', policyPath(node, model) +
+                               '?level=' + encodeURIComponent(level));
     policyNotice(t('policy.notice', {node: node, model: model, line: policyLine(res, model)}), 'ok');
     /* Der Zustand hat sich geändert: die Admin-Sicht, aus der die Liste der
        Regeln ohne Zeile kommt, ist damit veraltet. Der nächste Tick liest sie
@@ -4675,8 +4996,8 @@ const lockWarn = m => !m.builtin && !!m.lock && m.feasible === false;
 /* Sperrbar ist **jedes** Modell (issue #118): Sperrbarkeit ist eine Eigenschaft
    des Modells, nicht seiner Routbarkeit. Der Lock sagt, was passiert, *wenn* ein
    Modell resident ist — also muss er auf einem kalten Modell setzbar sein, auf
-   einem, das die Allow-List nicht durchlässt, und auf einem, das noch kein
-   Knoten listet (frischer oMLX-Start). #28 verweigerte solche Schreibvorgänge,
+   einem, das `unlisted` ist, und auf einem, das noch kein Knoten listet
+   (frischer oMLX-Start). #28 verweigerte solche Schreibvorgänge,
    weil eine Sperre dort nichts verweigern könne; das war die falsche Frage.
    Die eine Ausnahme ist kein Modell, sondern ein oMLX-Builtin (MarkItDown,
    `builtin: true` aus `/healthz`): immer gesperrt, nicht aufhebbar. Sein Schloss

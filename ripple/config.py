@@ -256,7 +256,19 @@ class HostConfig:
     source: str = "config"
 
     def model_allowed(self, model: str) -> bool:
-        """An empty allow-list means: everything the host offers."""
+        """The **seed** of the policy state: does this file name `model`?
+
+        `config.yaml → hosts.<n>.models` is the deployment record and the
+        default-deny seed (issue #257): a model it names is `in_service` unless
+        the store says otherwise, one it does not name is `unlisted`. An empty
+        list is the older statement "everything this host offers" — kept, and
+        warned about by `ripple doctor`, because such a node approves a model
+        nobody wrote down.
+
+        No routing path calls this directly any more. The one decision point is
+        `HostRuntime.model_policy_state()`, which asks this only for the seed; a
+        second caller would be a second rule, which is what #257 removed.
+        """
         return not self.models or model in self.models
 
     @property
@@ -547,9 +559,14 @@ class AuthConfig:
     # Requests from these addresses may pass without a key (loopback only by
     # default, so the operator's own tools keep working during the switch).
     allow_loopback: bool = False
-    # A model outside a key's allow-list is answered with 404 model_not_found,
-    # like OpenAI does, instead of leaking that it exists.
-    hide_foreign_models: bool = True
+    # A model outside a key's allow-list is a 404 model_not_found, like OpenAI
+    # does, instead of leaking that it exists — and `GET /v1/models` leaves it
+    # out of the list. Both are unconditional (`keys.py` `model_allowed`,
+    # `proxy.py` `_merged_models`), so there is no switch to set: a list entry
+    # no request could be answered from is worse than no entry, which is the
+    # rule `docs/model-policy.md` states for `/v1/models`. The
+    # `hide_foreign_models` key that promised otherwise was parsed, written by
+    # `ripple init` and read by nothing (issue #245, removed).
 
 
 @dataclass
@@ -2405,7 +2422,6 @@ def load_config(path: str | Path) -> Config:
         admin_key=str(auth_raw.get("admin_key") or ""),
         admin_key_file=str(auth_raw.get("admin_key_file") or ""),
         allow_loopback=bool(auth_raw.get("allow_loopback", False)),
-        hide_foreign_models=bool(auth_raw.get("hide_foreign_models", True)),
     )
 
     dis = DiscoveryConfig(

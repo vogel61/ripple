@@ -119,6 +119,82 @@ class Decision:
 
 
 # --------------------------------------------------------------------------
+# The routing ladder (issue #243)
+# --------------------------------------------------------------------------
+def routing_level(*, resident: int, eligible: int, locked: bool,
+                  loadable_anywhere: bool | None) -> str | None:
+    """The seven levels of `docs/routing-state.md`, derived and never stored.
+
+    `resident` is the number of nodes that hold the weights **now**, `eligible`
+    the number that could carry the model at all (enabled, in the pool, a
+    readable model list, and the dispatch predicate true), and `locked` the
+    model's lock state. `loadable_anywhere` is the fleet's answer to "could one
+    of those eligible nodes load it **now**, without evicting anything":
+    `True` / `False` when they answered, `None` when nobody was asked (guard
+    off, no ceiling, no `estimated_size`) — and `None` is *not* `False`, the
+    rule the whole ladder follows. Three measured numbers and one operator
+    decision; the level follows from them and is recomputed on every read, so a
+    stored badge cannot drift away from the numbers it was made of.
+
+    ===========  ==================  =======================================================
+    level        condition           what an operator may conclude
+    ===========  ==================  =======================================================
+    `resilient`  n ≥ 2, locked       two nodes serve it and RIPPLE will not unload either
+                                     copy — it survives the loss of a node without a load
+    `redundant`  n ≥ 2               either node can serve it, but a memory-hungry
+                                     neighbour may take one copy
+    `pinned`     n = 1, locked       one copy, protected by RIPPLE; that node is a single
+                                     point of failure
+    `single`     n = 1               one copy and nothing protects it
+    `cold`       n = 0, m ≥ 1,       nothing resident, and a node *could* load it: the
+                 loadable ≠ False    first request pays that load
+    `blocked`    n = 0, m ≥ 1,       nothing resident, and no eligible node can load it now
+                 loadable = False    — the request cannot be served at all until the fleet
+                                     makes room (unlock, evict, another node)
+    `None`       m = 0               no row for this node: it is not offered there
+    ===========  ==================  =======================================================
+
+    `blocked` is a measurement and not a preference — measured 2026-12-12 on the
+    real fleet (a throwaway instance on :8011 against the live hosts):
+
+        GLM-5.2-oQ4              n=0  m=1  loadable=False (alpha)
+        Qwen3.5-122B-A10B-4bit   n=0  m=2  loadable=False (beta, alpha)
+
+    Both rows used to read `cold` — "the first request pays a load" — and that
+    load was the one thing that could not happen on any eligible node. The same
+    sentence had already been caught on 2026-12-09 (a locked model holding the
+    memory the load needed, `docs/routing-state.md`); #243 step 1b made it a
+    level instead of leaving it as a comment. So `cold` is narrowed to what it
+    always meant: nothing resident *and* somebody could load it.
+
+    `locked` means **only** "RIPPLE does not unload this copy". Since the
+    2026-12-10 measurement that is the whole promise: oMLX' prefill guard took a
+    copy RIPPLE had locked (14 GB of reserve for a 213 270-token request, #247)
+    and an operator load through oMLX' own admin API took three more (#249). The
+    robustness against that pressure is `usable` (#248), an indicator orthogonal
+    to this ladder — a `pinned` copy can be usable, a `redundant` one unusable on
+    one node and usable on the other. `resilient` and `pinned` therefore say
+    "RIPPLE-side protection", never "nothing can take it away".
+
+    `resident > eligible` cannot happen where the caller counts as this contract
+    says (every resident host is an eligible host); the arithmetic does not
+    depend on it, so a caller that gets it wrong still gets a label rather than
+    an exception.
+    """
+    if eligible <= 0:
+        return None
+    if resident >= 2:
+        return "resilient" if locked else "redundant"
+    if resident == 1:
+        return "pinned" if locked else "single"
+    # Nothing resident. `blocked` only when the fleet said so — a `None` is
+    # "nobody asked", and unknown is never a no.
+    if loadable_anywhere is False:
+        return "blocked"
+    return "cold"
+
+
+# --------------------------------------------------------------------------
 # Residency and eviction forecast (FA-12, FA-18)
 # --------------------------------------------------------------------------
 def residency_tier(host: HostRuntime, model: str, cfg: Config,
@@ -320,14 +396,16 @@ def _policy_decision(model: str, blocked: list[HostRuntime]) -> Decision:
     Not a 404: the model exists and `/v1/models` may still list it (a `disabled`
     model is deliberately still offered). Not `no_healthy_host` either — every
     host here is healthy; the operator said no. The message has to be one a
-    human can act on, so it names the hosts, their levels and the endpoint that
+    human can act on, so it names the hosts, their states and the endpoint that
     undoes it.
+
+    Only `disabled` and `hidden` reach this: an `unlisted` pair is "not
+    permitted here", which the old allow-list answered with a 404 and which must
+    keep answering that way (issue #257).
     """
     detail = ", ".join(
-        f"{h.cfg.name}={(h.policy.level(h.cfg.name, model) if h.policy else None) or 'disabled'}"
-        for h in blocked)
-    hidden_everywhere = all(h.policy is not None and h.policy.hides(h.cfg.name, model)
-                            for h in blocked)
+        f"{h.cfg.name}={h.model_policy_state(model)}" for h in blocked)
+    hidden_everywhere = all(h.model_hidden(model) for h in blocked)
     reason = "model_hidden" if hidden_everywhere else "model_disabled"
     return Decision(
         host=None, reason=reason, error_status=503,
@@ -490,8 +568,8 @@ def choose(fleet: Fleet, cfg: Config, registry: ThreadRegistry, model: str, *,
     must reach `admit()` — two predicates would answer two different things
     about one host.
     """
-    # The allow-list is part of the contract, not decoration (§5.1): a host may
-    # only serve the models it is configured for, otherwise the eviction
+    # The policy state is part of the contract, not decoration (§5.1): a host may
+    # only serve the models it is permitted for, otherwise the eviction
     # forecast from FA-18 is built on a model it was never meant to hold.
     offered = [h for h in fleet.hosts if h.cfg.enabled and h.model_available(model)]
     if not offered:
@@ -500,10 +578,12 @@ def choose(fleet: Fleet, cfg: Config, registry: ThreadRegistry, model: str, *,
         # purpose not being served. `hidden` and `disabled` both reach here
         # because `model_available()` is the one predicate for both — the
         # difference is only what `/v1/models` shows and which reason the
-        # client gets.
+        # client gets. An `unlisted` pair is *not* this case: "not permitted
+        # here" is what the old allow-list answered with a 404, and it keeps
+        # that answer (issue #257).
         switched_off = [h for h in fleet.hosts
-                        if h.cfg.enabled and h.cfg.model_allowed(model)
-                        and model in h.models and not h.model_available(model)]
+                        if h.cfg.enabled and model in h.models
+                        and h.model_policy_state(model) in ("disabled", "hidden")]
         if switched_off:
             return _policy_decision(model, switched_off)
         unhealthy = [h for h in fleet.hosts
@@ -1159,10 +1239,60 @@ def plan_rebind(fleet: Fleet, cfg: Config, registry: ThreadRegistry, *,
 
 
 
+def cold_copy_elsewhere(fleet: Fleet, host: HostRuntime, model: str) -> str | None:
+    """Does another node hold `model` while this one does not? Name it, or None.
+
+    Issue #250: a thread is bound to a node, oMLX takes that node's copy away
+    (`A.models[m1].loaded is False`), and the next turn used to be admitted
+    anyway — `admit()` asked `model_available()` (`ripple/hosts.py:2412`),
+    which answers "would RIPPLE dispatch here", cold load included. For a
+    400 GB model that is a cold start the fleet could have avoided, because
+    the other node had the weights resident.
+
+    The predicate is deliberately narrow, so that the answer is a fact and not
+    a preference:
+
+    * `host.model_routable(model)` (`ripple/hosts.py:2422`: offered, list
+      readable, `loaded`) → None. A node that holds the model needs no rescue.
+    * no *other* node that is `enabled`, `in_pool` and `model_routable` → None.
+      On a cold fleet the cold load is the correct answer, and a veto there
+      would only turn a working request into a 503.
+    * otherwise the first such node in sorted order, as one sentence naming
+      both sides — the caller puts it in the reason and the log line.
+
+    An unreadable model list is "unknown", not "gone": `model_routable()`
+    returns False for it, so the other node's list decides. If that is
+    unreadable too, nothing is known and no veto is issued — the same
+    asymmetry `model_available()` documents for #53 (a list that could not be
+    read must not be read as absence).
+
+    Two callers, one predicate: `admit()` below vetoes with it, and the
+    request path in `ripple/proxy.py` reuses the same string for the reason
+    token. A second predicate would eventually answer differently about the
+    same host.
+    """
+    if host.model_routable(model):
+        return None
+    for other in sorted(fleet.hosts, key=lambda h: h.cfg.name):
+        if other is host or not other.cfg.enabled or not other.in_pool:
+            continue
+        if other.model_routable(model):
+            return (f"{model} is not resident on {host.cfg.name}; "
+                    f"resident on {other.cfg.name}")
+    return None
+
+
 def admit(fleet: Fleet, host: HostRuntime, model: str,
           is_utility: bool = False) -> tuple[bool, str | None]:
     """Admission for an already bound thread (§6.1): health and hard capacity.
     No rebinding — a veto here means 503 or fallback, never a move.
+
+    The cold-copy veto (#250) is the one gate that *is* about another node:
+    `model_available()` lets a bound thread through on a node that would have
+    to load the weights, even when a different node holds them. `admit()` is a
+    veto, not a planner — it cannot move the thread; `choose()`
+    (`ripple/placement.py:470`) does that, and the request path falls back to
+    it when this returns False (`ripple/proxy.py`, the FA-11 branch).
 
     `is_utility` is the request's class (issue #193), computed once by the
     caller and shared with `choose()`: an embedding or a rerank is measured
@@ -1182,6 +1312,12 @@ def admit(fleet: Fleet, host: HostRuntime, model: str,
         if level:
             return False, f"model {model!r} is {level} on {host.cfg.name}"
         return False, f"model not offered by {host.cfg.name}"
+    cold = cold_copy_elsewhere(fleet, host, model)
+    if cold is not None:
+        # A load of several hundred GB is not "capacity": the node cannot serve
+        # this turn with what it holds (#250), and the node that can is one
+        # `choose()` away.
+        return False, cold
     if _at_cap(host, is_utility):
         used, cap = _admission_load(host, is_utility)
         budget = "max_inflight_utility" if is_utility else "max_inflight"
@@ -1233,6 +1369,16 @@ class MigrateHost:
     spill_threshold: int = 0       # 0 = no spill limit
     in_pool: bool = True           # healthy, identity verified, model offered
     resident: bool = True          # the model is loaded here: a cold load never pays
+
+    # -- memory headroom (issue #246) ---------------------------------------
+    # Copied from the host's admission forecast, never recomputed here: a second
+    # arithmetic is exactly how the badge and the dispatcher drift apart
+    # (`docs/routing-state.md`). `hard_threshold == 0.0` is the guard off — oMLX
+    # then checks nothing before loading, so the question is **unanswered**, not
+    # answered with "yes", and the decision must not read it as a veto either.
+    ceiling_bytes: int | None = None   # the node's memory ceiling; None = not measured
+    used_bytes: int | None = None      # what is resident now; None = not measured
+    hard_threshold: float = 0.0        # share of the ceiling oMLX admits to; 0 = guard off
 
 
 @dataclass(frozen=True)
@@ -1292,17 +1438,21 @@ class MigrationDecision:
 
 #: How informative a refusal is when several candidates refused for different
 #: reasons. The first one that got furthest into the arithmetic is reported: a
-#: candidate that failed on price says more than one that had no curve at all.
+#: candidate that failed on price says more than one that had no curve at all —
+#: except for a physical veto, which says more than any arithmetic: a node that
+#: cannot hold the model is refused before a single number is priced
+#: (issue #246, rank 0).
 _REFUSAL_RANK = {
-    "cost_exceeds_ttl": 0,
-    "no_repayment": 1,
-    "cooldown": 2,
-    "gain_below_band": 3,
-    "delta_non_positive": 4,
-    "no_curve": 5,
+    "no_headroom": 0,
+    "cost_exceeds_ttl": 1,
+    "no_repayment": 2,
+    "cooldown": 3,
+    "gain_below_band": 4,
+    "delta_non_positive": 5,
+    "no_curve": 6,
     # No prefill price *yet* and a probe is running: the least informative
     # refusal, because the next scan will have the number (issue #218).
-    "measuring": 6,
+    "measuring": 7,
 }
 
 
@@ -1444,8 +1594,37 @@ def _price_move(*, src: MigrateHost, dst: MigrateHost, tokens: int, turns_left: 
     `assumed_completion_tokens`. What is new is the multiplier — the benefit is
     earned on every turn that follows, so it is `turns_left × gain_per_turn`
     against a threshold that carries the band and, for a return, the factor.
+
+    *Why the headroom veto comes first* (issue #246). A node that cannot hold the
+    model needs no measurement: pricing it would fire a prefill probe for a
+    destination that is refused anyway, and the numbers it produced would only
+    make the refusal look arguable. The gate is the host's own admission numbers
+    read as values — `used_bytes` against `hard_threshold × ceiling_bytes`, the
+    expression `HostRuntime.preload_forecast()` prices against, not a second
+    arithmetic (`docs/routing-state.md`) — and `>=` is
+    deliberate: the incident of 2026-12-10 sat exactly on the line (497.6 GB
+    against a 497.3 GB target) and oMLX evicted the model fifteen minutes later
+    to make room for a prefill, so the thread paid 79.7 s of reload. Unknown
+    numbers are not a veto: `None` (not measured) and `hard_threshold == 0.0`
+    (guard off, the node decides) both leave the question unanswered, and an
+    unanswered question must not become a "no".
     """
     priced: dict[str, float | str | None] = {"dst": dst.name}
+    if (dst.ceiling_bytes and dst.used_bytes is not None and dst.hard_threshold > 0):
+        target = dst.hard_threshold * dst.ceiling_bytes
+        if dst.used_bytes >= target:
+            used_gb = dst.used_bytes / 1e9
+            target_gb = target / 1e9
+            # The ratio is against the *admission target*, not the ceiling: 1.0
+            # is the line this refusal fires on, so a log line and a test read
+            # the same number as the verdict.
+            priced.update({"used_gb": round(used_gb, 1),
+                           "target_gb": round(target_gb, 1),
+                           "used_ratio": round(dst.used_bytes / target, 4)})
+            return ("no_headroom",
+                    f"{dst.name} at {round(100 * dst.used_bytes / target)}% of its "
+                    f"admission target: {used_gb:.1f} GB of {target_gb:.1f} GB",
+                    priced)
     if dst.pp_tps <= 0:
         # The pp_tps chain ended without a number and asked the node to measure
         # one (issue #218): the move is not unevaluable, it is being measured.
@@ -1525,9 +1704,11 @@ def decide_migration(*, cfg: Config, thread_state: ThreadState, fleet: MigrateFl
        run at all (the fleet budget is passed in: `rebind.max_per_hour` bounds
        the fleet, the pin below bounds the conversation).
     2. `pinned` — mechanism (c): this conversation has already spent its moves.
-    3. per candidate: `measuring` (no prefill price yet — a probe is running) →
-       `cost_exceeds_ttl` → `no_curve` (only an empty curve) →
-       `delta_non_positive` → `no_repayment` → `cooldown`/`gain_below_band`.
+    3. per candidate: `no_headroom` (the node cannot hold the model — a physical
+       veto, asked before anything is priced) → `measuring` (no prefill price yet
+       — a probe is running) → `cost_exceeds_ttl` → `no_curve` (only an empty
+       curve) → `delta_non_positive` → `no_repayment` →
+       `cooldown`/`gain_below_band`.
     4. `moved` — the highest `Δtotal` among those that cleared every gate.
 
     `assumed_completion_tokens` is the default 400 from the contract; a caller
@@ -1668,6 +1849,12 @@ def fleet_view(fleet: Fleet, cfg: Config, registry: ThreadRegistry, model: str, 
     here"; `_price_move` subtracts that one from a destination to get `m`, and
     reads the source's count as `n` unchanged (the thread itself is already
     part of it).
+
+    `ceiling_bytes` / `used_bytes` / `hard_threshold` are copied verbatim from
+    the host's admission forecast (issue #246): the decision asks whether the
+    node can hold the model, and it asks with the numbers `preload_forecast()`
+    already uses, not with a second arithmetic of its own. `None` stays `None`
+    — "not measured" is a state the view must not turn into a zero.
     """
     rb = cfg.placement.rebind
     decay = cfg.placement.thread_decay_seconds
@@ -1689,6 +1876,9 @@ def fleet_view(fleet: Fleet, cfg: Config, registry: ThreadRegistry, model: str, 
             in_pool=bool(host.cfg.enabled and host.in_pool and host.identity_ok
                          and host.model_available(model)),
             resident=bool(info is not None and info.loaded),
+            ceiling_bytes=host.ceiling_bytes,
+            used_bytes=host.used_bytes,
+            hard_threshold=float(host.cfg.hard_threshold),
         )
     return MigrateFleet(hosts=hosts,
                         delta_history=tuple(float(x) for x in delta_history))

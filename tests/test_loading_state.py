@@ -233,3 +233,42 @@ async def test_ending_a_load_does_not_revive_a_host_that_was_down(
     host.end_loading("request_returned")
     assert host.status == "down"
     assert host.in_pool is False
+
+
+# ---------------------------------------------------------------------------
+# Who started the load (issue #249)
+# ---------------------------------------------------------------------------
+def test_load_note_says_who_started_the_load():
+    """`/healthz → hosts[].load`: our own sources are not foreign, all else is.
+
+    `RIPPLE_LOAD_SOURCES` is an allow-list of RIPPLE's own sources, so a value
+    nobody here knows counts as foreign. That is the honest direction: oMLX has
+    an admin API of its own, a load started there is only observed
+    (`_note_external_load`, `source: "omlx"`), and the page must not claim
+    RIPPLE started something it merely watched.
+    """
+    host = _bare_host()
+    assert host.load_note() is None
+
+    host.begin_loading("m1", size_gb=111.6, eta_seconds=40.0, source="preload")
+    note = host.load_note()
+    assert note["model"] == "m1"
+    assert note["source"] == "preload"
+    assert note["foreign"] is False
+    assert note["size_gb"] == 111.6
+    assert note["started_at"] == host.loading["started_at"]
+    assert note["eta_s"] == 40.0
+
+    for source in ("dispatch", "calibration", "calibration_restore"):
+        host.begin_loading("m1", size_gb=111.6, eta_seconds=40.0, source=source)
+        assert host.load_note()["foreign"] is False, source
+
+    host.begin_loading("m1", size_gb=111.6, eta_seconds=40.0, source="omlx")
+    assert host.load_note()["source"] == "omlx"
+    assert host.load_note()["foreign"] is True
+
+    host.begin_loading("m1", size_gb=111.6, eta_seconds=40.0, source="future-thing")
+    assert host.load_note()["foreign"] is True
+
+    host.end_loading("test")
+    assert host.load_note() is None

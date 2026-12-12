@@ -163,12 +163,49 @@ configuration.
 | `max_inflight` | int | hard upper bound | prevents overload (FA-5) |
 | `spill_threshold` | int | from when full | spillover decision (FA-5) |
 | `memory_pressure` | float, optional | cold-load pressure mark | preference, not a limit: a host above it loses to a roomier one; unset = off (FA-18) |
-| `models[]` | list | **allow-list** | this host may only serve these models |
+| `models[]` | list | **the seed of the policy state** | this host may only serve these models; a model it does not name is `unlisted` |
 | `warmup[]` | list | **accepted, inert** — FA-16 is not implemented; a non-empty list warns at startup | none; the key exists so an old config still parses |
 
-The allow-list is the most important item in this layer: without it a
-request for a 400 GB model can land on a host that is not supposed to hold
-it at all, and the eviction forecast from FA-18 becomes waste paper.
+The list is the most important item in this layer: without it a request for a
+400 GB model can land on a host that is not supposed to hold it at all, and the
+eviction forecast from FA-18 becomes waste paper.
+
+**One state per (host, model), four values (issue #257).** The pair is
+`in_service`, `disabled`, `hidden` or `unlisted`, and
+`permitted == (state == in_service)`. The state comes from exactly one place,
+`HostRuntime.model_policy_state()`: a rule in `~/.ripple/models.yaml` wins,
+otherwise `hosts.<n>.models` in `config.yaml` — the **seed** — decides. A model
+the seed names is `in_service`; a model it does not name is `unlisted`, i.e. not
+routed and not offered.
+
+The seed is the whitelist and it stays one. It must never be expressed as a list
+of what to keep out: that fails open, and the incident behind #246 (a 453.6 GB
+load that evicted a locked model) is what failing open costs. **Default-deny is
+the guard, and it needs no second data structure**: a model pulled onto the node
+tomorrow is in no seed and has no rule, so it is `unlisted` and not routable —
+which is the whole of the 2026-12-10 eviction incident, closed without a list
+somebody has to remember to maintain.
+
+An **empty** `hosts.<n>.models` still means "everything this node offers". That
+is the older meaning of the list, kept for backwards compatibility: a fleet that
+never wrote it must not lose its models on upgrade. It is also the one hole in
+the guard, and `ripple doctor` warns about such a node by name, with the field to
+fill in.
+
+The runtime half is a **rule** in `~/.ripple/models.yaml` (instant, recorded with
+`since`/`by`, survives a restart, wins per pair). `in_service` is a writable
+state, so a model the seed does not name can be approved without editing
+`config.yaml` and restarting; `DELETE /admin/nodes/{name}/models/{model}` drops
+the rule and hands the pair back to the seed. `config.yaml` is never rewritten by
+RIPPLE. `/healthz → models[].hosts[]` reports `policy` (the state) and
+`policy_source` (`store` | `seed`), and `permitted` is the derived boolean, so no
+reader has to re-derive the precedence. `ripple doctor` warns when a node has no
+seed and when the store contradicts the seed (the store wins).
+
+The `allow:` section of #256 is migration input only: it is turned into rules
+once at start-up and never written again. A store that still carries it is
+translated to the same answers the old rule gave — models on the list become
+`in_service`, models of the seed that were not on it become `unlisted`.
 
 `site` names a block, it does not carry a label: the top level of the
 configuration holds `sites:` — one entry per named location with `id`, `name`
@@ -494,9 +531,26 @@ short turn almost never repays a move, a long one often does. `turns_left` is an
 estimate, bounded by the thread's history (`thread.turns`, its interval between
 turns) and the TTL remainder; it is the weakest number in the decision. Each
 decision carries one reason in the log line the sweep already writes: `moved`,
-`no_repayment` (benefit below cost), `cost_exceeds_ttl` (unrepayable before the
-slot expires), `gain_below_band` (clears cost, not the noise), plus the existing
-`no_curve`, `delta_non_positive`, `cooldown`, `budget`, `pinned`, `disabled`.
+`no_headroom` (the destination sits at its memory admission target and cannot
+hold the model), `no_repayment` (benefit below cost), `cost_exceeds_ttl`
+(unrepayable before the slot expires), `gain_below_band` (clears cost, not the
+noise), plus the existing `no_curve`, `delta_non_positive`, `cooldown`, `budget`,
+`pinned`, `disabled`.
+
+**The headroom gate (issue #246).** The price says whether the destination is
+*faster*; it says nothing about whether the node can *hold* the model. On
+10.12.2026 a 110 k-token thread moved to alpha on a measured 1312.7 against
+704.0 tok/s of prefill while the node stood at 497.6 GB of a 523.5 GB ceiling —
+0.95 × ceiling, its `hard_threshold`. Fifteen minutes later oMLX evicted the
+model there to make room and the thread paid 79.7 s of reload. So a candidate
+whose `used_bytes` is at or above `hard_threshold × ceiling_bytes` is refused
+with `no_headroom`, and the check runs **before** the prefill price is asked
+for: a destination that cannot take the model needs no probe. The numbers are
+the host's own (`ceiling_bytes`, `used_bytes`, `cfg.hard_threshold`) — the same
+ceiling and threshold `preload_forecast()` prices against, no second arithmetic
+— and an unanswered question is not a veto:
+`hard_threshold == 0.0` (guard off) or an unknown `ceiling_bytes`/`used_bytes`
+leaves the move on the table.
 
 **The hysteresis: three mechanisms, each blind where the others see.**
 *(a) A deadband tied to the observed spread.* `delta_total` is a difference of two

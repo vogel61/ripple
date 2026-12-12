@@ -356,3 +356,42 @@ What it adds:
 Unchanged on purpose: `in_pool` (a loading host stays in it), the status
 vocabulary, the three signals of §5, and routing — a locked, cold model stays
 non-routable (issue #116). The full rules are in `docs/loading-state.md` §5a.
+
+## 10. Amendment 2026-12-10 — a removal RIPPLE did not cause (issue #247)
+
+Nothing about the loading state changes here; this adds the one absence it never
+covered. The lock vetoes RIPPLE's own unloads and says nothing to oMLX's prefill
+guard: on 10.12.2026 the guard needed 13.97 GB of reserve for a 213 270-token
+prompt on alpha and evicted the idle DeepSeek although DeepSeek was locked.
+The log had two lines about the *load* that followed and none about the model
+that lost its weights, and the page showed `loaded: false` between 14:36 and
+14:38 with no cause.
+
+What it adds:
+
+* `HostRuntime._note_gone(before, residency)` — called by `_read_models()` and by
+  `_poll_loading()`, the two places that replace `self.models`, with the list as
+  it stood before. A model that was `loaded` and is now `loaded: false` or gone
+  from the list is a transition. **One exclusion:** RIPPLE's own removal is a
+  load — while `loading.source == "preload"` the preload path owns the
+  attribution (`#119`, `#217`) and this says nothing. The only code that calls
+  `backend.unload()` is the calibration job (`ripple/calibration_api.py`), which
+  runs outside that state: its unload is the one removal this note cannot tell
+  from a foreign one.
+* `displaced` keeps one shape and grows a second source: a preload writes
+  `{"by": <model>, "reason": "preload", "at"}`, a foreign removal writes
+  `{"by": None, "source": "external", "at", "reason": <the node's sentence or
+  None>}`. `reason` is None today: `/v1/models/status` carries no field for an
+  eviction reason, and a sentence the node did not say is not written.
+* One `model_gone host=… model=… source=external size_gb=…` warning per
+  transition (not per probe), in the style of `preload_evict`.
+* `/healthz` grows `models[].hosts[].gone` —
+  `{"by", "source", "at", "reason"} | null`, `by` being the model that took it or
+  the source (`external`, `preload`), `at` an ISO 8601 stamp with the local
+  offset (the shape `since` already uses). `evicted_by` is unchanged, byte for
+  byte, because existing readers hang on it. The note heals on the same rule as
+  the preload one: a model that is resident again is not gone.
+* The dashboard keeps one glyph (`▼`) in the node cell and puts the sentence in
+  the `#tip-layer` tooltip, never in a `::after` (the table's `overflow:hidden`
+  would cut it): who took the model, and how long ago. A foreign removal takes
+  `--down`, a preload stays `--warn` — one was not RIPPLE's decision.
