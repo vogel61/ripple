@@ -134,9 +134,9 @@
       "term": "Decode",
       "body": "A fase em que o nó produz tokens um a um — o número `tok/s` nos cartões. Prefill e decode são as duas fases pelas quais o ponto ao lado de um modelo carregado pisca."
     },
-    "Period rate (⌀ tok/s)": {
-      "term": "Taxa do período (⌀ tok/s)",
-      "body": "A **taxa de descodificação no período selecionado** na tabela por modelo do bloco de carga: `Σ completion_tokens / Σ generation_seconds` para um modelo — a rapidez com que descodifica enquanto descodifica. A concorrência de outros modelos no mesmo nó está dentro desses segundos, o tempo inativo não; um modelo rápido durante dez minutos e depois inativo não é um modelo lento. Abaixo de 30 s de geração a célula mostra `—` (dois tokens em 0,02 s são ruído, não uma taxa), e a linha de total é o quociente das somas, não a soma das taxas das linhas. Não é o **Node total** (o débito de um nó num único intervalo de 5 s) nem a taxa que o bloco de distribuição imprime por nó: essa leva `now`, porque é o intervalo mais recente, enquanto esta é uma média sobre a janela."
+    "Capacity (Σ tok/s)": {
+      "term": "Capacidade (Σ tok/s)",
+      "body": "A **capacidade do cluster para este modelo** na tabela por modelo do bloco de carga: a soma das taxas de descodificação medidas (`tg_tps`) dos nós que o oferecem, de `models[].hosts[]` — o que a frota pode entregar deste modelo de uma vez, não o que um único fluxo fez em média em todos os nós e com toda a concorrência. Um nó que não mediu nada é desconhecido, não 0, e não entra na soma; um modelo que nenhum nó mediu mostra `—`, e a linha de total também, porque a capacidade é propriedade de um modelo e dois modelos partilham as mesmas máquinas. A taxa que o período realmente entregou — `Σ completion_tokens / Σ generation_seconds`, e `—` abaixo de 30 s de geração — está na dica da célula ao lado da capacidade, com a sua amostra: o que o cluster pode e o que fez são dois números, e a distância entre eles é a explicação, não um erro. Não é o **Node total** (o débito de um nó num único intervalo de 5 s) nem a taxa que o bloco de distribuição imprime por nó: essa leva `now`, porque é o intervalo mais recente."
     },
     "Ledger": {
       "term": "Registo",

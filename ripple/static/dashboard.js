@@ -473,6 +473,9 @@ const SRC = {
   share_t:      '/healthz → threads.target_share',
   share_a:      '/healthz → threads.model_share',
   delta:        'computed from threads.model_share − target_share',
+  /* Die zwei Raten der Flottenzeile (#278): das Ledger je Knoten, nicht die
+     5-s-Serie — die ist je Modell und würde Modelle mischen. */
+  fleet_rate:   '/healthz → load.hosts[].completion_tokens / sampled_seconds, load.hosts[].completion_tokens / generation_seconds',
   slots_total:  '/healthz → threads.registry, hosts[].max_threads',
   /* Die Zähler der Flotte (#265). Sie standen bis dahin als Streifen unter den
      Karten und lasen `/stats` — Prozesslaufzeit, neben einem Block, der für
@@ -565,6 +568,10 @@ const SRC = {
   load_tokens: '/healthz → load.models[].prompt_tokens + completion_tokens (the ledger per model, summed)',
   load_requests_model: '/healthz → load.models[].requests (the selected period, summed over the nodes)',
   load_tok_s: '/healthz → load.models[].completion_tokens / generation_seconds (the selected period)',
+  /* Die Kapazitätsspalte (#274) liest nicht das Ledger, sondern die gemessene
+     Rate der Knoten — zwei Quellen in einer Zelle, deshalb nennt die Quellenzeile
+     beide: oben die Kapazität, unten die gelieferte Rate des Zeitraums. */
+  load_capacity: '/healthz → models[].hosts[].tg_tps (capacity, summed over the hosts that offer the model); load.models[].completion_tokens / generation_seconds (delivered)',
   /* 7 Knoten (issue #71). Jede Zahl der Vorschau kommt aus der Antwort des
      Trockenlaufs, der dieselben zwei Aufrufe macht wie das Hinzufügen —
      deshalb steht dort der Endpunkt und nicht oMLX: was die Seite zeigt, ist
@@ -2834,6 +2841,38 @@ function modelRates(host, model) {
           held: mark[i] === true, bucket: i};
 }
 
+/* Die zwei Raten der **Flotte** auf einem Knoten (issue #278). Bis dahin standen
+   sie als fester Strich mit dem Satz „die Flotte hat keine Rate" — richtig für
+   die Währung des Modells (eine Zeile trägt mehrere Modelle, also gibt es keine
+   Rate *des Modells*), falsch für die Zeile: das Ledger zählt je **Knoten**, und
+   beide Zahlen existieren dort.
+
+   `tok/s` = `completion_tokens / sampled_seconds` — was der Knoten je
+   Wanduhrsekunde geliefert hat, alle Modelle zusammen.
+   `÷ n`  = `completion_tokens / generation_seconds` — die Rate **eines** Streams,
+   während er generiert. Der Quotient der beiden ist die zeitlich gemittelte Zahl
+   der generierenden Streams, also genau das `n`, durch das `÷ n` im Modellblock
+   teilt; beide Blöcke sprechen damit eine Sprache.
+
+   Ohne gezählte Nutzung gibt es keine Rate: `—`, nie `0`. Deckt
+   `requests_without_usage` alle Anfragen des Knotens, hat er nichts gezählt —
+   dann wäre `0 / 7140 s` eine Messung von null statt keiner. */
+function fleetRates(load, name) {
+  const rows = load && Array.isArray(load.hosts) ? load.hosts : [];
+  const row = rows.filter(r => r && r.name === name)[0] || null;
+  if (!row) return {tps: null, per: null, why: true};
+  const ctk = row.completion_tokens;
+  const reqs = row.requests;
+  const noUse = row.requests_without_usage;
+  const counted = isNum(ctk) && ctk > 0 &&
+    !(isNum(reqs) && reqs > 0 && isNum(noUse) && noUse >= reqs);
+  const tps = counted && isNum(row.sampled_seconds) && row.sampled_seconds > 0
+    ? ctk / row.sampled_seconds : null;
+  const per = counted && isNum(row.generation_seconds) && row.generation_seconds > 0
+    ? ctk / row.generation_seconds : null;
+  return {tps: tps, per: per, why: tps === null && per === null};
+}
+
 function renderDist(h, s, c) {
   const cfg = c || distConfig;
   const th = h.threads || {};
@@ -2911,12 +2950,28 @@ function renderDist(h, s, c) {
     const tgt = th.target_share || {};
     const fleetTip = t('dist.fleet_tip') + '  ' + t('common.source') +
       ': /healthz → threads.actual_share, threads.target_share';
-    const noRate = t('dist.fleet_no_rate') + '  ' + t('common.source') +
-      ': /healthz → threads.actual_share, threads.target_share';
+    /* Ein Tip für **beide** Rate-Spalten (#278): er nennt die zwei Nenner
+       (`sampled_seconds` gegen `generation_seconds`), damit die Zellen nicht als
+       dieselbe Größe gelesen werden. Die Quelle steht wie bei den Nachbarn in
+       der SRC-Tabelle. */
+    const rateTip = tipText('fleet_rate');
     const rows = hosts.map(x => {
       const a = act[x.name], tShare = tgt[x.name] ?? 0;
       const hasA = isNum(a);
       const reqs = (h.models || []).reduce((acc, m) => acc + reqOf(m, x.name), 0);
+      /* Die zwei Raten dieser Zeile, aus dem Ledger des Knotens (#278). Der
+         Grund steht nur da, wo wirklich keine Zahl steht — ein Knoten ohne
+         gezählte Nutzung sagt, warum. */
+      const rate = fleetRates(h.load, x.name);
+      const rateWhy = rate.why ? t('dist.fleet_no_rate') : '';
+      const cellTip = [rateWhy, rateTip].filter(Boolean).join('\n');
+      const tpsTxt = isNum(rate.tps) ? nf(rate.tps, 1) : '—';
+      const perTxt = isNum(rate.per) ? nf(rate.per, 1) : '—';
+      /* Unter 820 px sind die zwei Spalten ausgeblendet (#237) — die Zahlen
+         bekommen dort dieselbe eigene Zeile wie in den Modellblöcken, statt
+         hinter einem Tip zu verschwinden, den man nicht treffen kann. */
+      const rateLine = rateWhy || (t('fleet.series_total') + ' ' + tpsTxt +
+        ' tok/s · ' + t('fleet.series_per_thread') + ' ' + perTxt);
       const track = hasA
         ? `<span class="dtrack">${hostStripe(x)}<i class="a" style="width:${(a * 100).toFixed(1)}%"></i><i class="tk" style="left:${(tShare * 100).toFixed(1)}%"></i></span>`
         : '<span class="dist-why">' + esc(t('dist.no_warm_thread')) + '</span>';
@@ -2925,12 +2980,16 @@ function renderDist(h, s, c) {
         <div class="dist-row tip" data-tip="${esc(fleetTip)}">
           <span class="dist-host" title="${esc(x.name)}">${esc(x.name)}</span>
           ${track}
-          <span class="dval num tip drate" data-tip="${esc(noRate)}">—</span>
-          <span class="dval num tip drate" data-tip="${esc(noRate)}">—</span>
-          <span class="dval num tip dreq" data-tip="${esc(t('dist.requests_tip') + '  ' + t('common.source') + ': /stats → by_host[].requests')}">${nf(reqs)}</span>
-          <span class="dval plain">${T('share_t', pct(tShare), true)}</span>
-          <span class="dval">${hasA ? pct(a) : '—'}</span>
-          <span class="dval">${hasA ? `<span class="delta ${Math.abs(d) > 0.1 ? 'off' : 'on'}">${signed(d)}</span>` : '—'}</span>
+          <span class="dval num tip drate ctx" data-tip="${esc(cellTip)}">${tpsTxt}</span>
+          <span class="dval num tip drate ctx" data-tip="${esc(cellTip)}">${perTxt}</span>
+          <span class="dval num tip dreq ctx" data-tip="${esc(t('dist.requests_tip') + '  ' + t('common.source') + ': /stats → by_host[].requests')}">${nf(reqs)}</span>
+          <span class="dc-band" aria-hidden="true"></span>
+          <span class="dc-group">
+            <span class="dval bal">${T('share_t', pct(tShare), true)}</span>
+            <span class="dval bal">${hasA ? pct(a) : '—'}</span>
+            <span class="dval bal">${hasA ? `<span class="delta ${Math.abs(d) > 0.1 ? 'off' : 'on'}">${signed(d)}</span>` : '—'}</span>
+          </span>
+          <span class="drate-line">${esc(rateLine)}</span>
         </div>`;
     }).join('');
     return `
@@ -2942,12 +3001,15 @@ function renderDist(h, s, c) {
         <div class="dist-cols" aria-hidden="true">
           <span class="dc"><b>${esc(t('dist.th_node'))}</b><span class="key">${esc(t('dist.th_node_sub'))}</span></span>
           <span class="dc"><b>${esc(t('dist.th_share'))}</b><span class="key">${esc(t('dist.th_share_sub'))}</span></span>
-          <span class="dc num tip drate" data-tip="${esc(noRate)}"><b>${esc(t('dist.th_rate'))}</b><span class="key">${esc(t('dist.th_rate_now'))}</span></span>
-          <span class="dc num drate"><b>${esc(t('fleet.series_per_thread'))}</b><span class="key">÷ n</span></span>
-          <span class="dc num tip" data-tip="${esc(t('dist.requests_tip') + '  ' + t('common.source') + ': /stats → by_host[].requests')}"><b>${esc(t('dist.th_req'))}</b><span class="key">${esc(t('dist.th_req_sub', {n: nf(win)}))}</span></span>
-          <span class="dc num"><b>${esc(t('dist.th_target'))}</b><span class="key">${esc(t('dist.th_target_sub'))}</span></span>
-          <span class="dc num"><b>${esc(actualHead('slots'))}</b><span class="key">%</span></span>
-          <span class="dc num"><b>${esc(t('dist.th_delta'))}</b><span class="key">${esc(t('dist.th_delta_sub'))}</span></span>
+          <span class="dc num tip drate ctx" data-tip="${esc(rateTip)}"><b>${esc(t('dist.th_rate'))}</b><span class="key">${esc(t('dist.th_rate_now'))}</span></span>
+          <span class="dc num tip drate ctx" data-tip="${esc(rateTip)}"><b>${esc(t('fleet.series_per_thread'))}</b><span class="key">÷ n</span></span>
+          <span class="dc num tip ctx" data-tip="${esc(t('dist.requests_tip') + '  ' + t('common.source') + ': /stats → by_host[].requests')}"><b>${esc(t('dist.th_req'))}</b><span class="key">${esc(t('dist.th_req_sub', {n: nf(win)}))}</span></span>
+          <span class="dc-band" aria-hidden="true"></span>
+          <span class="dc-group">
+            <span class="dc num bal"><b>${esc(t('dist.th_target'))}</b><span class="key">${esc(t('dist.th_target_sub'))}</span></span>
+            <span class="dc num bal"><b>${esc(actualHead('slots'))}</b><span class="key">%</span></span>
+            <span class="dc num bal"><b>${esc(t('dist.th_delta'))}</b><span class="key">${esc(t('dist.th_delta_sub'))}</span></span>
+          </span>
         </div>
         ${rows}
       </div>`;
@@ -3077,12 +3139,15 @@ function renderDist(h, s, c) {
         <div class="dist-row tip" data-tip="${esc(rowTip)}">
           <span class="dist-host" title="${esc(x.host)}">${esc(x.host)}</span>
           ${track}
-          <span class="dval num tip drate" data-tip="${esc(rateTip)}">${rateTxt}</span>
-          <span class="dval num tip drate" data-tip="${esc(perTip)}">${perTxt}</span>
-          <span class="dval num tip dreq" data-tip="${esc(reqTip)}">${nf(reqs)}</span>
-          <span class="dval plain">${T('share_t', pct(tShare), true)}</span>
-          <span class="dval">${actual}</span>
-          <span class="dval">${delta}</span>
+          <span class="dval num tip drate ctx" data-tip="${esc(rateTip)}">${rateTxt}</span>
+          <span class="dval num tip drate ctx" data-tip="${esc(perTip)}">${perTxt}</span>
+          <span class="dval num tip dreq ctx" data-tip="${esc(reqTip)}">${nf(reqs)}</span>
+          <span class="dc-band" aria-hidden="true"></span>
+          <span class="dc-group">
+            <span class="dval bal">${T('share_t', pct(tShare), true)}</span>
+            <span class="dval bal">${actual}</span>
+            <span class="dval bal">${delta}</span>
+          </span>
           <span class="drate-line">${esc(rateLine)}</span>
         </div>`;
     }).join('');
@@ -3106,12 +3171,15 @@ function renderDist(h, s, c) {
           <span class="dc"><b>${esc(t(key === 'requests' ? 'dist.th_share_requests'
                                             : key === 'work' ? 'dist.th_share_work'
                                                              : 'dist.th_share'))}</b><span class="key">${esc(t('dist.th_share_sub'))}</span></span>
-          <span class="dc num tip drate" data-tip="${esc(t('dist.th_rate_sub') + '  ' + t('common.source') + ': /healthz → hosts[].series[].total')}"><b>${esc(t('dist.th_rate'))}</b><span class="key">${esc(t('dist.th_rate_now'))}</span></span>
-          <span class="dc num drate"><b>${esc(t('fleet.series_per_thread'))}</b><span class="key">÷ n</span></span>
-          <span class="dc num tip" data-tip="${esc(reqTip)}"><b>${esc(t('dist.th_req'))}</b><span class="key">${esc(t('dist.th_req_sub', {n: nf(win)}))}</span></span>
-          <span class="dc num"><b>${esc(t('dist.th_target'))}</b><span class="key">${esc(t('dist.th_target_sub'))}</span></span>
-          <span class="dc num"><b>${esc(actualHead(key))}</b><span class="key">%</span></span>
-          <span class="dc num"><b>${esc(t('dist.th_delta'))}</b><span class="key">${esc(t('dist.th_delta_sub'))}</span></span>
+          <span class="dc num tip drate ctx" data-tip="${esc(t('dist.th_rate_sub') + '  ' + t('common.source') + ': /healthz → hosts[].series[].total')}"><b>${esc(t('dist.th_rate'))}</b><span class="key">${esc(t('dist.th_rate_now'))}</span></span>
+          <span class="dc num drate ctx"><b>${esc(t('fleet.series_per_thread'))}</b><span class="key">÷ n</span></span>
+          <span class="dc num tip ctx" data-tip="${esc(reqTip)}"><b>${esc(t('dist.th_req'))}</b><span class="key">${esc(t('dist.th_req_sub', {n: nf(win)}))}</span></span>
+          <span class="dc-band" aria-hidden="true"></span>
+          <span class="dc-group">
+            <span class="dc num bal"><b>${esc(t('dist.th_target'))}</b><span class="key">${esc(t('dist.th_target_sub'))}</span></span>
+            <span class="dc num bal"><b>${esc(actualHead(key))}</b><span class="key">%</span></span>
+            <span class="dc num bal"><b>${esc(t('dist.th_delta'))}</b><span class="key">${esc(t('dist.th_delta_sub'))}</span></span>
+          </span>
         </div>
         ${rows}
         <div class="dist-note tip" data-tip="${esc(t('dist.requests_tip') + '  ' + t('common.source') + ': /stats → by_host[].requests')}">
@@ -3752,42 +3820,89 @@ function renderLoad(h) {
       });
     });
   }
-  /* Die Rate dieser Spalte ist die **Decode-Rate über den gewählten Zeitraum**
-     (#264): `Σ completion_tokens / Σ generation_seconds` — wie schnell dieses
-     Modell dekodiert, während es dekodiert. Beide Felder stehen seit #259 in
-     `load.models[]`, für jeden Zeitraum; die Serie wird hier nicht mehr
-     gelesen. Konkurrenz anderer Modelle auf demselben Knoten steckt in
-     `generation_seconds` — gewollt. Leerlauf steckt nicht darin: ein Modell,
-     das zehn Minuten schnell war und danach idle, ist kein langsames Modell.
-     Unter 30 s Generierung ist die Zahl Rauschen (zwei Tokens in 0,02 s), also
-     steht dort `—`; dieselbe Schwelle gilt für die Summenzeile. Die `~`- und
-     `≥`-Marken der alten Spalte hatten hier keine Bedeutung mehr: die Zahl ist
-     eine Summe über den Zeitraum, keine übernommene Messung. */
+  /* Die Rate dieser Spalte ist seit #274 die **Kapazität des Clusters für
+     dieses Modell**: die Summe der gemessenen Decode-Raten (`tg_tps`) der
+     Knoten, die es anbieten, aus `models[].hosts[]` desselben /healthz. Was
+     hier stand, war der Quotient `Σ completion_tokens / Σ generation_seconds`
+     aus `load.models[]` — die durchschnittliche Geschwindigkeit **eines
+     Streams**. Live zeigte die Spalte 47,3 für DeepSeek, während die Karten
+     der beiden Knoten 76,3 und 26,3 meldeten: 47,3 ist eine Aussage über einen
+     Stream, nicht darüber, was der Cluster für das Modell kann. Die Betreiber-
+     frage („wie viel kann ich von diesem Modell gleichzeitig erwarten") war
+     damit falsch beantwortet.
+
+     Eine `null`-Rate ist **unbekannt, nicht 0**: der Knoten hat für dieses
+     Modell noch nichts gemessen (kalter Knoten, frisch geladen, Embedding).
+     Sie geht nicht in die Summe ein, und wenn kein Knoten gemessen hat, steht
+     `—` in der Zelle — nie `0`. Dieselbe Regel wie überall in dieser Tabelle:
+     abwesend, nicht null.
+
+     Die gelieferte Rate geht nicht verloren, sie wandert in den Tooltip: was
+     der Cluster kann und was er im Zeitraum tatsächlich geliefert hat, sind
+     zwei Zahlen, und der Abstand zwischen beiden ist die Erklärung, nicht ein
+     Fehler. */
   const RATE_FLOOR_S = 30;
   const modelRows = Array.from(byModel.values()).sort((a, b) =>
     (b.tokens - a.tokens) || (b.requests - a.requests) ||
     (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  const modelRate = row => {
+  /* Die Kapazität eines Modells: `null`, wenn kein Knoten eine Rate gemessen
+     hat — sonst die Summe und die Beiträge je Knoten, damit der Tooltip sie
+     einzeln nennen kann. `typeof … === 'number'` und nicht `Number(x)`: `Number(null)`
+     ist `0` und würde aus „unbekannt" eine gemessene Null machen. */
+  const capacityOf = id => {
+    const entry = id ? ((h && h.models) || []).find(m => m && m.id === id) : null;
+    if (!entry) return null;
+    let sum = 0;
+    const parts = [];
+    (entry.hosts || []).forEach(x => {
+      const rate = (x && typeof x.tg_tps === 'number' && isFinite(x.tg_tps))
+        ? x.tg_tps : null;
+      if (rate === null) return;             // unbekannt, nicht 0
+      sum += rate;
+      parts.push(x.host + ' ' + nf(rate, 1));
+    });
+    return parts.length ? {sum: sum, parts: parts} : null;
+  };
+  const modelCapacity = row => {
+    const c = capacityOf(row.id);
+    return c === null ? '—' : nf(c.sum, 1);
+  };
+  /* Die **gelieferte** Rate im Zeitraum (#264), dieselbe Rechnung wie vorher:
+     `Σ completion_tokens / Σ generation_seconds` aus `load.models[]`. Sie
+     steht jetzt im Tooltip, nicht mehr in der Spalte. Unter 30 s Generierung
+     ist die Zahl Rauschen (zwei Tokens in 0,02 s), also `—`. */
+  const deliveredRate = row => {
     const gen = Number(row.generation || 0);
     if (!(gen >= RATE_FLOOR_S)) return '—';
     return nf(Number(row.completion || 0) / gen, 1);
   };
-  /* Die Probe im Tooltip: die Anfragen und die Sekunden, aus denen die Zahl
-     kommt. Eine Rate ohne ihren Nenner ist nicht nachprüfbar. */
-  const rateTip = row => t('load.rate_sample',
-      {n: nf(Number(row.requests || 0)), t: loadDur(row.generation || 0)}) +
-    '\n' + tipText('load_tok_s');
+  /* Der Tooltip der Zelle nennt beides: die Kapazität mit ihren Beiträgen je
+     Knoten, die gelieferte Rate mit ihrer Probe (Anfragen und Sekunden) und
+     die Definition der Spalte samt Quelle. Eine Zahl ohne ihren Nenner ist
+     nicht nachprüfbar; zwei Zahlen ohne ihre Namen wären zwei Fremde. */
+  const capacityTip = row => {
+    const c = capacityOf(row.id);
+    const cap = c === null ? '—' :
+      nf(c.sum, 1) + (c.parts.length ? ' — ' + c.parts.join(' · ') : '');
+    return t('load.th_capacity') + ' ' + cap + '\n' +
+      t('load.th_rate') + ' ' + deliveredRate(row) + ' · ' +
+      t('load.rate_sample', {n: nf(Number(row.requests || 0)),
+                             t: loadDur(row.generation || 0)}) + '\n' +
+      tipText('load_capacity');
+  };
   const modelCells = row =>
     '<td class="num">' + T('load_requests_model', loadValue(row.requests, 'n')) + '</td>' +
     '<td class="num">' + T('load_tokens', row.counted ? loadValue(row.tokens, 'mtok') : '—') +
     '</td>' +
-    '<td class="num tip" data-tip="' + esc(rateTip(row)) + '">' +
-    modelRate(row) + '</td>';
+    '<td class="num tip" data-tip="' + esc(capacityTip(row)) + '">' +
+    modelCapacity(row) + '</td>';
   /* Die Summenzeile: RQ und Tokens sind Summen der Zeilen (wie `keys_total`
-     über der Schlüsseltabelle). Die Rate ist **der Quotient der Summen**, nicht
-     die Summe der Zeilenraten (#264): Σcompletion / Σgeneration über alle
-     Zeilen. Die Summe der Raten wäre ein Modell, das doppelt so lange
-     generiert, doppelt zu gewichten. */
+     über der Schlüsseltabelle). Die **Kapazität** ist keine Summe über Zeilen:
+     zwei Modelle teilen sich dieselben Knoten, ihre Raten addiert zu addieren
+     behauptete einen Durchsatz, den die Maschinen nicht gleichzeitig liefern.
+     Die Zelle der Summenzeile steht deshalb auf `—` (`row.id` fehlt, also
+     findet `capacityOf` kein Modell); die gelieferte Rate des Zeitraums steht
+     in ihrem Tooltip. */
   const modelTotal = modelRows.reduce((a, row) => ({
     requests: a.requests + row.requests,
     tokens: a.tokens + (row.counted ? row.tokens : 0),
@@ -3816,7 +3931,7 @@ function renderLoad(h) {
       head('load.th_model', [
         th('load.requests', LOAD_UNIT.n, 'load_requests_model'),
         th('load.tokens', LOAD_UNIT.mtok, 'load_tokens'),
-        th('load.th_rate', '', 'load_tok_s'),
+        th('load.th_capacity', '', 'load_capacity'),
       ].join(''), '200px') +
       '<tbody>' + modelRows.map(row =>
         '<tr data-key="model-' + esc(row.id) + '"><td title="' + esc(row.id) + '">' +
@@ -3825,8 +3940,8 @@ function renderLoad(h) {
       '</td><td class="num">' + T('load_requests_model', loadValue(modelTotal.requests, 'n')) +
       '</td><td class="num">' +
       T('load_tokens', modelTotal.counted ? loadValue(modelTotal.tokens, 'mtok') : '—') +
-      '</td><td class="num tip" data-tip="' + esc(rateTip(modelTotal)) + '">' +
-      modelRate(modelTotal) + '</td></tr>' +
+      '</td><td class="num tip" data-tip="' + esc(capacityTip(modelTotal)) + '">' +
+      modelCapacity(modelTotal) + '</td></tr>' +
       '</tbody></table>'
     : '';
 

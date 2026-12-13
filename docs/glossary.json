@@ -274,8 +274,8 @@
     ]
   },
   {
-    "term": "Period rate (⌀ tok/s)",
-    "body": "The **decode rate over the selected period** in the load block's model table: `Σ completion_tokens / Σ generation_seconds` for one model — how fast it decodes while it decodes. Contention from other models on the same node is inside those seconds, idle time is not; a model that was fast for ten minutes and idle afterwards is not a slow model. Below 30 s of generation the cell reads `—` (two tokens in 0.02 s is noise, not a rate), and the total row is the quotient of the sums, not the sum of the row rates. It is not the **Node total** (a node's throughput in one 5 s bucket) and not the rate the distribution block prints per node: that one carries `now`, because it is the newest bucket, while this one is an average over the window.",
+    "term": "Capacity (Σ tok/s)",
+    "body": "The **capacity of the cluster for this model** in the load block's model table: the sum of the per-node measured decode rates (`tg_tps`) of the hosts that offer it, from `models[].hosts[]` — what the fleet can deliver for this model at once, not what one stream averaged across all nodes and all concurrency. A host that has measured nothing is unknown, not 0, and does not enter the sum; a model no host has measured reads `—`, and so does the total row, because capacity is a property of one model and two models share the same machines. The rate the period actually delivered — `Σ completion_tokens / Σ generation_seconds`, and `—` below 30 s of generation — sits in the cell's tooltip beside the capacity, with the sample it was taken from: what the cluster can do and what it did are two numbers, and the distance between them is the explanation, not an error. It is not the **Node total** (a node's throughput in one 5 s bucket) and not the rate the distribution block prints per node, which carries `now` because it is the newest bucket.",
     "see": [
       "Decode",
       "Node total",

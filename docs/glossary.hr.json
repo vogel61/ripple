@@ -134,9 +134,9 @@
       "term": "decode",
       "body": "Faza u kojoj čvor proizvodi tokene jedan po jedan — broj `tok/s` na karticama. Prefill i decode dvije su faze za koje treperi točka uz učitani model."
     },
-    "Period rate (⌀ tok/s)": {
-      "term": "Brzina u razdoblju (⌀ tok/s)",
-      "body": "**Brzina dekodiranja u odabranom razdoblju** u tablici po modelima bloka opterećenja: `Σ completion_tokens / Σ generation_seconds` za jedan model — koliko brzo dekodira dok dekodira. Natjecanje drugih modela na istom čvoru nalazi se u tim sekundama, mirovanje ne; model koji je bio brz deset minuta i zatim mirovao nije spor model. Ispod 30 s generiranja ćelija pokazuje `—` (dva tokena u 0,02 s su šum, ne brzina), a redak zbroja je kvocijent zbrojeva, ne zbroj brzina redaka. Nije **Node total** (propusnost čvora u jednom 5-sekundnom intervalu) ni brzina koju blok raspodjele ispisuje po čvoru: ta nosi `now`, jer je to najnoviji interval, dok je ova prosjek preko okna."
+    "Capacity (Σ tok/s)": {
+      "term": "Kapacitet (Σ tok/s)",
+      "body": "**Kapacitet klastera za ovaj model** u tablici po modelima bloka opterećenja: zbroj izmjerenih brzina dekodiranja (`tg_tps`) čvorova koji ga nude, iz `models[].hosts[]` — što flota za ovaj model može istovremeno isporučiti, a ne što je jedan tok u prosjeku postigao preko svih čvorova i cijele istovremenosti. Čvor bez mjerenja je nepoznat, ne 0, i ne ulazi u zbroj; model koji nije izmjerio nijedan čvor pokazuje `—`, i to isto redak zbroja, jer je kapacitet svojstvo jednog modela, a dva modela dijele iste strojeve. Brzina koju je razdoblje stvarno isporučilo — `Σ completion_tokens / Σ generation_seconds`, a ispod 30 s generiranja `—` — stoji u tooltipu ćelije uz kapacitet, sa svojim uzorkom: što klaster može i što je učinio dvije su brojke, a razmak među njima je objašnjenje, ne greška. Nije **Node total** (propusnost čvora u jednom 5-sekundnom intervalu) ni brzina koju blok raspodjele ispisuje po čvoru: ta nosi `now`, jer je to najnoviji interval."
     },
     "Ledger": {
       "term": "Knjiga",

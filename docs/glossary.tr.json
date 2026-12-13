@@ -134,9 +134,9 @@
       "term": "Decode",
       "body": "Düğümün tokenları tek tek ürettiği faz — kartlardaki `tok/s` sayısı. Prefill ve decode, yüklü bir modelin yanındaki noktanın yanıp söndüğü iki fazdır."
     },
-    "Period rate (⌀ tok/s)": {
-      "term": "Dönem hızı (⌀ tok/s)",
-      "body": "**Seçilen dönemdeki decode hızı** yük bloğunun model tablosunda: bir model için `Σ completion_tokens / Σ generation_seconds` — kod çözerken ne kadar hızlı kod çözdüğü. Aynı düğümdeki diğer modellerin rekabeti bu saniyelerin içindedir, boşta geçen süre değil; on dakika hızlı olup sonra boşta kalan bir model yavaş model değildir. 30 s üretimin altında hücre `—` gösterir (0,02 s'de iki token gürültüdür, hız değil) ve toplam satırı satır hızlarının toplamı değil, toplamların bölümüdür. Bu, **Node total** (bir düğümün tek bir 5 s aralığındaki verimi) değildir ve dağıtım bloğunun düğüm başına yazdığı hız da değildir: o `now` taşır, çünkü en yeni aralıktır; bu ise pencere üzerinden bir ortalamadır."
+    "Capacity (Σ tok/s)": {
+      "term": "Kapasite (Σ tok/s)",
+      "body": "**Kümenin bu model için kapasitesi** yük bloğunun model tablosunda: modeli sunan düğümlerin ölçülmüş decode hızlarının (`tg_tps`) toplamı, `models[].hosts[]` içinden — filonun bu modelden aynı anda ne teslim edebileceği, tek bir akışın tüm düğümler ve tüm eşzamanlılık boyunca ortalama ne yaptığı değil. Ölçümü olmayan düğüm bilinmez, 0 değil, ve toplama girmez; hiçbir düğümün ölçmediği model `—` gösterir, toplam satırı da öyle, çünkü kapasite tek bir modelin özelliğidir ve iki model aynı makineleri paylaşır. Dönemin gerçekte teslim ettiği hız — `Σ completion_tokens / Σ generation_seconds`, 30 s üretimin altında `—` — hücrenin tooltipinde kapasitenin yanında durur, kendi örneğiyle: kümenin ne yapabildiği ile ne yaptığı iki sayıdır ve aralarındaki mesafe hatanın değil, açıklamanın kendisidir. Bu, **Node total** (bir düğümün tek bir 5 s aralığındaki verimi) değildir ve dağıtım bloğunun düğüm başına yazdığı hız da değildir: o `now` taşır, çünkü en yeni aralıktır."
     },
     "Ledger": {
       "term": "Defter",

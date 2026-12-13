@@ -134,9 +134,9 @@
       "term": "decode",
       "body": "Fáza, v ktorej uzol vytvára tokeny jeden po druhom — číslo `tok/s` na kartách. Prefill a decode sú dve fázy, pre ktoré bliká bodka vedľa načítaného modelu."
     },
-    "Period rate (⌀ tok/s)": {
-      "term": "Rýchlosť za obdobie (⌀ tok/s)",
-      "body": "**Rýchlosť dekódovania za zvolené obdobie** v tabuľke po modeloch bloku záťaže: `Σ completion_tokens / Σ generation_seconds` pre jeden model — ako rýchlo dekóduje, kým dekóduje. Súperenie iných modelov na tom istom uzle je v týchto sekundách, nečinnosť nie; model, ktorý bol desať minút rýchly a potom nečinný, nie je pomalý model. Pod 30 s generovania bunka ukazuje `—` (dva tokeny za 0,02 s sú šum, nie rýchlosť) a súčtový riadok je podiel súčtov, nie súčet rýchlostí riadkov. Nie je to **Node total** (priepustnosť uzla v jednom 5 s intervale) ani rýchlosť, ktorú blok rozdelenia tlačí pre každý uzol: tá nesie `now`, pretože je to najnovší interval, zatiaľ čo táto je priemer cez okno."
+    "Capacity (Σ tok/s)": {
+      "term": "Kapacita (Σ tok/s)",
+      "body": "**Kapacita klastra pre tento model** v tabuľke po modeloch bloku záťaže: súčet nameraných rýchlostí dekódovania (`tg_tps`) uzlov, ktoré ho ponúkajú, z `models[].hosts[]` — čo flotila pre tento model dokáže dodať naraz, nie čo jeden tok v priemere dosiahol cez všetky uzly a celú súbežnosť. Uzol bez merania je neznámy, nie 0, a do súčtu nevstupuje; model, ktorý nenameral žiadny uzol, ukazuje `—` a rovnako súčtový riadok, pretože kapacita je vlastnosť jedného modelu a dva modely zdieľajú tie isté stroje. Rýchlosť, ktorú obdobie skutočne dodalo — `Σ completion_tokens / Σ generation_seconds`, pod 30 s generovania `—` —, je v tooltipe bunky vedľa kapacity, s vlastnou vzorkou: čo klaster dokáže a čo urobil sú dve čísla a vzdialenosť medzi nimi je vysvetlenie, nie chyba. Nie je to **Node total** (priepustnosť uzla v jednom 5 s intervale) ani rýchlosť, ktorú blok rozdelenia tlačí pre každý uzol: tá nesie `now`, pretože je to najnovší interval."
     },
     "Ledger": {
       "term": "Kniha",

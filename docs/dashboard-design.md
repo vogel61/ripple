@@ -356,6 +356,28 @@ mit einem Kopfband über dem Block. Vorher stand die Abweichung als Chip
 zwischen den Wörtern „Ziel" und „Ist" und las sich dadurch wie der Zielwert.
 Zwei Zahlen mit einer Beschriftung sind keine Aussage, sondern eine Falle.
 
+**Drei Spalten sind eine Aussage, drei sind ihr Kontext (#277).** `Ziel`,
+`Ist` und `Abweichung` beantworten zusammen eine Frage — verteilt die Flotte,
+wie sie konfiguriert ist? — und stehen deshalb in einem gemeinsamen Band mit
+einem Klammerstrich über genau diesen drei Spalten. `tok/s`, `je Anfrage` und
+`Anfragen` beschreiben die Bedingungen, unter denen der Vergleich gilt, und
+treten zurück: der Kopf von 600 auf 500 und in `--fg-3`, der Wert in `--fg-3`.
+Vorher standen alle acht Köpfe in 600 und `--fg-2`, und `Anfragen` und `Ist`
+waren beide `--fg` — *„the presentation is confusing because `requests` and
+`actual` are both bold and obviously have nothing to do with each other"*
+(Betreiber, 13.12.2026). 96 : 19 Anfragen gegen 75 : 25 Slots sind drei Größen
+auf drei Horizonten; sie dürfen nicht wie eine Rechnung aussehen. `Ziel` ist
+seitdem nicht mehr der einzige gedimmte Wert: der Vergleich spricht in einer
+Stimme.
+
+**Ein Kopf bricht um, eine Spalte wird für ein Wort nicht breiter (#276).** Die
+Kopfzelle der Verteilung ist 52–58 px breit, und ein längeres Wort
+(`Požadavky`, `Csomópont`, `maintenant`) lief mit `nowrap` in die Nachbarspalte
+— gemessen bei 1440 px in fünfzehn von sechzehn Sprachen; deshalb bricht die
+Zelle um (`white-space:normal`, `overflow-wrap:anywhere`, `hyphens:auto`, das
+Dokument trägt `lang`), und die zusätzlichen Zeilen kostet der Block, nicht der
+Balken.
+
 **Unter 820 px ersetzen zwei Zahlen eine Zeile, kein Tooltip (#237, #238).** Acht
 Spuren passen in 400 px nicht — die Modellspalte fiele auf null. Die zwei
 Rate-Spalten sind dort `display:none`, und jede Modellzeile trägt die beiden Zahlen
@@ -397,8 +419,30 @@ Gewichtsquotienten wie eine Slot-Rechnung aussehen. Der Block trägt jetzt
 dasselbe Raster wie ein Modellblock: eine Zeile je Knoten, jede Zahl unter ihrer
 Beschriftung, in derselben Schriftgröße. Das Ziel steht als eigene Spalte da
 (`Knoten-Gewicht`), die Slots als Zähler im Kopf des Blocks, wo sie hingehören —
-als Zustand, nicht als Rechnung. Die zwei Rate-Spalten bleiben leer (`—`): die
-Flotte hat keine Rate, den Durchsatz je Knoten trägt die Flottenkarte.
+als Zustand, nicht als Rechnung.
+
+**Die zwei Rate-Spalten der Flottenzeile zählen den Knoten (#278, 13.12.2026).**
+Sie standen bis dahin als fester Strich (`—`) da, mit dem Satz „die Flotte hat
+keine Rate, den Durchsatz je Knoten trägt die Flottenkarte" — richtig für die
+Währung des *Modells* (eine Zeile trägt mehrere Modelle, also gibt es keine Rate
+des Modells), falsch für die Zeile: das Ledger zählt je **Knoten**, und beide
+Zahlen existieren dort. `tok/s` ist `completion_tokens / sampled_seconds`, also
+was der Knoten je Wanduhrsekunde geliefert hat, alle Modelle zusammen; `÷ n` ist
+`completion_tokens / generation_seconds`, die Rate **eines** Streams, während er
+generiert. Der Quotient der beiden ist die zeitlich gemittelte Zahl der
+generierenden Streams — genau das `n`, durch das `÷ n` im Modellblock teilt, also
+sprechen beide Blöcke eine Sprache; der gemeinsame Tooltip beider Zellen nennt
+die zwei Nenner (`sampled_seconds` gegen `generation_seconds`), damit die
+Spalten nicht als dieselbe Größe gelesen werden. Die Quelle ist das **Ledger**
+(`load.hosts[]`) und nicht die 5-s-Serie: die Serie läuft je Modell und würde in
+einer Zeile, die alle Modelle trägt, Modelle mischen — das Ledger ist bereits je
+Knoten summiert. Gemessen am 13.12.2026 (Fenster 10 592 s): alpha 505 RQ,
+266 509 CTK, 5 219,65 gen-s → `26,7` und `51,1`; beta 175 RQ, 125 436 CTK,
+2 988,05 gen-s → `12,6` und `42,0`. Ohne gezählte Nutzung bleibt `—` stehen —
+deckt `requests_without_usage` alle Anfragen des Knotens oder sind
+`sampled_seconds`/`generation_seconds` null, dann wäre `0 / 7140 s` eine Messung
+von null statt keiner —, und der Tooltip sagt, warum. Unter 820 px tragen auch
+die Flottenzeilen die zwei Zahlen in ihrer eigenen Zeile, wie die Modellzeilen.
 
 **Der Block hebt sich durch Fläche und Schrift ab, nicht durch eine Farbe
 (08.12.2026).** Er ist eine Ebene über den Modellen — eine Stufe heller
@@ -1643,9 +1687,11 @@ dieselbe. Diese Behauptung ist gestrichen. Seit #259 lesen `RQ` und `Tokens`
 `load.models[]`: eine Zeile je Modell mit denselben acht Feldern wie eine
 Schlüsselzeile, vom Server über die Knoten summiert, für **denselben Zeitraum**
 wie die zwei Tabellen darüber (siehe „Der Zeitraum des Last-Blocks" unten). Seit
-#264 kommt auch die Rate aus diesem Ledger — eine Spalte, ein Zeitraum.
+#264 kommt die gelieferte Rate aus diesem Ledger — eine Spalte, ein Zeitraum;
+seit #274 steht in der Spalte selbst die Kapazität des Clusters und die
+gelieferte Rate daneben im Tooltip.
 
-**Spalten: `Modell · RQ · Token · ⌀ tok/s`.**
+**Spalten: `Modell · RQ · Token · Σ tok/s`.**
 
 - `RQ` — Anfragen dieses Modells im gewählten Zeitraum, aus `load.models[]`.
   Ein Wiederholungsversuch ist ein zweiter Aufruf und zählt erneut, auch an
@@ -1655,28 +1701,47 @@ wie die zwei Tabellen darüber (siehe „Der Zeitraum des Last-Blocks" unten). S
   Spalte („weiß niemand je Modell") gilt nicht mehr. Die Spalte bleibt trotzdem
   eine: die Frage der Tabelle ist, welches Modell die Last trägt, und die Summe
   beantwortet sie. Die zwei Hälften stehen im Tooltip der Spalte.
-- `⌀ tok/s` — die **Decode-Rate über den gewählten Zeitraum**: Σ
-  `completion_tokens` / Σ `generation_seconds` dieses Modells, beides aus
-  `load.models[]`. Die Zahl sagt, wie schnell das Modell dekodiert, *während* es
-  dekodiert: Konkurrenz anderer Modelle auf demselben Knoten steckt in den
-  Generierungssekunden — gewollt —, Leerlauf nicht. Ein Modell, das zehn Minuten
-  schnell war und danach idle, ist kein langsames Modell. Unter 30 s
-  Generierung steht `—`: zwei Tokens in 0,02 s sind Rauschen, keine Rate; die
-  Schwelle gilt für jede Zeile und für die Summenzeile. Das `⌀` im Kopf sagt,
-  dass die Zahl ein Mittel über den Zeitraum ist und nicht der Augenblick; der
-  Tooltip trägt die Definition und die Probe („aus N Anfragen, X s
-  Generierung"). Die Marken der alten Spalte (`~` gehalten, `≥` unvollständig)
-  entfallen — sie beschrieben einen 5-s-Bucket, den diese Spalte nicht mehr
-  liest.
+- `Σ tok/s` — die **Kapazität des Clusters für dieses Modell** (issue #274):
+  die Summe der gemessenen Decode-Raten `models[].hosts[].tg_tps` über die
+  Knoten, die das Modell anbieten, aus demselben `/healthz`, das die Seite
+  ohnehin rendert. Ein Knoten ohne Messung (`null`) geht nicht in die Summe ein
+  — unbekannt ist nicht `0`, und ein kalter Knoten ist kein langsamer. Hat kein
+  Knoten eine Rate gemessen, steht `—` in der Zelle, nie `0`. Der Tooltip trägt
+  beide Zahlen: die Kapazität mit ihren Beiträgen je Knoten und daneben die
+  **gelieferte** Rate des Zeitraums (Σ `completion_tokens` / Σ
+  `generation_seconds` aus `load.models[]`, mit Anfragen und Sekunden als
+  Probe, unter 30 s Generierung `—`). Der Abstand zwischen „kann" und „liefert"
+  ist die Erklärung, nicht der Fehler.
+
+**Warum nicht mehr der Durchschnitt eines Streams.** Bis #274 stand in der
+Spalte `⌀ tok/s`, also Σ `completion_tokens` / Σ `generation_seconds`: die
+durchschnittliche Geschwindigkeit **eines** Streams über den Zeitraum. Live
+zeigte sie 47,3 für DeepSeek, während die beiden Modelkarten 76,3 (M5) und 26,3
+(M3) meldeten — die Summe der Karten war 102,6, die Spalte 47,3. Beide Zahlen
+waren richtig gerechnet und beantworteten verschiedene Fragen: 47,3 sagt, wie
+schnell ein einzelner Stream lief, nicht, was der Cluster für das Modell leistet.
+Der Betreiber fragt nach dem zweiten, wenn er entscheidet, ob ein Modell die
+Last trägt. Was die Spalte vorher zeigte, ist nicht verloren — es steht als
+gelieferte Rate im Tooltip derselben Zelle.
 
 **Summe und Reihenfolge.** Sortiert wird nach Tokens absteigend, dann nach
 Anfragen, dann nach Name — die Frage „welches Modell trägt die Last" steht in
 der ersten Zeile. Die Summenzeile ist `load.models_total`, die Zahl, die der
-Server schon addiert hat, wie `keys_total` über der Schlüsseltabelle; ihre Rate
-ist **der Quotient der Summen** (Σcompletion / Σgeneration über alle Zeilen),
-nicht die Summe der Zeilenraten — sonst wöge ein Modell, das doppelt so lange
-generiert, doppelt. Ein Modell ohne Anfragen im Zeitraum bekommt keine Zeile —
+Server schon addiert hat, wie `keys_total` über der Schlüsseltabelle. Ihre
+Kapazitätszelle steht auf `—`: Kapazität ist eine Eigenschaft **eines** Modells,
+und die Raten zweier Modelle zu addieren behauptete einen Durchsatz, den
+dieselben Knoten nicht gleichzeitig liefern. Die gelieferte Rate des Zeitraums
+(der Quotient der beiden Spaltensummen, Σcompletion / Σgeneration) steht in
+ihrem Tooltip. Ein Modell ohne Anfragen im Zeitraum bekommt keine Zeile —
 abwesend, nicht `0`, dieselbe Regel wie in der Verteilung.
+
+**Der Betreiber hat das am 13.12.2026 entschieden (#279, geschlossen):** der
+Zeilensatz dieser Tabelle folgt dem gewählten Zeitraum, und ein Modell ohne
+Verkehr im Fenster bekommt **keine** Zeile — absichtlich. Der Modelle-Tab
+beantwortet eine andere Frage: er trägt `tg_tps` weiter, solange ein Modell
+resident im Leerlauf steht, und sagt damit, was die Maschine *kann*; diese
+Tabelle sagt, was im Zeitraum *geschah*. Zwei Fragen, zwei Zeilensätze, und
+keiner von beiden ist der andere.
 
 **Kein Balken.** Leerlauf, Lädt, Prefill und Decode sind Zustände eines
 **Knotens** über die Zeit; eine Aufteilung von Knoten-Zeit auf ein Modell gäbe
@@ -1688,7 +1753,7 @@ gemessen wird.
 | **RQ** | Anfragen dieses Modells im gewählten Zeitraum, über die Knoten summiert. | `/healthz → load.models[].requests` |
 | **Token** | Prompt- plus Completion-Tokens dieses Modells im selben Zeitraum, in `Mtok`. | `/healthz → load.models[].prompt_tokens, completion_tokens` |
 | **Summe** | Die Summenzeile der Tabelle — die Zahl des Servers, nicht eine zweite Addition der Seite. | `/healthz → load.models_total` |
-| **⌀ tok/s** | Decode-Rate dieses Modells über den gewählten Zeitraum: Σ completion_tokens / Σ generation_seconds, unter 30 s Generierung `—`. Die Summenzeile ist der Quotient der Summen. | `/healthz → load.models[].completion_tokens, generation_seconds` |
+| **Σ tok/s** | Kapazität des Clusters für dieses Modell: Summe der gemessenen Decode-Raten `models[].hosts[].tg_tps` über die Knoten, die es anbieten; `null` zählt nicht, ohne Messung `—`. Die gelieferte Rate des Zeitraums (Σ completion_tokens / Σ generation_seconds, unter 30 s `—`) steht im Tooltip; die Summenzeile hat keine Kapazität. | `/healthz → models[].hosts[].tg_tps` und `load.models[].completion_tokens, generation_seconds` |
 
 ### Der Zeitraum des Last-Blocks (issue #259)
 

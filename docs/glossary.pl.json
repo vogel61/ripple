@@ -134,9 +134,9 @@
       "term": "decode",
       "body": "Faza, w której węzeł produkuje tokeny jeden po drugim — liczba `tok/s` na kartach. Prefill i decode to dwie fazy, dla których miga kropka obok wczytanego modelu."
     },
-    "Period rate (⌀ tok/s)": {
-      "term": "Szybkość w okresie (⌀ tok/s)",
-      "body": "**Szybkość dekodowania w wybranym okresie** w tabeli według modeli bloku obciążenia: `Σ completion_tokens / Σ generation_seconds` dla jednego modelu — jak szybko dekoduje, dopóki dekoduje. Rywalizacja innych modeli na tym samym węźle mieści się w tych sekundach, bezczynność nie; model, który był szybki przez dziesięć minut, a potem bezczynny, nie jest wolnym modelem. Poniżej 30 s generowania komórka pokazuje `—` (dwa tokeny w 0,02 s to szum, nie szybkość), a wiersz sumy jest ilorazem sum, nie sumą szybkości wierszy. To nie jest **Node total** (przepustowość węzła w jednym interwale 5 s) ani szybkość, którą blok rozkładu drukuje dla każdego węzła: ta nosi `now`, bo to najnowszy interwał, podczas gdy ta jest średnią z okna."
+    "Capacity (Σ tok/s)": {
+      "term": "Przepustowość (Σ tok/s)",
+      "body": "**Przepustowość klastra dla tego modelu** w tabeli według modeli bloku obciążenia: suma zmierzonych szybkości dekodowania (`tg_tps`) węzłów, które go oferują, z `models[].hosts[]` — ile flota może jednocześnie dostarczyć dla tego modelu, a nie ile średnio osiągnął jeden strumień na wszystkich węzłach i przy całej współbieżności. Węzeł bez pomiaru jest nieznany, nie 0, i nie wchodzi do sumy; model, którego nie zmierzył żaden węzeł, pokazuje `—`, podobnie wiersz sumy, bo przepustowość jest właściwością jednego modelu, a dwa modele dzielą te same maszyny. Szybkość, którą okres faktycznie dostarczył — `Σ completion_tokens / Σ generation_seconds`, a poniżej 30 s generowania `—` — jest w podpowiedzi komórki obok przepustowości, z własną próbką: ile klaster może, a ile zrobił, to dwie liczby, a odległość między nimi jest wyjaśnieniem, nie błędem. To nie jest **Node total** (przepustowość węzła w jednym interwale 5 s) ani szybkość, którą blok rozkładu drukuje dla każdego węzła: ta nosi `now`, bo to najnowszy interwał."
     },
     "Ledger": {
       "term": "Rejestr",

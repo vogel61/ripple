@@ -134,9 +134,9 @@
       "term": "Decode",
       "body": "La fase in cui il nodo produce i token uno alla volta — il numero `tok/s` sulle schede. Prefill e decode sono le due fasi per cui lampeggia il pallino accanto a un modello caricato."
     },
-    "Period rate (⌀ tok/s)": {
-      "term": "Velocità nel periodo (⌀ tok/s)",
-      "body": "La **velocità di decodifica sul periodo selezionato** nella tabella per modello del blocco di carico: `Σ completion_tokens / Σ generation_seconds` per un modello — quanto velocemente decodifica mentre decodifica. La concorrenza di altri modelli sullo stesso nodo è dentro quei secondi, il tempo inattivo no; un modello veloce per dieci minuti e poi inattivo non è un modello lento. Sotto i 30 s di generazione la cella mostra `—` (due token in 0,02 s sono rumore, non una velocità), e la riga del totale è il quoziente delle somme, non la somma delle velocità delle righe. Non è il **Node total** (il throughput di un nodo in un solo intervallo di 5 s) né la velocità che il blocco di distribuzione stampa per nodo: quella porta `now`, perché è l'intervallo più recente, mentre questa è una media sulla finestra."
+    "Capacity (Σ tok/s)": {
+      "term": "Capacità (Σ tok/s)",
+      "body": "La **capacità del cluster per questo modello** nella tabella per modello del blocco di carico: la somma delle velocità di decodifica misurate (`tg_tps`) dei nodi che lo offrono, da `models[].hosts[]` — quanto la flotta può consegnare di questo modello alla volta, non quanto ha fatto in media un singolo flusso su tutti i nodi e con tutta la concorrenza. Un nodo che non ha misurato nulla è sconosciuto, non 0, e non entra nella somma; un modello che nessun nodo ha misurato mostra `—`, e così la riga del totale, perché la capacità è una proprietà di un modello e due modelli condividono le stesse macchine. La velocità che il periodo ha davvero consegnato — `Σ completion_tokens / Σ generation_seconds`, e `—` sotto i 30 s di generazione — sta nel tooltip della cella accanto alla capacità, con il suo campione: quanto il cluster può e quanto ha fatto sono due numeri, e la distanza fra loro è la spiegazione, non un errore. Non è il **Node total** (il throughput di un nodo in un solo intervallo di 5 s) né la velocità che il blocco di distribuzione stampa per nodo: quella porta `now`, perché è l'intervallo più recente."
     },
     "Ledger": {
       "term": "Registro",

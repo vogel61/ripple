@@ -710,27 +710,31 @@ descending, with three columns:
 - `Tokens` — prompt **plus** completion tokens of the same model, in `Mtok`. The
   ledger counts the split per model; the table keeps one column because its
   question is which model carries the load, and the tooltip names both halves.
-- `⌀ tok/s` — the model's **decode rate over the selected period**: completion
-  tokens divided by the seconds it spent generating (`Σ completion_tokens /
-  Σ generation_seconds`), both from `load.models[]`. It says how fast the model
-  decodes *while* it decodes: contention from other models on the same node is
-  inside those seconds, idle time is not — a model that was fast for ten minutes
-  and idle afterwards is not a slow model. Below 30 s of generation the column
-  shows a dash: two tokens in 0.02 s is noise, not a rate, and the same floor
-  applies to the total row. The `⌀` in the header says the number is an average
-  over the period, not the instant; the tooltip carries the definition and the
-  sample it was taken from (`from 151 requests, 85 min of generation`). The
-  marks of the old column (`~` held, `≥` incomplete) are gone: they described a
-  5 s bucket this column no longer reads.
+- `Σ tok/s` — the model's **capacity**: the sum of the per-node measured decode
+  rates (`tg_tps`) of the hosts that offer it, from `models[].hosts[]`. It
+  answers what the fleet can deliver for this model at once, not what one stream
+  averaged across all nodes and all concurrency: a host that has measured
+  nothing is unknown, not 0, and does not enter the sum, so a model no host has
+  measured shows a dash — never `0`. The total row shows a dash as well,
+  because capacity is a property of one model and two models share the same
+  machines. The rate the period actually delivered sits in the cell's tooltip
+  beside it — `Σ completion_tokens / Σ generation_seconds`, a dash below 30 s of
+  generation, with the sample it was taken from (`from 151 requests, 85 min of
+  generation`): what the cluster can do and what it did are two numbers, and
+  the distance between them is the explanation, not an error. Until #274 the
+  column was `⌀ tok/s`, the quotient of the sums, and read 47.3 for DeepSeek
+  while the cards beside it measured 76.3 and 26.3.
 
 The table answers for the same period as the two above it since #259. Before
 that it summed the 900 s window (`hosts[].requests_by_model`,
 `hosts[].tokens_by_model`) while they showed the ledger since the last reset —
 three tables, two spans, and a tooltip that claimed they were the same window.
 The total row is the service's own sum (`load.models_total`), like `keys_total`
-above; its rate is the quotient of the sums (Σ completion / Σ generation over
-the rows), not the sum of the row rates — a model that generated twice as long
-would otherwise weigh twice.
+above; it carries no capacity, because capacity belongs to one model and two
+models share the same machines. Its tooltip holds the delivered rate of the
+period — the quotient of the sums (Σ completion / Σ generation over the rows),
+not the sum of the row rates, since a model that generated twice as long would
+otherwise weigh twice.
 
 There is no bar beside it, for the reason the token table has none: idle,
 loading, prefill and decode are states of a **node** over time, and splitting a
@@ -2770,16 +2774,21 @@ skips it.
 `tok/s` number on the cards. Prefill and decode are the two phases the dot
 next to a loaded model blinks for.
 
-**Period rate (⌀ tok/s).** The **decode rate over the selected period** in the
-load block's model table: `Σ completion_tokens / Σ generation_seconds` for one
-model — how fast it decodes while it decodes. Contention from other models on
-the same node is inside those seconds, idle time is not; a model that was fast
-for ten minutes and idle afterwards is not a slow model. Below 30 s of
-generation the cell reads `—` (two tokens in 0.02 s is noise, not a rate), and
-the total row is the quotient of the sums, not the sum of the row rates. It is
-not the **Node total** (a node's throughput in one 5 s bucket) and not the
-rate the distribution block prints per node: that one carries `now`, because
-it is the newest bucket, while this one is an average over the window.
+**Capacity (Σ tok/s).** The **capacity of the cluster for this model** in
+the load block's model table: the sum of the per-node measured decode rates
+(`tg_tps`) of the hosts that offer it, from `models[].hosts[]` — what the
+fleet can deliver for this model at once, not what one stream averaged across
+all nodes and all concurrency. A host that has measured nothing is unknown,
+not 0, and does not enter the sum; a model no host has measured reads `—`, and
+so does the total row, because capacity is a property of one model and two
+models share the same machines. The rate the period actually delivered —
+`Σ completion_tokens / Σ generation_seconds`, and `—` below 30 s of generation
+— sits in the cell's tooltip beside the capacity, with the sample it was taken
+from: what the cluster can do and what it did are two numbers, and the
+distance between them is the explanation, not an error. It is not the **Node
+total** (a node's throughput in one 5 s bucket) and not the rate the
+distribution block prints per node, which carries `now` because it is the
+newest bucket.
 
 **Ledger.** The per-node record of what each machine *did* since the last
 reset: idle, loading, prefill, mixed and decode as exclusive seconds, plus

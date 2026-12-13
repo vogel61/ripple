@@ -62,6 +62,7 @@
   "dist.requests_tip": "Anfragen je Knoten — Anfragen, die RIPPLE seit dem Start an diesen Knoten geschickt hat, und ihr Anteil an allen Anfragen. Nicht zu verwechseln mit dem Thread-Anteil darüber: Anfragen und Slots sind zwei verschiedene Währungen.",
   "dist.slots": "{a} von {b} Slots",
   "dist.fleet_tip": "Alle Modelle zusammen: jeder gebundene Slot am Knoten, nicht das Modell dieses Blocks. Die Blöcke darunter messen ein Modell gegen dasselbe Ziel.",
+  "dist.fleet_no_rate": "Keine Rate für diesen Knoten — er hat im Zeitraum keine Nutzung gezählt: entweder deckt `requests_without_usage` alle seine Anfragen ab, oder `sampled_seconds` / `generation_seconds` ist null.",
   "dist.th_target_sub": "Knoten-Gewicht",
   "dist.th_actual": "Ist",
   "dist.unit_slots": "Slots",
@@ -199,6 +200,7 @@
   "load.since": "seit {t}",
   "load.th_token": "API-Token",
   "load.th_model": "Modell",
+  "load.th_capacity": "Σ tok/s",
   "load.th_rate": "⌀ tok/s",
   "load.tokens": "Tokens",
   "load.total": "Summe",
@@ -645,6 +647,7 @@
   "tip.delta": "Abweichung — Ist minus Ziel in Prozentpunkten.",
   "tip.errors": "Fehler — Anfragen, die dieser Knoten seit dem Start nie beantwortet hat: er war aus, unerreichbar oder hat die Verbindung abgelehnt — der Knoten hat sie nie gesehen, und im Buch sind sie keine Anfrage. Die Spalte `errors` im Buch ist die weitere: sie zählt diese mit und addiert jede Antwort, die der Knoten mit 4xx oder 5xx zurückgegeben hat; die zwei Zahlen unterscheiden sich also um die Absagen, die der Knoten selbst geschickt hat.",
   "tip.fleet_requests": "Anfragen — Die Anfragen, die die Knoten im gewählten Zeitraum beantwortet haben, über die Flotte summiert. Dieselbe Zahl wie die Summenzeile der Tabelle darüber, keine zweite Zählung: eine Anfrage, die kein Knoten beantwortet hat, steht nicht darin.",
+  "tip.fleet_rate": "Beide Zahlen sind die des Knotens, aus dem Ledger — nicht aus der 5-s-Serie, die je Modell läuft und Modelle mischen würde. `tok/s` teilt seine Completion-Tokens durch die Sekunden, über die er abgetastet wurde (`sampled_seconds`, alle Modelle zusammen): was der Knoten je Wanduhrsekunde geliefert hat. `÷ n` teilt dieselben Tokens durch die Sekunden, die er generiert hat (`generation_seconds`) — die Rate eines Streams, während er generiert. Ihr Quotient ist die zeitlich gemittelte Zahl der generierenden Streams, also genau das `n`, durch das `÷ n` im Modellblock teilt; beide Blöcke sprechen eine Sprache.",
   "tip.fleet_errors": "Fehler — Die Antworten dieses Zeitraums, die als Fehler zurückkamen, über die Flotte summiert. 503 und 507 sind Teil dieser Zahl, nicht zusätzlich zu ihr. Dieselbe Zahl wie die Summenzeile darüber: eine Anfrage, die kein Knoten beantwortet hat, steht nicht darin.",
   "tip.guard": "Memory-Guard — Ob der Knoten ein kaltes Laden ablehnt, wenn die Schätzung über die harte Grenze laufen würde — HTTP 507 statt Eviction. Ein Modell, das schon resident ist, wird weiter bedient; verweigert wird nur der Start eines Ladevorgangs.",
   "tip.hard": "harte Grenze — Anteil der Decke, ab dem der Guard ein Laden verweigert. Gestrichelt im Balken. Der Guard rechnet mit der Schätzung (used_bytes), nicht mit der Messung — die gestrichelte Linie gilt also für die schraffierte Schätzungsstrecke, nicht für die volle Füllung.",
@@ -659,6 +662,7 @@
   "tip.load_by_host": "Je Knoten: die fünf Zustände als exklusive Sekunden des abgetasteten Fensters, daneben die Arbeit, die der Knoten gezählt hat — Anfragen, Prompt- und Completion-Tokens in Millionen.",
   "tip.load_by_model": "Je Modell, über die Knoten summiert, aus dem Ledger für den gewählten Zeitraum: Anfragen, Tokens und die Decode-Rate aus load.models[] — dieselben Zähler und derselbe Zeitraum wie die zwei Tabellen darüber. Die Rate ist Completion-Tokens durch Generierungssekunden, kein Bucket der Serie.",
   "tip.load_tokens": "Tokens — Prompt- plus Completion-Tokens dieses Modells im gewählten Zeitraum, aus dem Ledger je Modell (load.models[]), in Millionen (Mtok). Die Aufteilung steht in der Zeile, die Spalte ist die Summe.",
+  "tip.load_capacity": "Σ tok/s — die Kapazität ist die Summe der gemessenen Decode-Raten der Knoten, die dieses Modell anbieten; die im Zeitraum tatsächlich gelieferte Rate ist Completion-Tokens geteilt durch Generierungssekunden.",
   "tip.load_tok_s": "⌀ tok/s — die Decode-Rate dieses Modells über den gewählten Zeitraum: Completion-Tokens geteilt durch die Sekunden, in denen es generiert hat. Konkurrenz anderer Modelle auf demselben Knoten steckt in diesen Sekunden, Leerlauf nicht — ein Modell, das zehn Minuten schnell war und danach idle, ist kein langsames Modell. Unter 30 s Generierung steht ein Strich: zwei Tokens in 0,02 s sind Rauschen, keine Rate.",
   "tip.load_completion_tokens": "Completion-Tokens — Summe von usage.completion_tokens über alle Antworten, so wie der Knoten sie gezählt hat. Die Spalte steht in Millionen (Mtok), nicht in einzelnen Token.",
   "tip.load_cross": "Gegenprobe — Die eigene Zählung der Knoten aus ihrer SQLite, neben RIPPLEs Buch und nie darin. Vergleichen lässt sie sich nur bei 7 Tagen und 30 Tagen: der Knoten kennt heute, 7 Tage und 30 Tage, und „heute“ beginnt um Mitternacht, nicht am Fenster des Blocks. Die Lücke zwischen beiden Büchern ist der Verkehr, der an RIPPLE vorbei ging.",
@@ -796,6 +800,5 @@
   "dist.th_rate_sub": "Der gemessene Durchsatz dieses Modells auf diesem Knoten, aus demselben 5-s-Bucket wie die Spalte daneben. Ein ~ markiert eine aus der letzten abgeschlossenen Anfrage übernommene Rate.",
   "glossary.untranslated": "{n} von {total} Einträgen sind in dieser Sprache nicht übersetzt — der englische Text steht dort und ist markiert.",
   "glossary.untranslated_mark": "nicht übersetzt",
-  "glossary.count": "{n} Einträge",
-  "dist.fleet_no_rate": "Keine Rate für die Flotte — den Durchsatz je Knoten trägt die Flottenkarte."
+  "glossary.count": "{n} Einträge"
 }

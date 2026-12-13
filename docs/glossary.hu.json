@@ -134,9 +134,9 @@
       "term": "decode",
       "body": "Az a fázis, amelyben a csomópont tokenenként állítja elő a kimenetet — a `tok/s` szám a kártyákon. A prefill és a decode az a két fázis, amelyért egy betöltött modell melletti pont villog."
     },
-    "Period rate (⌀ tok/s)": {
-      "term": "Időszaki sebesség (⌀ tok/s)",
-      "body": "**A dekódolási sebesség a kiválasztott időszakban** a terhelésblokk modellenkénti táblázatában: `Σ completion_tokens / Σ generation_seconds` egy modellre — milyen gyorsan dekódol, miközben dekódol. A többi modell versengése ugyanazon a csomóponton ezekben a másodpercekben van benne, a tétlenség nem; egy modell, amely tíz percig gyors volt, majd tétlen, nem lassú modell. 30 s generálás alatt a cella `—` jelet mutat (két token 0,02 s alatt zaj, nem sebesség), az összesítő sor pedig az összegek hányadosa, nem a sorok sebességeinek összege. Nem a **Node total** (egy csomópont átbocsátóképessége egyetlen 5 s-os intervallumban) és nem az a sebesség, amelyet az eloszlásblokk csomópontonként kiír: az `now` jelölést viseli, mert az a legfrissebb intervallum, míg ez az ablak átlaga."
+    "Capacity (Σ tok/s)": {
+      "term": "Kapacitás (Σ tok/s)",
+      "body": "**A fürt kapacitása ehhez a modellhez** a terhelésblokk modellenkénti táblázatában: az ezt kínáló csomópontok mért dekódolási sebességeinek (`tg_tps`) összege, a `models[].hosts[]` mezőből — amit a flotta ebből a modellből egyszerre szállítani tud, nem az, amit egyetlen adatfolyam átlagolt az összes csomóponton és a teljes párhuzamosság mellett. Egy csomópont mérés nélkül ismeretlen, nem 0, és nem számít bele az összegbe; egy modell, amelyet egyetlen csomópont sem mért, `—` jelet mutat, és az összesítő sor is, mert a kapacitás egy modell tulajdonsága, és két modell ugyanazokat a gépeket osztja. A sebesség, amelyet az időszak ténylegesen szállított — `Σ completion_tokens / Σ generation_seconds`, 30 s generálás alatt `—` —, a cella tooltipjében van a kapacitás mellett, a saját mintájával: hogy mit tud a fürt és hogy mit tett, két szám, és a köztük lévő távolság a magyarázat, nem hiba. Nem a **Node total** (egy csomópont átbocsátóképessége egyetlen 5 s-os intervallumban) és nem az a sebesség, amelyet az eloszlásblokk csomópontonként kiír: az `now` jelölést viseli, mert az a legfrissebb intervallum."
     },
     "Ledger": {
       "term": "Főkönyv",

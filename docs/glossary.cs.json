@@ -134,9 +134,9 @@
       "term": "decode",
       "body": "Fáze, ve které uzel vyrábí tokeny jeden po druhém — číslo `tok/s` na kartách. Prefill a decode jsou dvě fáze, pro které bliká tečka vedle načteného modelu."
     },
-    "Period rate (⌀ tok/s)": {
-      "term": "Rychlost za období (⌀ tok/s)",
-      "body": "**Rychlost dekódování za zvolené období** v tabulce po modelech bloku zátěže: `Σ completion_tokens / Σ generation_seconds` pro jeden model — jak rychle dekóduje, dokud dekóduje. Soupeření jiných modelů na stejném uzlu je v těchto sekundách, nečinnost ne; model, který byl deset minut rychlý a potom nečinný, není pomalý model. Pod 30 s generování buňka ukazuje `—` (dva tokeny za 0,02 s jsou šum, ne rychlost) a součtový řádek je podíl součtů, ne součet rychlostí řádků. Není to **Node total** (propustnost uzlu v jednom 5s intervalu) ani rychlost, kterou blok rozdělení tiskne pro každý uzel: ta nese `now`, protože je to nejnovější interval, zatímco tato je průměr přes okno."
+    "Capacity (Σ tok/s)": {
+      "term": "Kapacita (Σ tok/s)",
+      "body": "**Kapacita clusteru pro tento model** v tabulce po modelech bloku zátěže: součet naměřených dekódovacích rychlostí (`tg_tps`) uzlů, které model nabízejí, z `models[].hosts[]` — co flotila pro tento model dokáže dodat současně, ne co jeden stream průměrně zvládl přes všechny uzly a veškerou souběžnost. Uzel bez měření je neznámý, ne 0, a do součtu nevstupuje; model, který neměřil žádný uzel, ukazuje `—` a stejně tak součtový řádek, protože kapacita je vlastnost jednoho modelu a dva modely sdílejí stejné stroje. Rychlost, kterou období skutečně dodalo — `Σ completion_tokens / Σ generation_seconds`, pod 30 s generování `—` —, je v tooltipu buňky vedle kapacity, s vlastním vzorkem: co cluster umí a co udělal jsou dvě čísla a vzdálenost mezi nimi je vysvětlení, ne chyba. Není to **Node total** (propustnost uzlu v jednom 5s intervalu) ani rychlost, kterou blok rozdělení tiskne pro každý uzel: ta nese `now`, protože je to nejnovější interval."
     },
     "Ledger": {
       "term": "Kniha",

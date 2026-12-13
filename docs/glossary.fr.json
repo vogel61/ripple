@@ -134,9 +134,9 @@
       "term": "decode",
       "body": "La phase où le nœud produit les tokens un par un — le nombre `tok/s` sur les cartes. Préremplissage et décodage sont les deux phases pour lesquelles le point à côté d'un modèle chargé clignote."
     },
-    "Period rate (⌀ tok/s)": {
-      "term": "Débit sur la période (⌀ tok/s)",
-      "body": "Le **débit de décodage sur la période sélectionnée** dans la table par modèle du bloc de charge : `Σ completion_tokens / Σ generation_seconds` pour un modèle — sa vitesse de décodage pendant qu'il décode. La concurrence d'autres modèles sur le même nœud est comprise dans ces secondes, le temps d'inactivité non ; un modèle rapide pendant dix minutes puis inactif n'est pas un modèle lent. En dessous de 30 s de génération, la cellule affiche `—` (deux jetons en 0,02 s sont du bruit, pas un débit), et la ligne de total est le quotient des sommes, non la somme des débits des lignes. Ce n'est ni le **Node total** (le débit d'un nœud dans un seul intervalle de 5 s) ni le débit que le bloc de distribution imprime par nœud : celui-là porte `now`, parce qu'il s'agit du plus récent intervalle, alors que celui-ci est une moyenne sur la fenêtre."
+    "Capacity (Σ tok/s)": {
+      "term": "Capacité (Σ tok/s)",
+      "body": "La **capacité du cluster pour ce modèle** dans la table par modèle du bloc de charge : la somme des débits de décodage mesurés (`tg_tps`) des nœuds qui le proposent, d'après `models[].hosts[]` — ce que la flotte peut livrer de ce modèle à la fois, non ce qu'un seul flux a fait en moyenne sur tous les nœuds et toute la concurrence. Un nœud qui n'a rien mesuré est inconnu, pas 0, et n'entre pas dans la somme ; un modèle qu'aucun nœud n'a mesuré affiche `—`, et la ligne de total aussi, car la capacité est une propriété d'un modèle et deux modèles partagent les mêmes machines. Le débit réellement livré sur la période — `Σ completion_tokens / Σ generation_seconds`, et `—` en dessous de 30 s de génération — se trouve dans l'info-bulle de la cellule, à côté de la capacité, avec son échantillon : ce que le cluster peut faire et ce qu'il a fait sont deux nombres, et l'écart entre les deux est l'explication, pas une erreur. Ce n'est ni le **Node total** (le débit d'un nœud dans un seul intervalle de 5 s) ni le débit que le bloc de distribution imprime par nœud : celui-là porte `now`, parce qu'il s'agit du plus récent intervalle."
     },
     "Ledger": {
       "term": "Registre",

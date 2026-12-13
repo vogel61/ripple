@@ -134,9 +134,9 @@
       "term": "decode",
       "body": "Faza, v kateri vozlišče ustvarja žetone enega za drugim — številka `tok/s` na karticah. Prefill in decode sta fazi, za kateri utripa pika ob naloženem modelu."
     },
-    "Period rate (⌀ tok/s)": {
-      "term": "Hitrost v obdobju (⌀ tok/s)",
-      "body": "**Hitrost dekodiranja v izbranem obdobju** v tabeli po modelih bloka obremenitve: `Σ completion_tokens / Σ generation_seconds` za en model — kako hitro dekodira, dokler dekodira. Tekmovanje drugih modelov na istem vozlišču je v teh sekundah, mirovanje ne; model, ki je bil deset minut hiter in nato v mirovanju, ni počasen model. Pod 30 s generiranja celica pokaže `—` (dva žetona v 0,02 s sta šum, ne hitrost), vrstica vsote pa je količnik vsot, ne vsota hitrosti vrstic. Ni **Node total** (pretok vozlišča v enem 5-sekundnem intervalu) niti hitrost, ki jo blok porazdelitve izpiše za vsako vozlišče: tista nosi `now`, ker je najnovejši interval, medtem ko je ta povprečje čez okno."
+    "Capacity (Σ tok/s)": {
+      "term": "Zmogljivost (Σ tok/s)",
+      "body": "**Zmogljivost gruče za ta model** v tabeli po modelih bloka obremenitve: vsota izmerenih hitrosti dekodiranja (`tg_tps`) vozlišč, ki ga ponujajo, iz `models[].hosts[]` — koliko lahko flota za ta model dostavi hkrati, ne koliko je v povprečju dosegel en tok čez vsa vozlišča in vso sočasnost. Vozlišče brez meritve je neznano, ne 0, in ne vstopi v vsoto; model, ki ga ni izmerilo nobeno vozlišče, pokaže `—`, in prav tako vrstica vsote, ker je zmogljivost lastnost enega modela in dva modela si delita iste stroje. Hitrost, ki jo je obdobje dejansko dostavilo — `Σ completion_tokens / Σ generation_seconds`, pod 30 s generiranja `—` —, je v namigu celice ob zmogljivosti, z lastnim vzorcem: kaj gruča zmore in kaj je storila sta dve števili, razdalja med njima pa je razlaga, ne napaka. Ni **Node total** (pretok vozlišča v enem 5-sekundnem intervalu) niti hitrost, ki jo blok porazdelitve izpiše za vsako vozlišče: tista nosi `now`, ker je najnovejši interval."
     },
     "Ledger": {
       "term": "Knjiga",

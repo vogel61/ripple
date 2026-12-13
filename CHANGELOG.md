@@ -3,6 +3,55 @@
 All notable changes to this project. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.1] - 2026-12-13
+
+### Changed
+
+- **The model table's rate column said what one stream averaged, not what the fleet can do.** The
+  `⌀ tok/s` cell was `completion_tokens / generation_seconds` — the average speed of one stream
+  across all nodes and all concurrency — and read 47.3 for DeepSeek while the two model cards beside
+  it measured 76.3 and 26.3: a true statement about a stream, and the wrong answer to the operator's
+  question, which is how much of this model he can have. The column is `Σ tok/s` now: the sum of the
+  per-node measured decode rates (`tg_tps`) over the hosts that offer the model, 102.6 for that row.
+  A host without a measured rate is unknown, not 0, and does not enter the sum; a model that no host
+  has measured reads `—`, and the total row reads `—` as well, because capacity is a property of one
+  model and two models share the same machines. The delivered rate did not vanish — it sits in the
+  cell's tooltip beside the capacity, with the sample it was taken from (issue #274).
+
+- **The fleet card's two rate columns were two hardcoded em dashes and a sentence.** `tok/s` and
+  `je Anfrage ÷ n` carried the sentence "No rate for the fleet — the fleet card carries each node's
+  throughput", which was right about the model's currency (a row holds several models, so there is
+  no rate *of the model*) and wrong about the row: the ledger counts per host, and both numbers
+  exist. They now carry `completion_tokens / sampled_seconds` and `completion_tokens /
+  generation_seconds` per host from the ledger — what the node delivered per wall-clock second and
+  the rate of one stream while it generates, whose quotient is the time-averaged number of
+  generating streams. The sentence for the remaining case names why a node has no rate, and below
+  820 px each row keeps its `gesamt … tok/s · je Anfrage …` line instead of the two columns
+  (issue #278).
+
+- **`Ziel` / `Ist` / `Abweichung` read as one arithmetic that did not add up.** All eight heads of
+  the distribution block were equally bold, so the three comparison columns and the five context
+  columns around them looked like a single statement. The three now sit under a bracket band over
+  exactly those columns, and the context columns `tok/s`, `je Anfrage` and `Anfragen` step back
+  (`font-weight: 500`, dimmed): the row is one comparison, and the numbers beside it are the reasons
+  for it (issue #277).
+
+### Fixed
+
+- **The column heads of the distribution model cards ran into the neighbouring column.** Measured at
+  1440 px, `Rzeczywisty (sloty) %` needed 88 px in a 58 px column, `Solicitudes` 81 in 56 and
+  `Csomópont host` 80 in 52 — fourteen of the fifteen non-English catalogs, and English itself by
+  9 px. The heads wrap now and a long word may break inside (`overflow-wrap:anywhere`,
+  `hyphens:auto`, and the document carries `lang`, so the browser hyphenates the right language);
+  a second line costs the block 15 px once, a wider column would cost the bar. Measured after: 0
+  overflowing cells in all sixteen languages (issue #276).
+
+- **Ten `load.*` ids carried the English sentence in fourteen catalogs.** `cross_book`,
+  `cross_ledger_shorter`, `cross_no_range`, `cross_same_span`, `data_since`, `fleet_503`, `fleet_507`,
+  `rate_sample`, `reset_confirm` and `reset_confirm_empty` were English in `cs, el, es, fr, hr, hu,
+  it, pl, pt, ru, sk, sl, tr, zh`; German already had them. They are translated now. Formulas and
+  units (`{state} — {t} · {pct} %`, `⌀ tok/s`) stay untranslated by rule (issue #275).
+
 ## [0.6.0] - 2026-12-13
 
 ### Added
@@ -44,6 +93,15 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **The fleet card counts its own two rate columns** (issue #278). `tok/s` and `÷ n` stood as a
+  hardcoded em dash with the sentence "the fleet card carries each node's throughput" — right about
+  the model's currency (a row holds several models, so there is no rate *of the model*) and wrong
+  about the row: the ledger counts per **host**, and both numbers exist. `tok/s` is
+  `completion_tokens / sampled_seconds` (what the node delivered per wall-clock second, all models
+  together), `÷ n` is `completion_tokens / generation_seconds` (the rate of one stream while it
+  generates) — their quotient is the time-averaged number of generating streams, which is the `n` the
+  model block divides by, so both blocks speak one vocabulary. Live on 13.12. (window 10,592 s):
+  alpha 26.7 · 51.1, beta 12.6 · 42.0. A node without counted usage keeps `—` and says why.
 - **The fleet band says which of its numbers are inside another** (issue #271). `503` and `507` are
   counted inside `errors` — every `status >= 400` goes into the same total — and the three cells sat
   side by side as if they added up. They are labelled `of which 503` / `of which 507`, the errors

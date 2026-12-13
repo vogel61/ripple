@@ -134,9 +134,9 @@
       "term": "Decode",
       "body": "La fase en la que el nodo produce tokens de uno en uno — el número `tok/s` de las tarjetas. Prefill y decode son las dos fases por las que parpadea el punto junto a un modelo cargado."
     },
-    "Period rate (⌀ tok/s)": {
-      "term": "Tasa del periodo (⌀ tok/s)",
-      "body": "La **tasa de decodificación durante el periodo seleccionado** en la tabla por modelo del bloque de carga: `Σ completion_tokens / Σ generation_seconds` para un modelo — su velocidad al decodificar mientras decodifica. La competencia de otros modelos en el mismo nodo está dentro de esos segundos, el tiempo inactivo no; un modelo rápido durante diez minutos y luego inactivo no es un modelo lento. Por debajo de 30 s de generación la celda muestra `—` (dos tokens en 0,02 s son ruido, no una tasa), y la fila de total es el cociente de las sumas, no la suma de las tasas de las filas. No es el **Node total** (el rendimiento de un nodo en un solo intervalo de 5 s) ni la tasa que el bloque de distribución imprime por nodo: esa lleva `now`, porque es el intervalo más reciente, mientras que esta es una media sobre la ventana."
+    "Capacity (Σ tok/s)": {
+      "term": "Capacidad (Σ tok/s)",
+      "body": "La **capacidad del clúster para este modelo** en la tabla por modelo del bloque de carga: la suma de las tasas de decodificación medidas (`tg_tps`) de los nodos que lo ofrecen, de `models[].hosts[]` — lo que la flota puede entregar de este modelo a la vez, no lo que un solo flujo promedió en todos los nodos y con toda la concurrencia. Un nodo que no ha medido nada es desconocido, no 0, y no entra en la suma; un modelo que ningún nodo ha medido muestra `—`, y la fila de total también, porque la capacidad es propiedad de un modelo y dos modelos comparten las mismas máquinas. La tasa que el periodo entregó de verdad — `Σ completion_tokens / Σ generation_seconds`, y `—` por debajo de 30 s de generación — está en el tooltip de la celda junto a la capacidad, con su muestra: lo que el clúster puede y lo que hizo son dos números, y la distancia entre ellos es la explicación, no un error. No es el **Node total** (el rendimiento de un nodo en un solo intervalo de 5 s) ni la tasa que el bloque de distribución imprime por nodo: esa lleva `now`, porque es el intervalo más reciente."
     },
     "Ledger": {
       "term": "Registro",

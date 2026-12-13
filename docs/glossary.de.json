@@ -134,9 +134,9 @@
       "term": "Decode",
       "body": "Die Phase, in der der Knoten Token einzeln erzeugt — die Zahl `tok/s` auf den Karten. Prefill und Decode sind die zwei Phasen, für die der Punkt neben einem geladenen Modell blinkt."
     },
-    "Period rate (⌀ tok/s)": {
-      "term": "Zeitraum-Rate (⌀ tok/s)",
-      "body": "Die **Decode-Rate über den gewählten Zeitraum** in der Modelltabelle des Last-Blocks: `Σ completion_tokens / Σ generation_seconds` für ein Modell — wie schnell es dekodiert, während es dekodiert. Konkurrenz anderer Modelle auf demselben Knoten steckt in diesen Sekunden, Leerlauf nicht; ein Modell, das zehn Minuten schnell war und danach idle, ist kein langsames Modell. Unter 30 s Generierung steht `—` (zwei Tokens in 0,02 s sind Rauschen, keine Rate), und die Summenzeile ist der Quotient der Summen, nicht die Summe der Zeilenraten. Sie ist nicht der **Node total** (der Durchsatz eines Knotens in einem 5-s-Bucket) und nicht die Rate, die der Verteilungsblock je Knoten druckt: die trägt `now`, weil sie der neueste Bucket ist, während diese ein Mittel über das Fenster ist."
+    "Capacity (Σ tok/s)": {
+      "term": "Kapazität (Σ tok/s)",
+      "body": "Die **Kapazität des Clusters für dieses Modell** in der Modelltabelle des Last-Blocks: die Summe der gemessenen Decode-Raten (`tg_tps`) der Knoten, die es anbieten, aus `models[].hosts[]` — was die Flotte für dieses Modell gleichzeitig liefern kann, nicht was ein einzelner Stream über alle Knoten und alle Parallelität im Mittel schaffte. Ein Knoten ohne Messung ist unbekannt, nicht 0, und geht nicht in die Summe ein; ein Modell, das kein Knoten gemessen hat, zeigt `—`, und die Summenzeile ebenso, denn Kapazität ist eine Eigenschaft eines Modells und zwei Modelle teilen dieselben Maschinen. Die Rate, die der Zeitraum tatsächlich geliefert hat — `Σ completion_tokens / Σ generation_seconds`, unter 30 s Generierung `—` —, steht im Tooltip der Zelle neben der Kapazität, mit ihrer Probe: was der Cluster kann und was er tat sind zwei Zahlen, und der Abstand zwischen ihnen ist die Erklärung, nicht ein Fehler. Sie ist nicht der **Node total** (der Durchsatz eines Knotens in einem 5-s-Bucket) und nicht die Rate, die der Verteilungsblock je Knoten druckt: die trägt `now`, weil sie der neueste Bucket ist."
     },
     "Ledger": {
       "term": "Register",

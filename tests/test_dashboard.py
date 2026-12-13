@@ -1494,6 +1494,55 @@ def test_the_distribution_head_and_rows_share_one_eight_column_raster(css):
     assert "letter-spacing:0" in _rule(css, ".dist-cols .dc b")
 
 
+def test_the_comparison_is_one_group_and_the_context_steps_back(two_models, css):
+    """Issue #277: `Ziel`, `Ist` and `Abweichung` are one statement — does the
+    fleet distribute as configured? — and `tok/s`, `je Anfrage` and `Anfragen`
+    are the context it holds under, not a second statement. Measured on the
+    live page before the change: all eight heads were 600 in `--fg-2`, and
+    `Anfragen` and `Ist` were both `--fg`, so 96 : 19 requests read against
+    75 : 25 slots.
+
+    The triple is one element (`.dc-group`, `display:contents` — the grid keeps
+    its eight tracks), the band and its bracket carry no text and no new
+    catalog id; the context heads and values take the dimmed step. The
+    assertions are markup and CSS, not pixels: a headless test has no layout.
+    """
+    dist = two_models["parts"]["dist"]
+    blocks = _dist_blocks(dist)
+    blocks["__fleet"] = _fleet_block(dist)
+    assert len(blocks) > 1
+    for key, block in blocks.items():
+        cols = block.split('<div class="dist-cols"')[1].split("</div>")[0]
+        # the triple is inside one group, and the group holds nothing else
+        assert cols.count('<span class="dc-group">') == 1, key
+        group = re.search(r'<span class="dc-group">(.*?)</span>\s*$', cols, re.S)
+        assert group, key
+        assert group[1].count('class="dc num bal"') == 3, key
+        assert "ctx" not in group[1], key
+        # exactly the three context heads carry the dimmed class
+        assert len(re.findall(r'<span class="dc[^"]*\bctx\b[^"]*"', cols)) == 3, key
+        assert cols.count('<span class="dc-band" aria-hidden="true">') == 1, key
+        # … and the value row splits the same way: context dimmed, triple not
+        row = block.split('<div class="dist-row')[1].split("</div>")[0]
+        assert row.count('class="dval num tip drate ctx"') == 2, key
+        assert row.count('class="dval num tip dreq ctx"') == 1, key
+        assert row.count('class="dval bal"') == 3, key
+        assert "dval plain" not in row, key      # `Ziel` is no longer the odd one out
+    # the head steps below 600 and into `--fg-3`; the value follows
+    ctx = _rule(css, ".dist-cols .dc.ctx b")
+    assert "font-weight:500" in ctx and "color:var(--fg-3)" in ctx
+    assert "color:var(--fg-3)" in _rule(css, ".dval.ctx")
+    assert "color:var(--fg)" in _rule(css, ".dval.bal")
+    # the band is absolutely placed, so no track moves — and its width is the
+    # three comparison tracks plus the two gaps between them
+    band = _rule(css, ".dc-band")
+    assert "position:absolute" in band and "pointer-events:none" in band
+    assert "width:calc(71px + 89px + 95px + 2*var(--s2))" in band
+    assert "position:relative" in _rule(css, ".dist-cols")
+    # #276 is not undone: the heads still wrap inside their own track
+    assert "overflow-wrap:anywhere" in _rule(css, ".dist-cols .dc")
+
+
 def test_one_model_at_work_gets_a_660_px_block_and_no_grey_strip(css):
     """Issue #80: one model with work stretched its block over the whole row —
     measured at 1440 px: a 1361 px block, a 1061 px bar for a percentage, and
@@ -2960,7 +3009,7 @@ def _row_host(row: str) -> str:
 
 def _row_requests(row: str) -> str:
     """The window count of that row — the column that needs no slot."""
-    found = re.search(r'class="dval num tip dreq"[^>]*>(\d+)<', row)
+    found = re.search(r'class="dval num tip dreq[^"]*"[^>]*>(\d+)<', row)
     assert found, "no request count in %r" % row
     return found.group(1)
 
@@ -2986,10 +3035,10 @@ def test_a_resident_model_without_traffic_keeps_its_row(resident_idle):
         assert row.count('class="dist-why"') == 1
         assert _en()["dist.no_warm_thread"] in row
         assert 'class="dtrack"' not in row            # no bar to fill
-        assert '<span class="dval num tip dreq"' in row    # requests: 0
+        assert '<span class="dval num tip dreq' in row    # requests: 0
         assert ">0</span>" in row
-        assert '<span class="dval">—</span>' in row   # actual, and delta
-        assert row.count('<span class="dval">—</span>') == 2
+        assert '<span class="dval bal">—</span>' in row   # actual, and delta
+        assert row.count('<span class="dval bal">—</span>') == 2
         # the eight columns of the raster are all there — the row is a normal row
         assert row.count('<span class="dval') == 6
     assert "no actual share" in dist
@@ -3096,7 +3145,7 @@ def dist_series(tmp_path_factory) -> dict:
 
 def _rate_cells_of(row: str) -> tuple[str, str]:
     """The two rate cells of a distribution row, in raster order."""
-    found = re.findall(r'class="dval num tip drate"[^>]*>(.*?)</span>', row, re.S)
+    found = re.findall(r'class="dval num tip drate[^"]*"[^>]*>(.*?)</span>', row, re.S)
     assert len(found) == 2, row
     return found[0].strip(), found[1].strip()
 
@@ -3186,7 +3235,8 @@ def test_the_two_rate_columns_are_hidden_at_the_narrow_breakpoint(css):
     media = css.rindex("@media", 0, at)
     assert css[media:media + 40].startswith("@media (max-width:820px)"), css[media:media + 40]
     # the narrow raster is back to six tracks, the two columns gone
-    block = css[media:media + 4000]
+    nxt = css.find("@media", media + 1)
+    block = css[media:nxt if nxt > 0 else len(css)]
     assert "grid-template-columns:52px minmax(0,1fr) 56px 58px 58px 96px" in block
     # the replacement line is visible there and spans the whole row…
     assert ".dist-row > .drate-line{display:block;grid-column:1/-1" in block
@@ -3231,6 +3281,124 @@ def test_a_row_without_a_rate_says_why_in_its_own_line(dist_series):
     m3 = _rate_line_of([r for r in rows if "beta" in r][0])
     assert m5 == en["fleet.no_sample"]           # no entry at all
     assert m3 == en["fleet.series_no_rate"]      # an entry, no rate measured
+
+
+# -- the fleet's own two rates (issue #278) ---------------------------------
+# The fleet row is per **host**, and the ledger counts per host — so both
+# numbers the card used to blank out exist there:
+#   tok/s = completion_tokens / sampled_seconds   (what the node delivered per
+#           wall-clock second, all models together)
+#   ÷ n   = completion_tokens / generation_seconds (the rate of one stream while
+#           it generates; the quotient of the two is the time-averaged number of
+#           generating streams, which is the `n` of the model block)
+# The numbers below are the live ones of 13.12.2026 (window 10 592 s), so the
+# arithmetic can be checked against the issue: 266 509 / 9 982 s = 26,7 and
+# 266 509 / 5 219,65 s = 51,1; 125 436 / 9 955 s = 12,6 and
+# 125 436 / 2 988,05 s = 42,0.
+def _healthz_fleet_rates(*, m3_counted: bool = True) -> dict:
+    h = json.loads(json.dumps(_healthz()))
+    m5, m3 = h["load"]["hosts"]
+    m5.update({"requests": 505, "completion_tokens": 266_509,
+               "generation_seconds": 5_219.65, "sampled_seconds": 9_982.0,
+               "requests_without_usage": 4})
+    if m3_counted:
+        m3.update({"requests": 175, "completion_tokens": 125_436,
+                   "generation_seconds": 2_988.05, "sampled_seconds": 9_955.0,
+                   "requests_without_usage": 0})
+    else:
+        # Nothing counted: every request of the node came without usage, so
+        # there is no token and no generation second to divide. `0 / 9 955 s`
+        # would be a measurement of zero, not the absence of one.
+        m3.update({"requests": 175, "completion_tokens": 0,
+                   "generation_seconds": 0.0, "sampled_seconds": 9_955.0,
+                   "requests_without_usage": 175})
+    h["load"]["total"].update({
+        "requests": m5["requests"] + m3["requests"],
+        "completion_tokens": m5["completion_tokens"] + m3["completion_tokens"],
+        "generation_seconds": round(
+            m5["generation_seconds"] + m3["generation_seconds"], 3),
+        "requests_without_usage": (m5["requests_without_usage"]
+                                   + m3["requests_without_usage"]),
+        "sampled_seconds": 9_982.0,
+    })
+    return h
+
+
+@pytest.fixture(scope="module")
+def fleet_rates(tmp_path_factory) -> dict:
+    return _run_stub(tmp_path_factory.mktemp("dist-fleet-rates"),
+                     _stub_fixture(healthz=_healthz_fleet_rates()))
+
+
+@pytest.fixture(scope="module")
+def fleet_no_usage(tmp_path_factory) -> dict:
+    return _run_stub(tmp_path_factory.mktemp("dist-fleet-no-usage"),
+                     _stub_fixture(healthz=_healthz_fleet_rates(m3_counted=False)))
+
+
+def _fleet_rows(markup: str) -> dict[str, str]:
+    """The fleet block's rows, keyed by node — the raster is the model one."""
+    rows = re.findall(r'<div class="dist-row[^"]*"[^>]*>(.*?)</div>',
+                      _fleet_block(markup), re.S)
+    return {re.search(r'class="dist-host"[^>]*>([^<]+)<', r).group(1): r
+            for r in rows}
+
+
+def test_the_fleet_row_counts_its_own_two_rates(fleet_rates):
+    """The defect: two hardcoded em dashes under `tok/s` and `÷ n`, with a
+    sentence claiming the fleet has no rate. The ledger counts per host, so the
+    row has both numbers — and they are not the same number."""
+    rows = _fleet_rows(fleet_rates["parts"]["dist"])
+    assert _rate_cells_of(rows["alpha"]) == ("26.7", "51.1")
+    assert _rate_cells_of(rows["beta"]) == ("12.6", "42.0")
+    # the quotient of the two columns is the number of generating streams: 505
+    # requests over 9 982 s at 51.1 tok/s each — one stream on average, not two
+    assert 266_509 / 9_982.0 < 266_509 / 5_219.65
+
+
+def test_a_fleet_row_without_counted_usage_reads_a_dash_and_says_why(fleet_no_usage):
+    """`—` is not `0`: a node whose requests all came without usage has no rate,
+    and the cell says which of the two conditions it is. The neighbour keeps its
+    numbers — one silent node is not a silent fleet."""
+    en = _en()
+    rows = _fleet_rows(fleet_no_usage["parts"]["dist"])
+    assert _rate_cells_of(rows["beta"]) == ("—", "—")
+    assert en["dist.fleet_no_rate"] in rows["beta"]
+    assert _rate_cells_of(rows["alpha"]) == ("26.7", "51.1")
+    assert en["dist.fleet_no_rate"] not in rows["alpha"]
+
+
+def test_the_fleet_rate_tooltip_names_both_divisors(fleet_rates):
+    """One tooltip for both cells, naming `sampled_seconds` against
+    `generation_seconds` — otherwise the two columns read as one quantity."""
+    en = _en()
+    row = _fleet_rows(fleet_rates["parts"]["dist"])["alpha"]
+    tips = re.findall(r'class="dval num tip drate[^"]*" data-tip="([^"]+)"', row)
+    assert len(tips) == 2 and tips[0] == tips[1]
+    assert en["tip.fleet_rate"] in tips[0]
+    assert "sampled_seconds" in tips[0] and "generation_seconds" in tips[0]
+    assert "load.hosts[]" in tips[0]
+    # and the column header carries the same explanation on both rate cells
+    fleet = _fleet_block(fleet_rates["parts"]["dist"])
+    cols = fleet.split('class="dist-cols"')[1].split("</div>")[0]
+    heads = re.findall(r'class="dc num tip drate[^"]*" data-tip="([^"]+)"', cols)
+    assert len(heads) == 2 and heads[0] == heads[1]
+    assert "generation_seconds" in heads[0] and "sampled_seconds" in heads[0]
+
+
+def test_the_fleet_card_no_longer_hardcodes_a_dash(js):
+    """The grep-level half of the defect: the two literals and the sentence that
+    justified them. The id survives — as the reason of a row that counted
+    nothing, not as the card's default."""
+    assert 'drate" data-tip="${esc(noRate)}">—</span>' not in js
+    assert "noRate" not in js
+    assert js.count("t('dist.fleet_no_rate')") == 1
+    assert "fleetRates(h.load, x.name)" in js
+    # the old sentence is false now and lives in no catalog any more
+    old = "the fleet card carries each node's throughput"
+    for path in sorted((STATIC / "i18n").glob("*.json")):
+        cat = json.loads(path.read_text(encoding="utf-8"))
+        assert old not in cat["dist.fleet_no_rate"], path.name
 
 
 # -- a model that never holds a slot (issue #193) ---------------------------
@@ -7577,9 +7745,9 @@ def test_the_model_table_reads_the_ledger_per_model(tmp_path):
 
 def test_the_model_total_row_is_the_servers_own_sum(tmp_path):
     """`load.models_total` is read, like `keys_total` — the page does not add up
-    what the server has already added. The rate column is the quotient of the
-    server's two column sums (completion / generation), so it agrees with the
-    rows without the page adding rates."""
+    what the server has already added. The tooltip still carries the quotient
+    of the server's two column sums (completion / generation) as the delivered
+    rate; the column itself is the capacity of one model and stays `—` here."""
     data = _stub_fixture()
     data["healthz"]["load"]["models_total"] = {
         "requests": 208, "errors": 0, "prompt_tokens": 2_080_000,
@@ -8205,7 +8373,7 @@ def test_the_model_table_is_one_row_per_model_sorted_by_tokens(rendered):
 
 
 def test_the_model_table_shows_one_token_column_and_no_ptk_ctk_split(rendered):
-    """`RQ · Token · tok/s`, not `RQ · PTK · CTK`: the split does not exist.
+    """`RQ · Token · Σ tok/s`, not `RQ · PTK · CTK`: the split does not exist.
 
     `_work_by_model` (`ripple/proxy.py`) sums the `total_tokens` a node reported;
     how much of it was prompt and how much completion is not known per model, and
@@ -8219,7 +8387,7 @@ def test_the_model_table_shows_one_token_column_and_no_ptk_ctk_split(rendered):
     assert len(head) == 4
     assert _en()["load.requests"] in head[1]
     assert _en()["load.tokens"] in head[2] and "Mtok" in head[2]
-    assert _en()["load.th_rate"] in head[3]
+    assert _en()["load.th_capacity"] in head[3]
     assert _en()["load.prompt_tokens"] not in head[2]
     assert _en()["load.completion_tokens"] not in head[2]
     for cell in table.head[1:]:
@@ -8284,49 +8452,102 @@ def _model_row(name: str, *, requests: int, completion: int, generation: float,
             "client_seconds": generation + 60.0, "requests_without_usage": 0}
 
 
-def test_the_model_rate_is_the_decode_rate_over_the_period(tmp_path):
-    """#264: 600 completion tokens over 120 s of generation are 5.0 tok/s.
+def test_the_model_capacity_is_the_sum_of_the_measured_hosts(tmp_path):
+    """#274: 17.5 on M3 plus 69.6 on M5 are 87.1 tok/s of capacity.
 
-    The column no longer reads the newest 5 s bucket: it is Σ completion /
-    Σ generation over the selected period — how fast the model decodes *while*
-    it decodes. The series carries a different number on purpose; the cell must
-    ignore it, and the tooltip must name the definition and the sample.
+    The column is what the cluster can do for this model — the sum of the
+    `tg_tps` of the hosts that offer it, from `models[].hosts[]` of the same
+    /healthz. It is not the average of one stream: that number (47.3 live,
+    against cards reading 76.3 and 26.3) answered a different question.
+    """
+    out = _run_stub(tmp_path, _stub_fixture(healthz=_healthz()))
+    table = _model_table(out["parts"]["load"])
+    deepseek = [r for r in table.body if r[0]["text"] == DEEPSEEK][0]
+    assert deepseek[3]["text"] == "87.1"        # 69.6 + 17.5, both measured
+
+
+def test_a_null_rate_is_unknown_and_neither_counted_nor_shown_as_zero(tmp_path):
+    """A host that has not measured the model contributes nothing, not `0`.
+
+    M3 reports `tg_tps: null` for DeepSeek — a cold node, not a slow one. The
+    capacity is M5 alone (69.6); counting the null as zero would print the same
+    number but claim a measurement that does not exist, and naming the node in
+    the tooltip would be a lie about what it reported.
+    """
+    h = _healthz()
+    for model in h["models"]:
+        if model["id"] == DEEPSEEK:
+            model["hosts"][0]["tg_tps"] = None
+    out = _run_stub(tmp_path, _stub_fixture(healthz=h))
+    table = _model_table(out["parts"]["load"])
+    deepseek = [r for r in table.body if r[0]["text"] == DEEPSEEK][0]
+    assert deepseek[3]["text"] == "69.6"        # M5 alone
+    tip = html.unescape(deepseek[3]["attrs"]["data-tip"])
+    assert "beta" not in tip, tip               # the null is not a contribution
+
+
+def test_a_model_no_host_has_measured_shows_no_capacity(tmp_path):
+    """No measured host anywhere is `—`, never `0`.
+
+    The 9B carries `tg_tps: null` on its only host. `0` would read as "the
+    cluster cannot decode this model", which nobody measured; the em dash is
+    the same answer the rest of the table gives for an unknown.
+    """
+    out = _run_stub(tmp_path, _stub_fixture(healthz=_healthz()))
+    table = _model_table(out["parts"]["load"])
+    qwen = [r for r in table.body if r[0]["text"] == "Qwen3.5-9B-oQ4e-mtp"][0]
+    assert qwen[3]["text"] == "—"
+    assert qwen[3]["text"] != "0"
+
+
+def test_the_capacity_cell_names_both_numbers_of_the_column(tmp_path):
+    """Capacity and the delivered rate, both in the tooltip, both named.
+
+    87.1 tok/s is what the cluster can do for DeepSeek (M5 69.6 + M3 17.5);
+    5.0 tok/s is what it actually delivered in the window (600 tokens over
+    120 s of generation, from `load.models[]`). The gap between the two is the
+    explanation the operator asked for, so both numbers and the contributions
+    behind them sit in the cell's tooltip.
     """
     data = _stub_fixture(healthz=_rate_healthz([
         _model_row(DEEPSEEK, requests=40, completion=600, generation=120.0)]))
-    for host in data["healthz"]["hosts"]:
-        host["series"] = [{"model": DEEPSEEK, "bucket_s": 5, "window_s": 900,
-                           "n": [1, None], "total": [999.0, None],
-                           "per_thread": [999.0, None]}]
     out = _run_stub(tmp_path, data)
     table = _model_table(out["parts"]["load"])
     row = [r for r in table.body if r[0]["text"] == DEEPSEEK][0]
-    assert row[3]["text"] == "5.0"            # 600 / 120, not the 999 in the series
-    assert table.body[-1][3]["text"] == "5.0"
+    assert row[3]["text"] == "87.1"             # the capacity, not the 5.0
     tip = html.unescape(row[3]["attrs"]["data-tip"])
+    assert "87.1" in tip and "alpha 69.6" in tip and "beta 17.5" in tip, tip
+    assert "5.0" in tip, tip                    # the delivered rate: 600 / 120
     assert "from 40 requests" in tip and "2 min" in tip, tip
-    assert "load.models[]" in tip and _en()["common.source"] in tip, tip
+    assert _en()["tip.load_capacity"] in tip, tip
+    assert "models[].hosts[].tg_tps" in tip and "load.models[]" in tip, tip
 
 
-def test_a_model_under_thirty_seconds_of_generation_shows_no_rate(tmp_path):
-    """Two tokens in 0.02 s is noise, not a rate: below 30 s the cell reads `—`.
+def test_a_model_under_thirty_seconds_of_generation_shows_no_delivered_rate(tmp_path):
+    """Two tokens in 0.02 s is noise: the delivered rate is `—`, capacity is not.
 
-    The floor belongs to the period, not to the row count: 600 tokens in 29.9 s
-    would print 20.1 and claim a measurement the sample cannot carry.
+    The 30 s floor belonged to the old column and stays with the number it
+    guarded — in the tooltip. The capacity above it is a measurement of the
+    machines and has nothing to do with how long this period generated.
     """
     data = _stub_fixture(healthz=_rate_healthz([
         _model_row(DEEPSEEK, requests=2, completion=600, generation=29.9)]))
     out = _run_stub(tmp_path, data)
     table = _model_table(out["parts"]["load"])
-    assert table.body[0][3]["text"] == "—"
-    assert table.body[-1][3]["text"] == "—"   # the total follows the same floor
+    row = [r for r in table.body if r[0]["text"] == DEEPSEEK][0]
+    assert row[3]["text"] == "87.1"
+    tip = html.unescape(row[3]["attrs"]["data-tip"])
+    assert _en()["load.th_rate"] + " —" in tip, tip      # the delivered rate …
+    assert "20.1" not in tip, tip                        # … is not 600 / 29.9
 
 
-def test_the_total_rate_is_the_weighted_quotient_not_the_sum_of_the_rows(tmp_path):
-    """Σcompletion / Σgeneration over the rows — not the sum of the row rates.
+def test_the_total_row_has_no_capacity_and_names_the_delivered_quotient(tmp_path):
+    """Capacity is a property of one model, so the sum row shows `—`.
 
-    600/120 = 5.0 and 600/480 = 1.3; the total is 1200/600 = 2.0. Adding the
-    rates would let a model that generated four times as long weigh the same.
+    Adding the rows' capacities would claim that two models decode at full
+    speed on the same nodes at the same time — a throughput nobody measured.
+    The delivered quotient of the period (1200 / 600 = 2.0) is still there, in
+    the tooltip, where it belongs.
     """
     data = _stub_fixture(healthz=_rate_healthz([
         _model_row(DEEPSEEK, requests=40, completion=600, generation=120.0),
@@ -8334,19 +8555,19 @@ def test_the_total_rate_is_the_weighted_quotient_not_the_sum_of_the_rows(tmp_pat
                    generation=480.0)]))
     out = _run_stub(tmp_path, data)
     table = _model_table(out["parts"]["load"])
-    deepseek = [r for r in table.body if r[0]["text"] == DEEPSEEK][0]
-    qwen = [r for r in table.body if r[0]["text"] == "Qwen3.5-9B-oQ4e-mtp"][0]
-    assert deepseek[3]["text"] == "5.0"
-    assert qwen[3]["text"] == "1.3"
-    assert table.body[-1][3]["text"] == "2.0"     # not 6.3
+    total = table.body[-1]
+    assert total[3]["text"] == "—"
+    tip = html.unescape(total[3]["attrs"]["data-tip"])
+    assert "2.0" in tip, tip                    # Σcompletion / Σgeneration
 
 
 def test_the_distribution_rate_is_the_instant_and_says_now(tmp_path):
     """§2 keeps the newest 5 s bucket and labels it `now` (#264).
 
     The two rates on one page are two quantities: the distribution prints the
-    bucket (92.5), the model table of the load block prints the period average
-    under `⌀ tok/s`. Without the label they read as the same number.
+    bucket (92.5), the model table of the load block prints the cluster's
+    capacity for the model under `Σ tok/s`. Without the label they read as the
+    same number.
     """
     h = _healthz()
     h["hosts"][0]["series"] = [
@@ -8359,7 +8580,7 @@ def test_the_distribution_rate_is_the_instant_and_says_now(tmp_path):
     assert ">now<" in dist
     assert "92.5" in dist                      # the bucket, still instantaneous
     head = [c["text"] for c in _model_table(out["parts"]["load"]).head]
-    assert _en()["load.th_rate"] in head[3]
+    assert _en()["load.th_capacity"] in head[3]
     assert _en()["dist.th_rate_now"] not in head[3]
 
 
