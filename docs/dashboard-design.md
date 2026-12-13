@@ -63,7 +63,7 @@ Anforderung nicht mehr selbst. Die steht hier:
 | `2` Verteilung | 3 Verteilung |
 | `4` Threads | 3 Verteilung (die Registry zeigt den Ist-Anteil, auf den sich die Verteilung bezieht) |
 | `5` Letzte Interaktionsrunde | 4 Entscheidungen |
-| `2.1` Last (Knoten, API, Modelle) | — (über FA-22 hinaus, #33, #208, #240) |
+| `2.1` Last (Knoten, API, Modelle) | — (über FA-22 hinaus, #33, #208, #240, #259) |
 | `6` Betrieb mit `6.1`…`6.6` | — (über FA-22 hinaus, #10, #11, #13, #16, #25) |
 
 ## 2. Drei Regeln
@@ -1317,18 +1317,6 @@ Kombinationen stehen in `docs/model-policy.md`, *The combinations*.
 | **keine Arbeitsdaten im Fenster** | Steht bei `utility_share: work`, wenn die Knoten im Fenster keine Token für dieses Modell gemeldet haben: der Block fällt auf den Anfrageanteil zurück und sagt es. | `berechnet aus hosts[].work_by_model, hosts[].requests_by_model` |
 | **kein warmer Thread** | Steht in der Balkenspalte, solange das Modell keinen einzigen Thread hält: der Balken misst den Anteil an den belegten Slots, und ohne einen gibt es nichts zu füllen. Die Zeile bleibt trotzdem, mit ihrer Request-Zahl (#91). | `/healthz → models[].hosts[].threads` |
 | **Slots belegt** | Thread-Slots, die dieses Modell gerade belegt, gegen die Slots, die seine Knoten zusammen führen dürfen (max_threads je Knoten). | `/healthz → threads.registry, hosts[].max_threads` |
-### Kennzahlenleiste
-
-| Kennzahl | Definition | Quelle |
-|---|---|---|
-| **Anfragen gesamt** | Alle Anfragen seit dem Start des Dienstes. | `/stats → requests_total` |
-| **erfolgreich** | Anfragen, die mit 2xx beantwortet wurden. | `/stats → requests_ok` |
-| **Fehler** | Anfragen, die mit einem Fehler endeten. | `/stats → errors_total` |
-| **503 / 507** | 503 = kein Knoten konnte die Anfrage nehmen; 507 = ein Knoten verweigerte das Laden aus Speichergründen. | `/stats → http_503_total, http_507_total` |
-| **Thread-Treffer** | Anfragen, die auf einen bestehenden Thread trafen und dessen Prefix-Cache weiterbenutzten. | `/stats → thread_hits` |
-| **Threads neu / verdrängt** | Neu angelegte Threads und Threads, die für einen neuen Platz machen mussten. | `/stats → threads_new, threads_evicted` |
-| **Rebind** | Threads, die auf den anderen Knoten umgehängt wurden, um die Verteilung zu glätten. | `/stats → threads_rebound` |
-| **Uptime** | Laufzeit des RIPPLE-Prozesses seit dem letzten Start. | `/healthz → uptime_seconds` |
 ### Entscheidungsstrom
 
 | Kennzahl | Definition | Quelle |
@@ -1410,7 +1398,7 @@ laufenden Anfrage wegzuziehen ist genau das, was die Reservierung verhindert.
 Der Preis steht im Tooltip — der Prefix-Cache ist nicht wiederherstellbar, die
 nächste Anfrage zahlt den Prefill.
 
-### Last (Knoten, API, Modelle) (2.1, #33, #208, #240)
+### Last (Knoten, API, Modelle) (2.1, #33, #208, #240, #265)
 
 Die Sektion heißt seit #240 nach allen drei Tabellen, die sie rendert: der Balken
 und die Arbeitstabelle je **Knoten**, die Tabelle je **API-Schlüssel** (#208) und
@@ -1418,7 +1406,9 @@ die Tabelle je **Modell** (#240). Vorher hieß sie `Load per host` — das war d
 Name der ersten Tabelle, und die zweite stand damit unter einer Überschrift, die
 sie nicht nannte. Jede der drei Tabellen trägt jetzt ihre eigene Unterzeile
 (`load.by_host`, `load.by_token`, `load.by_model`); keine ist mehr der Titel der
-Sektion.
+Sektion. Unter ihnen steht seit #265 der vierte Block, die Zähler der Flotte
+(`load.by_fleet`) — die Flotte ist keine Dimension und deshalb keine vierte
+Spalte der drei, sondern ein eigener Block.
 
 Ein Balken je Knoten (die fünf Zustände als Segmente), darunter die Legende,
 dann die Arbeitstabelle, darunter die Gegenprobe. Die Zeit ist **exklusiv**:
@@ -1513,9 +1503,89 @@ die Teile, nicht die Summe.
 | **Client s** | RIPPLEs eigene Uhr von der Auslieferung bis zum letzten Byte: was der Client gewartet hat. Steht **neben** den Knotenzeiten, nicht an ihrer Stelle — Warteschlange und Netz sind darin. Nicht in der Tabelle: es ist eine Diagnose, kein Zustand. | `/healthz → load.hosts[].client_seconds` |
 | **Prompt-/Completion-Tokens** | Summe aus dem `usage` der Antworten, angezeigt in **Mtok** (zwei Stellen, `<0,01` unterhalb der Anzeigegrenze). | `/healthz → load.hosts[].prompt_tokens, completion_tokens` |
 | **ohne Aufteilung** | Anfragen ohne `usage`-Objekt (Client-Abbruch, Fehler, ein Backend, das nicht misst). Tokens sind vielleicht gezählt, die Aufteilung ist unbekannt und wird **nicht** geschätzt. | `/healthz → load.total.requests_without_usage` |
-| **seit** | Beginn des Fensters (letzter Reset oder Prozessstart) und seine Länge. | `/healthz → load.since, load.window_seconds` |
+| **seit** | Beginn des Fensters (letzter Reset oder Prozessstart) und seine Länge. Seit #259 ist die Länge der gewählte Zeitraum. | `/healthz → load.since, load.window_seconds` |
+| **Zeitraum** | Die Spanne, für die alle drei Tabellen antworten: `15 min`, `24 h`, `7 d`, `30 d` oder `seit Reset` (Vorgabe). `data_since` ist der früheste Zeitpunkt, für den ein Bucket antworten kann — liegt er nach dem Beginn der Spanne, sagt die Unterzeile „Daten seit …". | `/healthz → load.period, load.data_since` |
 | **Gegenprobe** | Die eigene Zählung der Knoten aus ihrer SQLite (`range=today`), neben RIPPLEs Buch und nie darin. Die Lücke zwischen beiden ist der Verkehr, der an RIPPLE vorbei ging. | `GET /admin/api/usage?range=today` je Knoten → `totals` |
-| **Zurücksetzen** | Setzt die Zählung auf null und zählt ab jetzt neu — **alle** Zahlen des Blocks: das Ledger und die Fensterreihen (`requests_by_model`, `tokens_by_model`, `work_by_model`), also auch die Tabelle je Modell und den Anfrageanteil der Verteilung. Die abgetastete Reihe (`hosts[].series`, die 15-Minuten-Kurve und die Rate) bleibt: sie misst, was die Knoten taten, sie zählt nicht, was geschah. Die Datei auf der Platte hält die Nullen, bevor die Antwort kommt. Braucht den Admin-Schlüssel. | `POST /admin/stats/reset` |
+| **Zurücksetzen** | Setzt die Zählung auf null und zählt ab jetzt neu — **alle** Zahlen des Blocks: das Ledger und die Fensterreihen (`requests_by_model`, `tokens_by_model`, `work_by_model`), also auch die Tabelle je Modell und den Anfrageanteil der Verteilung. Die abgetastete Reihe (`hosts[].series`, die 15-Minuten-Kurve und die Rate) bleibt: sie misst, was die Knoten taten, sie zählt nicht, was geschah. Die Datei auf der Platte hält die Nullen, bevor die Antwort kommt. Braucht den Admin-Schlüssel; die Rückfrage nennt vorher Anfragen, Prompt- und Completion-Tokens, die Spanne und ihren Beginn, und dass die Buckets hinter `15 min`, `24 h`, `7 Tagen` und `30 Tagen` mitgehen (#270). | `POST /admin/stats/reset` |
+
+#### Der vierte Block: die Zähler der Flotte (#265)
+
+Acht Zahlen in einem Band aus acht Kacheln, unter den drei Tabellen und über
+der Fußzeile des Blocks. Sie standen bis #265 als Streifen am Ende von §1 und
+lasen `/stats`: die Zähler des Prozesses, ohne Zeitraum, neben Karten, deren
+Zahlen für ein Fenster gelten — und zwei ihrer Unterzeilen sagten „seit dem
+Start". Ein Leser, der den Streifen unter einem Block mit Zeitraum-Umschalter
+sieht, liest ihn als dessen Zahlen; das war die falsche Aussage, nicht die
+falsche Zahl.
+
+**Warum acht Kacheln und keine neunspaltige Tabelle.** Der erste Entwurf war
+eine vierte Tabelle mit einer Namensspalte (`Flotte`) und acht Zahlenspalten —
+dieselbe Bauform wie die drei darüber. Gemessen trägt sie nicht: bei 1440 px
+sind das 1327 px für neun Zellen, also 154 px je Zahl. Die längste
+**unbrechbare** Überschrift der sechzehn Kataloge ist das russische
+`Перепривязка` mit 147 px im Kopfzeilen-Font (12 px, versal, 0,03 em Sperrung);
+mit der Zellpolsterung von 2 × 6 px braucht sie 159 px. Acht Spalten bräuchten
+also 96 + 8 × 159 = 1368 px — 41 px mehr, als die Seite bei 1440 hergibt. Die
+Kopfzelle liefe in die Nachbarspalte (die Klasse Fehler von #53, dort an
+`COMPLETION-TOKENS` und `Κατάσταση` gemessen) oder die Tabelle bekäme bei 1440
+einen waagerechten Balken; ein `min-width` von 720 px, das nur die englischen
+Wörter trägt, lässt „Verdrängt" schon bei 741 px um 7 px überlaufen.
+
+Eine Kachel trägt ihr Label **über** der Zahl und darf umbrechen;
+`repeat(auto-fit,minmax(280px,1fr))` gibt ihr bei 1440 px 332 px (vier je
+Reihe), bei 900 px zwei, auf dem Telefon eine. In jeder der sechzehn Sprachen
+bleibt das Label in seiner Kachel, und der Block braucht keinen eigenen
+Scroller. Es ist außerdem die Form, die der Streifen schon hatte (Label oben,
+Zahl darunter): die Lesegewohnheit zieht mit, nur der Zeitraum ist neu. Die
+Typografie bleibt die des Blocks — Label wie ein `th-main` (12 px, versal,
+gesperrt, `--fg-2`), Zahl in `--t-l`, rechtsbündig und tabellarisch.
+
+Warum überhaupt ein eigener Block und keine Spalte in einer der drei Tabellen:
+die drei **vergleichen Zeilen** (Knoten, Schlüssel, Modelle). Die Flotte ist
+keine Dimension — es gibt genau eine, und ihre sechs übrigen Zähler haben keine
+Zeile darüber, in die sie gehörten.
+
+**Warum zeitraumgebunden.** `load.fleet` antwortet für denselben Zeitraum wie
+`load.total` — der Umschalter von 2.1 gilt für alle vier, ohne zweiten Griff.
+`requests` und `errors` werden dabei **nicht neu gezählt**: der Server kopiert
+sie aus `load.total`, damit die Zeile und die Summenzeile derselben Seite nicht
+zwei Zahlen für eine Sache zeigen. Die sechs übrigen (`http_503`, `http_507`,
+`thread_hits`, `threads_new`, `threads_evicted`, `threads_rebind`) liest ein
+Sampler je Probe-Takt aus `Stats` und schreibt die Differenz in den Bucket des
+Takts; der Block summiert dieselben Buckets wie die drei Tabellen.
+
+**Warum die Laufzeit draußen bleibt.** `uptime_seconds` ist die Laufzeit des
+Prozesses, nicht des Fensters: ein Ledger-Reset verschiebt das Fenster und lässt
+die Laufzeit stehen. Sie steht in der Fußzeile (`up N min`) und wäre in diesem
+Block die einzige Zahl, die die Frage des Blocks nicht beantwortet. Der Streifen
+hatte sie, weil er keine Frage hatte.
+
+**Warum acht Kacheln und nicht sieben.** Der Streifen bündelte `503 / 507` in
+einer Zelle (`6 / 1`) und `neu` mit `verdrängt` als Unterzeile (`47`, darunter
+`3 verdrängt`). Hier ist jedes Feld aus `load.fleet` eine Kachel: acht Zahlen,
+acht Labels, acht Tips. Zwei Kacheln teilen sich einen Tip, weil ein Satz zwei
+Zahlen definiert — `503` und `507` (`tip.k_5xx`), `neu` und `verdrängt`
+(`tip.k_new`); die Definition nennt beide, die Kachel zeigt eine.
+
+**Warum „davon" und nicht „503-Absagen".** Der Proxy zählt jede Antwort mit
+Status >= 400 in `errors_total` — die 503 und die 507 eingeschlossen. Die beiden
+Absagen sind also ein **Teil** von Fehler, keine dritte Summe daneben; `errors`
+ist immer mindestens `http_503 + http_507`. Drei Kacheln nebeneinander
+(`Fehler`, `503`, `507`) lesen sich wie eine Addition, deshalb sagen die Labels
+seit #271 **davon 503** und **davon 507**, und `tip.fleet_errors` sagt es noch
+einmal in einem Satz. Gezählt wird unverändert dasselbe; die Verschachtelung
+steht nur da, wo sie vorher fehlte.
+
+| Kennzahl | Definition | Quelle |
+|---|---|---|
+| **Anfragen** | Die Anfragen, die die Knoten im gewählten Zeitraum beantwortet haben, über die Flotte summiert — dieselbe Zahl wie die Summenzeile der Knotentabelle. | `/healthz → load.fleet.requests` (aus `load.total.requests` kopiert) |
+| **Fehler** | Die Antworten des Zeitraums, die als Fehler zurückkamen — **einschließlich** der 503 und 507 darunter. | `/healthz → load.fleet.errors` (aus `load.total.errors` kopiert) |
+| **davon 503** | Eine Absage mit 503, **innerhalb** von Fehler gezählt: kein gesunder Knoten bietet das Modell, der Knoten antwortete `no_slot`, ein gesperrtes Modell wäre verdrängt worden, oder die Modellliste eines Knotens war nicht lesbar. Die Zahl sagt nicht, welche der vier. | `/healthz → load.fleet.http_503` |
+| **davon 507** | Ein Knoten verweigerte das Laden aus Speichergründen — ebenfalls innerhalb von Fehler gezählt. | `/healthz → load.fleet.http_507` |
+| **Thread-Treffer** | Anfragen, die einen bestehenden Thread fanden. Ob dessen Prefix-Cache noch warm war, sagt der Zähler nicht. | `/healthz → load.fleet.thread_hits` |
+| **Threads neu** | Neu angelegte Threads im Zeitraum. | `/healthz → load.fleet.threads_new` |
+| **Verdrängt** | Threads, die für einen neuen Platz machen mussten. | `/healthz → load.fleet.threads_evicted` |
+| **Rebind** | Threads, die auf einen anderen Knoten umgehängt wurden — der Sweep für die Balance und die ankommende Anfrage, die sich selbst umhängt. Ein Zähler, zwei Ereignisse; der Grund im Verlauf unterscheidet sie. | `/healthz → load.fleet.threads_rebind` |
 
 ### Last je API-Token (2.2, issue #208)
 
@@ -1557,55 +1627,119 @@ verloren beim Neustart, vom Reset nicht erfasst und voller `/v1/models`-Abfragen
 gewechselt hat: jede beantwortete Anfrage wird genau einmal gezählt. Ein Test
 hält das fest.
 
-### Last je Modell (2.1, issue #240)
+### Last je Modell (2.1, issue #240, Ledger seit #259)
 
 Die dritte Tabelle derselben Sektion, in derselben Bauform: Unterzeile, Kopf,
-Zeilen, Summenzeile mit `group-start`, dasselbe Fenster (`load.since`,
-`load.window_seconds`), dieselbe Leerzeile — ohne Daten keine Tabelle und keine
-Unterzeile. Sie beantwortet die Frage, die weder die Knoten- noch die
-Schlüsseltabelle beantwortet: **welches Modell trägt die Last.**
+Zeilen, Summenzeile mit `group-start`, dieselbe Leerzeile — ohne Daten keine
+Tabelle und keine Unterzeile. Sie beantwortet die Frage, die weder die Knoten-
+noch die Schlüsseltabelle beantwortet: **welches Modell trägt die Last.**
 
-**Spalten: `Modell · RQ · Token · tok/s`.** Nicht `RQ · PTK · CTK`. Der Grund
-ist gemessen, nicht gewählt: `_work_by_model` (`ripple/proxy.py`) summiert die
-`total_tokens`, die ein Knoten je Antwort meldet — wie viel davon Prompt und wie
-viel Completion war, weiß niemand **je Modell**. Die Aufteilung gibt es nur je
-Knoten (`load.hosts[].prompt_tokens, completion_tokens`). Eine Modellspalte
-`PTK` müsste also den Knoten-Anteil auf die Modelle verteilen: eine erfundene
-Zahl in einer Tabelle, die sonst nur Gezähltes trägt. Die Spalte heißt deshalb
-`Tokens` (in `Mtok`, wie die zwei Tokenspalten darüber) und die Auslassung steht
-im Kommentar über der Tabelle.
+**Eine Spanne für alle drei (issue #259).** Bis #259 antwortete die Tabelle für
+einen anderen Zeitraum als die zwei über ihr: sie summierte
+`hosts[].requests_by_model` und `hosts[].tokens_by_model` über die 900-s-Serie,
+während Knoten- und Schlüsseltabelle das Ledger seit dem letzten Reset zeigten —
+drei Tabellen, zwei Spannen, und `tip.load_by_model` behauptete, es sei
+dieselbe. Diese Behauptung ist gestrichen. Seit #259 lesen `RQ` und `Tokens`
+`load.models[]`: eine Zeile je Modell mit denselben acht Feldern wie eine
+Schlüsselzeile, vom Server über die Knoten summiert, für **denselben Zeitraum**
+wie die zwei Tabellen darüber (siehe „Der Zeitraum des Last-Blocks" unten). Seit
+#264 kommt auch die Rate aus diesem Ledger — eine Spalte, ein Zeitraum.
+
+**Spalten: `Modell · RQ · Token · ⌀ tok/s`.**
+
+- `RQ` — Anfragen dieses Modells im gewählten Zeitraum, aus `load.models[]`.
+  Ein Wiederholungsversuch ist ein zweiter Aufruf und zählt erneut, auch an
+  denselben Knoten.
+- `Token` — Prompt- **plus** Completion-Tokens desselben Modells, in `Mtok`.
+  Das Ledger zählt die Aufteilung je Modell; die alte Begründung für die eine
+  Spalte („weiß niemand je Modell") gilt nicht mehr. Die Spalte bleibt trotzdem
+  eine: die Frage der Tabelle ist, welches Modell die Last trägt, und die Summe
+  beantwortet sie. Die zwei Hälften stehen im Tooltip der Spalte.
+- `⌀ tok/s` — die **Decode-Rate über den gewählten Zeitraum**: Σ
+  `completion_tokens` / Σ `generation_seconds` dieses Modells, beides aus
+  `load.models[]`. Die Zahl sagt, wie schnell das Modell dekodiert, *während* es
+  dekodiert: Konkurrenz anderer Modelle auf demselben Knoten steckt in den
+  Generierungssekunden — gewollt —, Leerlauf nicht. Ein Modell, das zehn Minuten
+  schnell war und danach idle, ist kein langsames Modell. Unter 30 s
+  Generierung steht `—`: zwei Tokens in 0,02 s sind Rauschen, keine Rate; die
+  Schwelle gilt für jede Zeile und für die Summenzeile. Das `⌀` im Kopf sagt,
+  dass die Zahl ein Mittel über den Zeitraum ist und nicht der Augenblick; der
+  Tooltip trägt die Definition und die Probe („aus N Anfragen, X s
+  Generierung"). Die Marken der alten Spalte (`~` gehalten, `≥` unvollständig)
+  entfallen — sie beschrieben einen 5-s-Bucket, den diese Spalte nicht mehr
+  liest.
+
+**Summe und Reihenfolge.** Sortiert wird nach Tokens absteigend, dann nach
+Anfragen, dann nach Name — die Frage „welches Modell trägt die Last" steht in
+der ersten Zeile. Die Summenzeile ist `load.models_total`, die Zahl, die der
+Server schon addiert hat, wie `keys_total` über der Schlüsseltabelle; ihre Rate
+ist **der Quotient der Summen** (Σcompletion / Σgeneration über alle Zeilen),
+nicht die Summe der Zeilenraten — sonst wöge ein Modell, das doppelt so lange
+generiert, doppelt. Ein Modell ohne Anfragen im Zeitraum bekommt keine Zeile —
+abwesend, nicht `0`, dieselbe Regel wie in der Verteilung.
 
 **Kein Balken.** Leerlauf, Lädt, Prefill und Decode sind Zustände eines
 **Knotens** über die Zeit; eine Aufteilung von Knoten-Zeit auf ein Modell gäbe
-es nur als Schätzung. Die einzige Zeitaussage, die je Modell gemessen wird, ist
-die Rate — sie steht als Zahl in der letzten Spalte, und die Unterzeile nennt
-das **Alter des Buckets**, aus dem sie stammt (`neuester Bucket, 5 s alt`).
-
-**Summe über die Knoten, nicht eine Zeile je (Modell, Knoten).** Ein Modell
-läuft auf beiden Knoten; zwei Zeilen je Modell wären zwei halbe Antworten auf
-eine Frage, die eine ganze verdient. Die Buckets sind absolut zeitgeschnitten
-(`stats.bucket_index`, `epoch // bucket_s`), also liegt Index *i* auf jedem
-Knoten im selben 5-s-Fenster: die Rate ist die Summe **eines** Buckets über die
-Knoten, keine Summe über verschiedene Zeitpunkte. Ein Modell ohne Anfragen im
-Fenster bekommt keine Zeile — abwesend, nicht `0`, dieselbe Regel wie in der
-Verteilung.
+es nur als Schätzung. Die Rate ist die einzige Zeitaussage, die je Modell
+gemessen wird.
 
 | Kennzahl | Definition | Quelle |
 |---|---|---|
-| **RQ** | Anfragen dieses Modells im Fenster, über die Knoten summiert. | `/healthz → hosts[].requests_by_model` |
-| **Token** | Vom Knoten gemeldete `total_tokens` **jeder** beantworteten Anfrage, über Fenster und Knoten summiert, in `Mtok`. | `/healthz → hosts[].tokens_by_model` |
-| **tok/s** | Durchsatz dieses Modells über die Knoten summiert, aus **einem** 5-s-Bucket (dem neuesten mit einer Rate). `~` = aus dem letzten Abschluss übernommen, `≥` = Summe, der ein Modell ohne Rate fehlt, `—` = keine Rate im Fenster. | `/healthz → hosts[].series[].total` |
+| **RQ** | Anfragen dieses Modells im gewählten Zeitraum, über die Knoten summiert. | `/healthz → load.models[].requests` |
+| **Token** | Prompt- plus Completion-Tokens dieses Modells im selben Zeitraum, in `Mtok`. | `/healthz → load.models[].prompt_tokens, completion_tokens` |
+| **Summe** | Die Summenzeile der Tabelle — die Zahl des Servers, nicht eine zweite Addition der Seite. | `/healthz → load.models_total` |
+| **⌀ tok/s** | Decode-Rate dieses Modells über den gewählten Zeitraum: Σ completion_tokens / Σ generation_seconds, unter 30 s Generierung `—`. Die Summenzeile ist der Quotient der Summen. | `/healthz → load.models[].completion_tokens, generation_seconds` |
 
-**Zwei Token-Reihen, weil es zwei Fragen sind (08.12.2026).** `work_by_model`
-zählt nur Embedding- und Rerank-Antworten — das ist der Arbeitsanteil aus #202,
-der Nutzarbeit gegen Chat wiegt. Die Lasttabelle je Modell listet dagegen die
-Chat-Modelle und stand deshalb bei jedem von ihnen auf `—`, während die Anfragen
-daneben gezählt wurden: die Flotte des Betreibers ist Chat, und fast alles davon
-gestreamt. `tokens_by_model` ist die zweite Reihe — jede beantwortete Anfrage mit
-`usage.total_tokens`, aus dem gepufferten **und** dem gestreamten Pfad. Die
-Reihe zu erweitern statt eine zweite anzulegen hätte den Arbeitsanteil still in
-„alle Token" umdefiniert; zwei Fragen, zwei Reihen, zwei Quellenangaben in den
-Tooltips.
+### Der Zeitraum des Last-Blocks (issue #259)
+
+Der Block beantwortet eine Frage — „was trug die Last" — und tat es für zwei
+Zeiträume: Knoten- und Schlüsseltabelle für das Ledger seit dem letzten Reset
+(auf der laufenden Installation 9 087 Anfragen und 1,18 G Tokens), die
+Modelltabelle für die 900-s-Serie (7 Anfragen, 213 777 Tokens). Zwei Zahlen
+unter einer Überschrift, die nach derselben Frage klingt, sind keine zwei
+Ansichten, sondern zwei Antworten. Seit #259 wählt **ein** Umschalter die
+Spanne für alle drei Tabellen und beide Summenzeilen.
+
+**Fünf Knöpfe, ein Token.** `15 min`, `24 h`, `7 Tage`, `30 Tage` und
+`seit Reset`; die Vorgabe ist `seit Reset` — der Zeitraum, den der Block vor
+#259 immer zeigte. Die Wahl liegt in `localStorage['ripple_load_period']` (eine
+Ansicht, kein Serverzustand), ein unbekannter gespeicherter Wert fällt auf die
+Vorgabe zurück, und der Abruf trägt sie als `?period=`. Die Vorgabe selbst geht
+**ohne** Parameter: fehlt `period`, liest der Server `reset` — derselbe Abruf
+wie vor #259, und ein älterer Server versteht ihn unverändert. Der Server
+antwortet mit dem angewandten Zeitraum (`load.period`), der Länge
+(`load.window_seconds`) und dem Beginn (`load.since`); die Seite zeichnet den
+Umschalter nur, wenn `load.period` da ist. Ein Server ohne die Angabe bekommt
+den Block von vorher — keine leeren Tabellen, kein Knopf, der nichts bewirkt.
+
+**Zwei Auflösungen, keine Glättung.** Der Block liest auf zwei Ebenen — der
+5-s-Serie und den Zeilen des Ledgers —, und der Zeitraum entscheidet, welche
+antwortet:
+
+| Zeitraum | Zahlen aus | Auflösung |
+|---|---|---|
+| `15 min` | Ledger-Fenster der letzten 900 s **und** die 5-s-Serie | 5 s |
+| `24 h` | Ledger über die Spanne | die Zeilen des Ledgers |
+| `7 Tage` | Ledger über die Spanne | die Zeilen des Ledgers |
+| `30 Tage` | Ledger über die Spanne | die Zeilen des Ledgers |
+| `seit Reset` | Ledger seit dem letzten Reset | die Zeilen des Ledgers |
+| immer | `tok/s` und die Verteilung | 5 s (die Serie) |
+
+Die Rate und die Verteilung bleiben bei der Serie, **unabhängig** vom
+Zeitraum: sie messen, was die Knoten in den letzten Sekunden taten, und eine
+Rate über 30 Tage gäbe es nicht als Messung, sondern als Mittelwert. Die Seite
+interpoliert nichts: ein Zeitraum ohne Daten ist eine leere Tabelle, keine
+geglättete Linie.
+
+**Die ehrliche Grenze.** Das Ledger wird nicht rückwirkend gefüllt — es beginnt
+mit dem Aufsetzen der Installation (und von vorn mit jedem Reset). Ein
+30-Tage-Blick auf eine drei Tage alte Installation ist deshalb nicht kaputt, er
+ist **jung**. `load.data_since` nennt den frühesten Zeitpunkt, für den irgendein
+Bucket antworten kann; liegt er später als der Beginn der gewählten Spanne,
+sagt die Unterzeile **jeder** Tabelle „Daten seit …". Ohne diesen Zusatz sähe
+ein kurzer 30-Tage-Blick wie ein Datenverlust aus. Bei `seit Reset` ist
+`load.data_since` der Reset selbst, und die Unterzeile sagt es in den Worten des
+Ledgers („seit 14:03“).
 
 ### Zwei Fristen, die herunterzählen (issue #34)
 
@@ -1746,9 +1880,10 @@ damit die zwei Quellen nicht auseinanderlaufen.
 Drei Zutaten, die nicht in der Inhaltsliste stehen, aber die Fragen
 beantworten, die die Liste aufwirft:
 
-- **Kennzahlenleiste** (Anfragen, Fehler, 503/507, Thread-Treffer, neue
-  Threads, Rebind, Uptime). Ohne sie muss man für „läuft es?“ zwei Karten
-  addieren.
+- **Zähler der Flotte** (Anfragen, Fehler, 503/507, Thread-Treffer, neue
+  Threads, verdrängt, Rebind) als vierte Tabelle in 2.1. Ohne sie muss man für
+  „läuft es?“ zwei Karten addieren; mit ihnen antworten sie für denselben
+  Zeitraum wie die drei Tabellen daneben (#265).
 - **Thread-Registry.** Die Verteilung zeigt `100 % / 0 %`; ohne den einen
   offenen Thread daneben ist nicht zu sehen, warum. Der Eintrag nennt Schlüssel,
   Modell, Knoten, Züge, Idle-Zeit und TTL und trägt den Löschknopf (#35), der

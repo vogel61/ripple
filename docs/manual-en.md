@@ -347,6 +347,10 @@ looks wrong, this line is the whole argument for it.
 scan: `optimizer_skip reason=… delta_total=… detail=…`. At the default log level you
 will not see it; raise the level when you want to know why nothing happens.
 
+The table below describes those log lines, not the History tab's `reason` column
+(§5.4). The two vocabularies overlap — `delta_non_positive` is both — but a skip
+reason is not automatically a column token, and the column has its own table.
+
 | reason | what it means |
 |---|---|
 | `ok` | a move was made — the `rebind` line above |
@@ -365,8 +369,8 @@ will not see it; raise the level when you want to know why nothing happens.
 **In the thread list.** The moved thread keeps its key, its model and its turn count;
 what changes is the **host** column (§5.3). It also shows up freshly idle — `0 s idle`
 — and its remaining-slot countdown starts again at the full TTL, because the move
-stamps the thread as seen now. In the fleet counters, `rebinds` in the KPI strip goes
-up by one.
+stamps the thread as seen now. The fleet's `rebind` counter (§2.1) goes up by one —
+for the period that counter answers for, not for the life of the process.
 
 ### 4.4 The knobs
 
@@ -589,14 +593,11 @@ has nothing to hover, so there the block's `aria-label` carries
 the last value instead. A node without samples keeps its frame and
 says `no samples yet` in the area, so the card does not change height.
 
-**The KPI strip** under the cards counts for the whole fleet: requests (and how
-many succeeded), errors, `503 / 507`, thread hits as a share of all requests, new
-threads (and how many had to be evicted to make room), rebinds — the moves the
-optimizer made (§4) — and uptime.
-
 **Distribution** answers the question the weights are for: per model, one block
 with one row per node, showing the target share, the actual share, the difference,
-and the model's measured throughput and its rate per request from the same bucket
+and the model's measured throughput — its rate **now**, from the newest 5 s
+bucket, which is what the column header says — and its rate per request from the
+same bucket
 — the two numbers the card no longer carries, next to the name of the model they
 belong to. Below 820 px the two rate columns do not fit the block — eight tracks in
 400 px would leave the bar invisible — so each row carries both numbers in a line of
@@ -645,64 +646,134 @@ itself (`dispatch: false`) and models that are not loaded get no row at all. A
 node row inside a block follows the same rule from the other side: it appears
 when the node would dispatch the model, or held a thread or a request there.
 
+![The load block: period selector, the three tables and the fleet row](images/manual-load.png)
+
 **Load per host** is the ledger: five *exclusive* states per node — idle,
 loading, prefill, mixed, decode — drawn as one bar whose width is the sampled
 time, plus the work behind it (requests, prompt and completion tokens in
-millions). Under it, the nodes' own count from their SQLite database as a
-cross-check; the gap between the two is traffic that went past RIPPLE. The sum
-row at the bottom is set off by a 1-px axis across the full row width, 9 px above
-it and 11 px below the row above — not by a frame: a ring in a neutral grey
-groups with the segments instead of separating from them, while the hairline sits
-in the gap and costs no layout. The row itself is one lightness step brighter
-than the bars it sums, not taller: a taller bar would be the only tall element in
-the block and would take the first glance away from the nodes. `Reset` zeroes the
-ledger and needs the admin key.
+millions). A period selector above the block chooses the span for **all three**
+tables: `15 min`, `24 h`, `7 days`, `30 days` or `since reset` — the default,
+and the ledger's own span. The choice is remembered in the browser and sent to
+the service as `?period=`, so the three tables and both total rows always answer
+for the same span. Under the bar stands the nodes' own count from their SQLite
+database — a second book beside the ledger, never added to it, and comparable
+only when the block answers for **7 days** or **30 days** *and* the ledger's own
+history reaches back to the window's start. The node knows
+`today`, `7d` and `30d` and nothing else, and `today` begins at midnight rather
+than at the block's window, so for `15 min`, `24 h` and `since reset` the row
+says that instead of printing a number. A ledger younger than the window is the
+third case: the row then names how much of the span the block really covers
+(`2.9 h of 7 d`) and says that the difference to the node's count is missing
+history, not traffic past RIPPLE (the picture stands on `7 d`, that case). Where
+the two can be read together the gap is expected: the node
+counts every request that reached it, including the ones RIPPLE refused before
+choosing a node — in the database, never in the ledger. The sum row at the
+bottom is set off by a 1-px axis across the full row
+width, 9 px above it and 11 px below the row above — not by a frame: a ring in a
+neutral grey groups with the segments instead of separating from them, while the
+hairline sits in the gap and costs no layout. The row itself is one lightness
+step brighter than the bars it sums, not taller: a taller bar would be the only
+tall element in the block and would take the first glance away from the nodes.
+`Reset` zeroes the ledger and needs the admin key. It asks first, in a sentence
+that names the requests, the prompt and completion tokens and the window they
+were recorded over — and says that the buckets behind `15 min`, `24 h`,
+`7 days` and `30 days` go with them; cancelling leaves the block as it was.
 
 The section carries **three** tables — per node, per API token, per model — and
 is titled after all three (`Loads (hosts, API, models)`) since #240. Before
 that it was called *Load per host*, which was the name of the first table: the
 token table (#208) stood under a heading that did not mention it. Each table now
-has its own caption above it.
+has its own caption above it. Under them stands a fourth block, the fleet's own
+counters — eight cells, not a table, because the fleet is not a dimension like a
+node, a key or a model: there is one fleet, so there is nothing to group by.
 
 **Load per API token** sits under that table and answers the other question: who
 caused the work. It carries the same three columns — requests, prompt tokens,
-completion tokens — over the same window, and the same `Reset` zeroes it: one
+completion tokens — over the same period, and the same `Reset` zeroes it: one
 row per client key, plus one row named `no key` for the requests that arrived on
 the loopback address without one. Without that row the token rows would add up
 to less than the host total and nothing on the page would say why. There is no
 bar chart beside it, and that is the point: idle, loading, prefill and decode are
 states of a node over time, and a node does not load a 453 GB model for a token —
 it loads it because someone needs it first, and those two minutes belong to
-nobody. The table counts from zero at the ledger's last reset and is not
-backfilled: neither the ledger nor the request log ever carried a key, and oMLX
-itself sees one fleet key. The rows always sum to the host total above them —
-that is the invariant the tests hold.
+nobody. The table answers for the selected period and reaches no further back
+than the ledger's last reset: neither the ledger nor the request log ever carried
+a key, and oMLX itself sees one fleet key. The rows always sum to the host total
+above them — that is the invariant the tests hold.
 
 **Load per model** is the third table and answers the question neither of the
 other two does: which model carries the load. One row per model, sorted by tokens
 descending, with three columns:
 
-- `RQ` — requests for that model inside the window, summed over the nodes
-  (`hosts[].requests_by_model`).
-- `Tokens` — the `total_tokens` the nodes reported for it, in `Mtok`
-  (`hosts[].work_by_model`). **One** token column, not two: the split into
-  prompt and completion tokens exists per *node*, not per model — the node
-  reports one total per answer, and nothing on the wire says how much of it was
-  read and how much written. A `PTK` column here would have to spread the node's
-  ratio over the models, which is a guess in a table of counts.
-- `tok/s` — the model's throughput summed over the nodes, read from **one** 5 s
-  bucket: the newest bucket that carries a rate, the same buckets the
-  distribution block reads. The caption under the table states how old that
-  bucket is. `~` marks a rate carried over from the last completion, `≥` a total
-  that misses a model which ran without a rate, `—` no rate in the window.
+- `RQ` — requests for that model in the selected period, from the ledger
+  (`load.models[]`), summed over the nodes.
+- `Tokens` — prompt **plus** completion tokens of the same model, in `Mtok`. The
+  ledger counts the split per model; the table keeps one column because its
+  question is which model carries the load, and the tooltip names both halves.
+- `⌀ tok/s` — the model's **decode rate over the selected period**: completion
+  tokens divided by the seconds it spent generating (`Σ completion_tokens /
+  Σ generation_seconds`), both from `load.models[]`. It says how fast the model
+  decodes *while* it decodes: contention from other models on the same node is
+  inside those seconds, idle time is not — a model that was fast for ten minutes
+  and idle afterwards is not a slow model. Below 30 s of generation the column
+  shows a dash: two tokens in 0.02 s is noise, not a rate, and the same floor
+  applies to the total row. The `⌀` in the header says the number is an average
+  over the period, not the instant; the tooltip carries the definition and the
+  sample it was taken from (`from 151 requests, 85 min of generation`). The
+  marks of the old column (`~` held, `≥` incomplete) are gone: they described a
+  5 s bucket this column no longer reads.
+
+The table answers for the same period as the two above it since #259. Before
+that it summed the 900 s window (`hosts[].requests_by_model`,
+`hosts[].tokens_by_model`) while they showed the ledger since the last reset —
+three tables, two spans, and a tooltip that claimed they were the same window.
+The total row is the service's own sum (`load.models_total`), like `keys_total`
+above; its rate is the quotient of the sums (Σ completion / Σ generation over
+the rows), not the sum of the row rates — a model that generated twice as long
+would otherwise weigh twice.
 
 There is no bar beside it, for the reason the token table has none: idle,
 loading, prefill and decode are states of a **node** over time, and splitting a
 node's idle seconds among the models it ran would be an invented number. A model
-that answered nothing in the window has no row at all — absent, not zero, the
-same rule the distribution follows. The rows add up to the ledger: the token
-column of the nodes is the same work as their `prompt_tokens +
-completion_tokens`.
+that answered nothing in the period has no row at all — absent, not zero, the
+same rule the distribution follows. The rows add up to the ledger: their tokens
+are the same work as the fleet's `prompt_tokens + completion_tokens`.
+
+**The fleet's own counters** are the fourth block: eight numbers under the three
+tables, four to a row on a wide screen, for the same selected period, each with
+its own label and tooltip. They are the counters that belong to the process
+rather than to a node — requests and errors of the period, the `503`s and `507`s
+inside those errors (§8), and what the thread cache did: hits, new threads,
+evictions and rebinds. They sat as a strip at the end of §1 until #265 and read
+`/stats`, which counts for the life of the process: beside cards that answer for
+a window they read as that window's numbers, and two of the cells said "since the
+start". The block answers for the period the selector names, and its caption
+names it too. It is a band of cells and not a fourth table: eight columns would
+need more width than the page has in the widest of the sixteen languages, while
+a cell lets its label wrap — the measurement is in `docs/dashboard-design.md`.
+
+Two of the eight are not counted a second time: `requests` and `errors` are the
+ledger's own numbers, copied from the total row of the node table, so the page
+cannot show two sums of the same thing. The `503` and `507` tiles say `of which`
+for the opposite reason: both are counted **inside** `errors` — every answer of
+status 400 or above increments it — so the two are a subset and never a third
+number to add. Three tiles side by side read like a sum, which is why the label
+and `tip.fleet_errors` say it in words. The other six come from the ledger's
+fleet row — a sampler reads the process counters on every probe tick and charges
+the difference to the period, so a `15 min` view counts the last fifteen minutes,
+not the life of the process. `rebind` counts both kinds of move: the one the
+optimizer made (§4) and the one a request made for itself; the reason in the
+History says which.
+
+The uptime is deliberately **not** one of them: it is the runtime of the process,
+not of the window — a ledger reset does not touch it — and it already stands in
+the footer as `up N min`. Beside eight period numbers it would be the one value
+that does not answer the question the block asks.
+
+A period reaches back only as far as the data does. The ledger starts with the
+installation (and again at every reset); when the selected span begins before
+that, the caption of each table says `data since <date>` — a 30-day view on a
+three-day-old installation is young, not broken.
 
 #### The two memory numbers
 
@@ -1222,11 +1293,11 @@ status, and the oldest and the newest of them, in that order.
 
 The reason is a token and the chip carries it unchanged; the tooltip repeats the
 same sentence from the page's catalog (`reason.<token>`). The table names the
-twenty-six tokens that can stand in that column, in the order an operator meets
+thirty-three tokens that can stand in that column, in the order an operator meets
 them: why the request is here, why a thread moved or did not, why it failed, why
-it landed on the second-best node. The catalog translates twenty-two of them;
-`resident`, `cold_load`, `evict_idle` and `model_locked` have no entry yet and
-appear as bare tokens.
+it landed on the second-best node. Every one of them has a catalog entry in all
+sixteen languages; a catalog that has not been translated yet carries the English
+sentence, so the chip always has a tooltip.
 
 | Reason | What it means |
 |---|---|
@@ -1234,15 +1305,18 @@ appear as bare tokens.
 | `new_thread` | A new conversation; the node was chosen by current load and residency. |
 | `one_shot` | A request that deliberately holds no thread — slots and slot eviction do not apply to it. |
 | `ephemeral` | A short one-off request: no slot, no cache, only load decides. |
+| `utility` | An embedding or rerank call: no thread, no slot, the node is chosen by load and residency alone. |
 | `moved` | The thread was moved: the prefill pays for itself over the turns that remain. |
 | `rebind` | The sweep moved the thread to smooth the distribution. |
 | `no_headroom` | The node cannot hold the model: it already sits at its memory admission target, so a load there would evict another model and reload it later. |
 | `no_repayment` | The prefill would cost more than the remaining turns save. |
+| `delta_non_positive` | The move would not raise the fleet's total throughput (`Δtotal ≤ 0`), so the thread stayed where it was. |
 | `cost_exceeds_ttl` | The prefill would take longer than the thread's slot has left. |
 | `gain_below_band` | The gain clears the cost but not the cost times the safety factor plus the measured noise band. |
 | `cooldown` | The thread moved recently; a move back inside the cooldown is priced higher. |
 | `pinned` | The conversation has spent its moves inside the window. |
 | `budget` | The fleet's hourly move budget is spent. |
+| `batch_no_rebind` | A batch thread is not moved: its TTL is too short to repay a prefill. |
 | `fallback` | The first node failed; the request was retried on the other one. |
 | `model_gone` | The node the thread was bound to no longer holds the model; the turn went to the node that does. |
 | `no_candidate` | No further node left for a retry. |
@@ -1257,11 +1331,9 @@ appear as bare tokens.
 | `model_locked` | A model the operator locked would have been evicted; the request was refused with 503 instead. |
 | `model_pinned` | Only this node offers the model, so the request had to land here. Not the same as a *locked* model — a locked model produces a 503 `model_locked`, not this token. |
 | `degraded_host` | The preferred node was degraded; the request went to the healthy one. |
-
-Three further tokens the catalog does not translate can stand in the column: the
-refusals the operator caused — `model_disabled`, `model_hidden` — and a bare
-`error` when no decision was reached. Their explanation is the request's error
-message, which names the node, the level and the endpoint that undoes it.
+| `model_disabled` | The operator switched the model off on every node that offers it; the request was refused. |
+| `model_hidden` | The model is hidden on every node that offers it; the request was refused. |
+| `error` | No placement decision was reached: the request failed before a node could be chosen. |
 
 ### 5.5 The Operations tab
 
@@ -1910,9 +1982,9 @@ x-ripple-thread: sid:8f14e45f
 `x-ripple-host` is the node that answered. `x-ripple-reason` is a short token from
 the same vocabulary as the History tab: `resident`, `cold_load`, `evict_idle`,
 `thread`, `new_thread`, `rebind`, `moved`, `fallback`, `model_gone`, `one_shot`,
-`ephemeral`, `slot_evict`, `model_pinned`, `degraded_host`, `utility`. Three of
-them — `resident`, `cold_load`, `evict_idle` — have no entry in the dashboard
-catalog yet and appear as bare tokens; their meaning is in the table in §5.4.
+`ephemeral`, `slot_evict`, `model_pinned`, `degraded_host`, `utility`. All of
+them have a sentence in the dashboard catalog (`reason.<token>`) and a row in the
+table in §5.4.
 `model_gone` is the one fallback that is not a failure: the bound node lost the
 model's weights while another node held them, so the thread moved instead of
 paying a cold load (§9.2).
@@ -1983,6 +2055,47 @@ authentication is off.
 page). If it is lost, rotate it there with the admin key — the new value is shown
 once. `auth_failures` in `/stats` counts the refusals; the log line names the path
 and the origin, never the token.
+
+### `503` and `507` — what they mean
+
+**Symptom.** A request comes back `503` or `507`, or the fleet counters show one
+of the two, and the number alone does not say what happened.
+
+**Cause.** A `503` has four causes, and they look identical from the client:
+
+- **No healthy node offers the model.** Every node that lists it is down,
+  disabled, in maintenance or otherwise out of the pool, so the request never
+  reached a node (`no_candidate`, `no_healthy_host`).
+- **The node answered `no_slot`.** It had no free thread slot; RIPPLE passes the
+  node's `503` through.
+- **The model is locked and would have been evicted.** The request would only
+  have fit by unloading a locked model, so RIPPLE refused it (`model_locked`).
+- **A node's model list could not be read.** RIPPLE cannot tell whether that
+  node carries the model (`model_list_unavailable` — the entry below).
+
+Three further tokens answer `503` and stand in the reason table of §5.4:
+`conflict` (no node could take the request without evicting a running thread),
+`model_disabled` and `model_hidden` (the operator switched the model off on
+every node that offers it). From the client they are the same refusal.
+
+A `507` has one cause: a node refused the load for memory — the model would not
+fit under its ceiling, or the load failed for want of memory. RIPPLE passes that
+answer through and counts it.
+
+**Both are inside `errors`.** Every answer with status `400` or above increments
+`errors`, a `503` and a `507` included, so `errors` is always at least their sum.
+The two tiles in the fleet counters say `of which 503` and `of which 507` for
+that reason; the rest of `errors` is the other 4xx/5xx answers. That nesting is
+also why a single `503` no longer says which of its causes it was.
+
+**What to do.** Read the reason. RIPPLE's own refusal carries `error.reason` in
+the body; an answer passed through from a node carries the routing reason in
+`x-ripple-reason` and the node's own text in the body. For `no_slot`, wait or
+move the thread; for `model_locked`, unlock the model (§5.2.1) or accept the
+wait; for `model_list_unavailable`, fix that node's admin key — `ripple doctor`
+names it; for no candidate, bring a node back into the pool. A `507` is a memory
+problem on the node: free memory there or use a smaller model — a retry does not
+help until the node can hold the load.
 
 ### `503 model_list_unavailable`
 
@@ -2238,8 +2351,9 @@ size never touches the ceiling.
 **What the operator sees.** The Distribution block, per model, one row per node:
 target share, actual share, and the difference. Thread slots on each card, `3 / 20`
 with `target 60 %` underneath — the relative load is in that cell's tooltip, as a
-percentage of the node's own single-stream speed (§4.3). In the KPI strip, thread hits as a share of
-all requests — in a team that number is high, and that is the cache working:
+percentage of the node's own single-stream speed (§4.3). In the fleet block, thread
+hits as a share of all requests — in a team that number is high, and that is the
+cache working:
 people come back to their conversation, and their conversation is where they left
 it.
 
@@ -2399,18 +2513,18 @@ anything about its tokens is known.
 
 **Request.** One call to the API — one prompt, one answer, one row in the
 History table. Three counters carry the word and they count different things.
-`requests total` in the KPI strip is incremented at the top of the handler,
-before any node is chosen: it counts **incoming** requests, once each — a
-request that fails on one node and is retried on a second counts once, and a
-request that never reached a node at all (a 503 with no host available) still
-counts. `6 requests` in a card's footer is incremented inside the per-node
-attempt, so it is an **attempt** count: a request retried counts twice, once
-per node it was sent to. `RQ` in the ledger counts the calls a node
-**answered**, added when the answer is recorded. It is not a thread: a thread
-is the conversation, a request is one turn of it, one thread carries hundreds
-of requests, and a one-off request carries no thread at all. `RQ` and
-`inflight` still answer different questions: what the node has answered since
-its counter began, and what is running right now.
+`requests total` is incremented at the top of the handler, before any node is
+chosen: it counts **incoming** requests, once each — a request that fails on
+one node and is retried on a second counts once, and a request that never
+reached a node at all (a 503 with no host available) still counts. `6
+requests` in a card's footer is incremented inside the per-node attempt, so it
+is an **attempt** count: a request retried counts twice, once per node it was
+sent to. `RQ` in the ledger counts the calls a node **answered**, added when
+the answer is recorded. It is not a thread: a thread is the conversation, a
+request is one turn of it, one thread carries hundreds of requests, and a
+one-off request carries no thread at all. `RQ` and `inflight` still answer
+different questions: what the node has answered since its counter began, and
+what is running right now.
 
 **Token.** One unit of text as the model counts it — a word, a piece of a word
 or a punctuation mark; prompts, answers and context lengths are counted in
@@ -2442,7 +2556,7 @@ thread holds a slot on exactly one node until it is rebound, deleted, its TTL
 expires, or it is evicted. Eviction is the fourth ending and the only one
 nobody asked for: when a new conversation arrives and the node has no free
 slot, RIPPLE drops the least recently used idle thread to make room, counted
-in the KPI strip under `Threads new`, as the `… evicted` line — the
+in the fleet block in the `Threads new` column, beside `… evicted` — the
 alternative was measured before eviction existed: 24 finished threads,
 `inflight 0`, and every new conversation refused with `503 no_slot`. The cost
 is at most one re-prefill if that conversation comes back. Identified by the
@@ -2450,7 +2564,7 @@ client's `X-Session-Id` (`sid:…`) or by a fingerprint of its first message
 (`fp:…`).
 
 **Thread hit.** A request that arrived with a session id RIPPLE already knows
-and found its thread — the KPI strip's `Thread hits`, counted at the moment
+and found its thread — the fleet block's `Thread hits`, counted at the moment
 the thread is found. It is not a cache hit: nothing is checked about whether
 the prefix is still warm, and a thread that was just moved to another node, or
 whose cache the node dropped, still counts as a hit. A high number says the
@@ -2509,14 +2623,15 @@ printed in the slots cell as `target 60 %`. It is an intention, not a
 measurement. It is a property of the **node**: there is no per-model target,
 so the same 60/40 stands in every block of the Distribution and the column's
 sub-label says `node weight`. What a block measures against it is that model's
-own share of its slots (`Ist %`, from `threads.model_share`); the
-fleet's own split — every bound slot on the node, whatever model it holds —
-stands once above the blocks. The header names the currency the share is
-measured in, because the column beside it counts **requests** — two different
-quantities that read like a contradiction: three slots on each of two nodes is
-50 %, while the same window may hold 116 requests on one and 6 on the other. And it is not the `relative load` the same cell's tooltip carries:
-the target is where the node ought to be, the relative load is what the traffic
-costs it right now.
+own share of its slots (`Ist %`, from `threads.model_share`); the fleet's own
+split — every bound slot on the node, whatever model it holds — stands once
+above the blocks. The header names the currency the share is measured in,
+because the column beside it counts **requests** — two different quantities
+that read like a contradiction: three slots on each of two nodes is 50 %,
+while the same window may hold 116 requests on one and 6 on the other. And it
+is not the `relative load` the same cell's tooltip carries: the target is
+where the node ought to be, the relative load is what the traffic costs it
+right now.
 
 **Relative load.** The share of its own single-stream speed a node is losing
 right now — `1 − current rate / solo rate`, printed as a percentage in the
@@ -2532,7 +2647,7 @@ the cap is what the node can still take, the spill threshold is where RIPPLE
 stops filling it.
 
 **Rebind.** A thread taken from one node and bound to another, counted in the
-KPI strip's `rebind` cell (`threads_rebound`). One counter, two events, and
+fleet block's `rebind` cell (`threads_rebound`). One counter, two events, and
 both are rebinds: the sweep's priced move, which evens out the distribution
 and logs `rebind thread=… src=… dst=…`, and an arriving request that is
 re-homed before its dispatch, logged `migrate thread=… from=… to=…` and
@@ -2655,6 +2770,17 @@ skips it.
 `tok/s` number on the cards. Prefill and decode are the two phases the dot
 next to a loaded model blinks for.
 
+**Period rate (⌀ tok/s).** The **decode rate over the selected period** in the
+load block's model table: `Σ completion_tokens / Σ generation_seconds` for one
+model — how fast it decodes while it decodes. Contention from other models on
+the same node is inside those seconds, idle time is not; a model that was fast
+for ten minutes and idle afterwards is not a slow model. Below 30 s of
+generation the cell reads `—` (two tokens in 0.02 s is noise, not a rate), and
+the total row is the quotient of the sums, not the sum of the row rates. It is
+not the **Node total** (a node's throughput in one 5 s bucket) and not the
+rate the distribution block prints per node: that one carries `now`, because
+it is the newest bucket, while this one is an average over the window.
+
 **Ledger.** The per-node record of what each machine *did* since the last
 reset: idle, loading, prefill, mixed and decode as exclusive seconds, plus
 requests and tokens. The five states add up to `sampled_seconds` — the time
@@ -2668,8 +2794,8 @@ the three in the **Loads (hosts, API, models)** section. It counts the node's
 work, not RIPPLE's decisions.
 
 **Uptime.** The runtime of the RIPPLE process since its last start
-(`uptime_seconds`), printed in the KPI strip and cleared only by a restart —
-not by a ledger reset: **Window, since** is the stretch the ledger covers, and
+(`uptime_seconds`), printed in the footer and cleared only by a restart — not
+by a ledger reset: **Window, since** is the stretch the ledger covers, and
 `POST /admin/stats/reset` moves that window while the uptime keeps counting.
 
 **Window, since.** The stretch of time the ledger's numbers cover: `since` is
@@ -2700,8 +2826,10 @@ means nothing was sampled in that window — with idle hidden, that the whole
 window was idle — and not a row of zeros.
 
 **Cross-check.** The second book under the Load block: `RQ`, `PTK` and `CTK`
-read from each node's own SQLite (`GET /admin/api/usage?range=today`), printed
-beside RIPPLE's ledger and never added to it. It is there to be compared, not
+read from each node's own SQLite (`GET /admin/api/usage?range=7d`, `?range=30d`),
+printed beside RIPPLE's ledger and never added to it. It is comparable only for
+those two periods: the node knows today, 7 days and 30 days, and today begins at
+midnight rather than at the block's window. It is there to be compared, not
 merged — the gap is the traffic that went past RIPPLE — and it is deliberately
 independent: `POST /admin/stats/reset` zeroes RIPPLE's ledger and leaves the
 node's table counting, so right after a reset the two disagree and both are

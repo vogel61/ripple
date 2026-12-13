@@ -28,7 +28,7 @@
     },
     "Request": {
       "term": "Požadavky",
-      "body": "Jedno volání API — jeden prompt, jedna odpověď, jeden řádek v tabulce historie. Slovo nesou tři čítače a každý počítá něco jiného. `requests total` v pásu KPI se zvyšuje na začátku handleru, dřív než je vybrán jakýkoli uzel: počítá **příchozí** požadavky, každý jednou — požadavek, který na jednom uzlu selže a na druhém se opakuje, se počítá jednou, a požadavek, který uzlu nedosáhl vůbec (503 bez dostupného hostitele), se počítá také. `6 requests` v patičce karty se zvyšuje uvnitř pokusu na uzlu, je to tedy počet **pokusů**: opakovaný požadavek se počítá dvakrát, jednou za každý uzel, kam byl poslán. `RQ` v knize počítá volání, která uzel **zodpověděl**, přičtená ve chvíli, kdy se odpověď zaznamená. Není to vlákno: vlákno je konverzace, požadavek je jeden její tah, jedno vlákno nese stovky požadavků a jednorázový požadavek nenese vlákno žádné. `RQ` a `inflight` stále odpovídají na různé otázky: co uzel zodpověděl od začátku svého čítače a co právě běží."
+      "body": "Jedno volání API — jeden prompt, jedna odpověď, jeden řádek v tabulce historie. Slovo nesou tři čítače a každý počítá něco jiného. `requests total` v bloku flotily se zvyšuje na začátku handleru, dřív než je vybrán jakýkoli uzel: počítá **příchozí** požadavky, každý jednou — požadavek, který na jednom uzlu selže a na druhém se opakuje, se počítá jednou, a požadavek, který uzlu nedosáhl vůbec (503 bez dostupného hostitele), se počítá také. `6 requests` v patičce karty se zvyšuje uvnitř pokusu na uzlu, je to tedy počet **pokusů**: opakovaný požadavek se počítá dvakrát, jednou za každý uzel, kam byl poslán. `RQ` v knize počítá volání, která uzel **zodpověděl**, přičtená ve chvíli, kdy se odpověď zaznamená. Není to vlákno: vlákno je konverzace, požadavek je jeden její tah, jedno vlákno nese stovky požadavků a jednorázový požadavek nenese vlákno žádné. `RQ` a `inflight` stále odpovídají na různé otázky: co uzel zodpověděl od začátku svého čítače a co právě běží."
     },
     "Token": {
       "term": "Token",
@@ -44,11 +44,11 @@
     },
     "Thread": {
       "term": "Vlákna",
-      "body": "Jedna konverzace, jednotka umístění a prefixové cache. Vlákno drží slot na právě jednom uzlu, dokud není převázáno, smazáno, dokud mu nevyprší TTL nebo dokud není vyřazeno. Vyřazení je čtvrtý konec a jediný, který nikdo nechtěl: když přijde nová konverzace a uzel nemá volný slot, RIPPLE zahodí nečinné vlákno použité nejdávněji, aby uvolnilo místo, počítáno v pásu KPI pod `Threads new` jako řádek `… evicted` — alternativa byla změřena dřív, než vyřazení existovalo: 24 hotových vláken, `inflight 0`, a každá nová konverzace odmítnuta s `503 no_slot`. Cena je nanejvýš jeden nový prefill, pokud se ta konverzace vrátí. Identifikováno podle `X-Session-Id` klienta (`sid:…`) nebo podle otisku jeho první zprávy (`fp:…`)."
+      "body": "Jedna konverzace, jednotka umístění a prefixové cache. Vlákno drží slot na právě jednom uzlu, dokud není převázáno, smazáno, dokud mu nevyprší TTL nebo dokud není vyřazeno. Vyřazení je čtvrtý konec a jediný, který nikdo nechtěl: když přijde nová konverzace a uzel nemá volný slot, RIPPLE zahodí nečinné vlákno použité nejdávněji, aby uvolnilo místo, počítáno v bloku flotily pod `Threads new` jako řádek `… evicted` — alternativa byla změřena dřív, než vyřazení existovalo: 24 hotových vláken, `inflight 0`, a každá nová konverzace odmítnuta s `503 no_slot`. Cena je nanejvýš jeden nový prefill, pokud se ta konverzace vrátí. Identifikováno podle `X-Session-Id` klienta (`sid:…`) nebo podle otisku jeho první zprávy (`fp:…`)."
     },
     "Thread hit": {
       "term": "Zásah vlákna",
-      "body": "Požadavek, který přišel s ID relace, které RIPPLE už zná, a našel své vlákno — `Thread hits` v pásu KPI, počítáno ve chvíli, kdy se vlákno najde. Není to zásah cache: nic se nekontroluje ohledně toho, zda je prefix ještě teplý, a vlákno, které se právě přestěhovalo na jiný uzel nebo jehož cache uzel zahodil, se stále počítá jako zásah. Vysoké číslo říká, že konverzace zůstaly pohromadě, ne že se prefill přeskočil."
+      "body": "Požadavek, který přišel s ID relace, které RIPPLE už zná, a našel své vlákno — `Thread hits` v bloku flotily, počítáno ve chvíli, kdy se vlákno najde. Není to zásah cache: nic se nekontroluje ohledně toho, zda je prefix ještě teplý, a vlákno, které se právě přestěhovalo na jiný uzel nebo jehož cache uzel zahodil, se stále počítá jako zásah. Vysoké číslo říká, že konverzace zůstaly pohromadě, ne že se prefill přeskočil."
     },
     "Slot": {
       "term": "Slot",
@@ -88,7 +88,7 @@
     },
     "Rebind": {
       "term": "Převázat",
-      "body": "Vlákno odebrané jednomu uzlu a přivázané k jinému, počítáno v buňce `rebind` pásu KPI (`threads_rebound`). Jeden čítač, dvě události, a obě jsou převázání: oceněný přesun sweepu, který vyrovnává rozdělení a loguje `rebind thread=… src=… dst=…`, a přicházející požadavek, který je před odesláním přemístěn, logován jako `migrate thread=… from=… to=…` a zaznamenán v historii s důvodem `moved`. Rozděluje je, kdo platí: sweep přesouvá nečinné vlákno pro rovnováhu flotily, přicházející tah se přesouvá sám, protože jeho prefill se zaplatí ze zbývajících tahů. Čítač ty dva nerozliší — důvod v historii ano."
+      "body": "Vlákno odebrané jednomu uzlu a přivázané k jinému, počítáno v buňce `rebind` bloku flotily (`threads_rebound`). Jeden čítač, dvě události, a obě jsou převázání: oceněný přesun sweepu, který vyrovnává rozdělení a loguje `rebind thread=… src=… dst=…`, a přicházející požadavek, který je před odesláním přemístěn, logován jako `migrate thread=… from=… to=…` a zaznamenán v historii s důvodem `moved`. Rozděluje je, kdo platí: sweep přesouvá nečinné vlákno pro rovnováhu flotily, přicházející tah se přesouvá sám, protože jeho prefill se zaplatí ze zbývajících tahů. Čítač ty dva nerozliší — důvod v historii ano."
     },
     "Sweep": {
       "term": "Sweep",
@@ -134,13 +134,17 @@
       "term": "decode",
       "body": "Fáze, ve které uzel vyrábí tokeny jeden po druhém — číslo `tok/s` na kartách. Prefill a decode jsou dvě fáze, pro které bliká tečka vedle načteného modelu."
     },
+    "Period rate (⌀ tok/s)": {
+      "term": "Rychlost za období (⌀ tok/s)",
+      "body": "**Rychlost dekódování za zvolené období** v tabulce po modelech bloku zátěže: `Σ completion_tokens / Σ generation_seconds` pro jeden model — jak rychle dekóduje, dokud dekóduje. Soupeření jiných modelů na stejném uzlu je v těchto sekundách, nečinnost ne; model, který byl deset minut rychlý a potom nečinný, není pomalý model. Pod 30 s generování buňka ukazuje `—` (dva tokeny za 0,02 s jsou šum, ne rychlost) a součtový řádek je podíl součtů, ne součet rychlostí řádků. Není to **Node total** (propustnost uzlu v jednom 5s intervalu) ani rychlost, kterou blok rozdělení tiskne pro každý uzel: ta nese `now`, protože je to nejnovější interval, zatímco tato je průměr přes okno."
+    },
     "Ledger": {
       "term": "Kniha",
       "body": "Záznam po uzlech o tom, co každý stroj od posledního resetu *udělal*: nečinnost, načítání, prefill, smíšené a decode jako výhradní sekundy, plus požadavky a tokeny. Pět stavů se sčítá na `sampled_seconds` — čas, ve kterém byl uzel v tom okně skutečně pozorován, přičemž každý desetisekundový tik se přičte stavu viděnému na jeho začátku —, a to je jmenovatel každého procenta v řádcích zátěže: podíl stavu jsou jeho sekundy dělené `sampled_seconds`, ne nástěnnými hodinami okna (viz **Okno, od**). Žije v `/stats → host_stats` a `/healthz → load`, ukládá se do `~/.ripple/host_stats.json` a je to tabulka *Zátěž na hostitele* — první ze tří v sekci **Zátěž (hostitelé, API, modely)**. Počítá práci uzlu, ne rozhodnutí RIPPLE."
     },
     "Uptime": {
       "term": "Doba běhu",
-      "body": "Doba běhu procesu RIPPLE od jeho posledního startu (`uptime_seconds`), tištěná v pásu KPI a vynulovaná jen restartem — ne resetem knihy: **Okno, od** je úsek, který kniha pokrývá, a `POST /admin/stats/reset` posune to okno, zatímco doba běhu počítá dál."
+      "body": "Doba běhu procesu RIPPLE od jeho posledního startu (`uptime_seconds`), tištěná v patičce a vynulovaná jen restartem — ne resetem knihy: **Okno, od** je úsek, který kniha pokrývá, a `POST /admin/stats/reset` posune to okno, zatímco doba běhu počítá dál."
     },
     "Window, since": {
       "term": "Okno, od",
@@ -156,7 +160,7 @@
     },
     "Cross-check": {
       "term": "Křížová kontrola",
-      "body": "Druhá kniha pod blokem Zátěž: `RQ`, `PTK` a `CTK` čtené z vlastní SQLite každého uzlu (`GET /admin/api/usage?range=today`), tištěné vedle knihy RIPPLE a nikdy k ní nepřičítané. Je tu pro srovnání, ne pro slučování — mezera je provoz, který šel kolem RIPPLE —, a je záměrně nezávislá: `POST /admin/stats/reset` vynuluje knihu RIPPLE a tabulku uzlu nechá počítat dál, takže hned po resetu si ty dvě odporují a obě mají pravdu."
+      "body": "Druhá kniha pod blokem Zátěž: `RQ`, `PTK` a `CTK` čtené z vlastní SQLite každého uzlu (`GET /admin/api/usage?range=7d`, `?range=30d`), tištěné vedle knihy RIPPLE a nikdy k ní nepřičítané. Je tu pro srovnání, ne pro slučování — mezera je provoz, který šel kolem RIPPLE —, a je záměrně nezávislá: `POST /admin/stats/reset` vynuluje knihu RIPPLE a tabulku uzlu nechá počítat dál, takže hned po resetu si ty dvě odporují a obě mají pravdu."
     },
     "Overlay": {
       "term": "Overlay",

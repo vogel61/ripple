@@ -364,11 +364,19 @@ function anchorClock(h) {
 
 /* One place fetches `/healthz`: the 2 s tick and the wait after a restart read
    the same payload through the same call, so the page never has two ideas of
-   what the service looks like (issue #25). It also re-anchors the clock (#34). */
-const getHealth = () => fetch('/healthz').then(r => r.json()).then(h => {
-  anchorClock(h);
-  return h;
-});
+   what the service looks like (issue #25). It also re-anchors the clock (#34).
+   Seit #259 trägt der Abruf den Zeitraum des Last-Blocks — außer für dessen
+   Vorgabe: fehlt `period`, liest der Server das Ledger seit dem letzten Reset,
+   und genau das ist `reset`. Die Vorgabe bleibt damit derselbe Abruf wie vor
+   #259 (ein alter Server versteht ihn unverändert), und jede andere Wahl geht
+   als `?period=` mit. Das Literal `/healthz` bleibt stehen, damit die Prüfung
+   „die Seite holt nichts außer ihren eigenen Endpunkten" den Pfad sieht. */
+const getHealth = () => fetch('/healthz' + (loadPeriod && loadPeriod !== 'reset'
+    ? '?period=' + loadPeriod : ''))
+  .then(r => r.json()).then(h => {
+    anchorClock(h);
+    return h;
+  });
 
 /* ── Fristen: eine Zahl, die herunterzählt (issue #34) ────────────────────── */
 /* Jedes Element, das eine Frist zeigt, trägt `data-deadline` (absolutes Ende in
@@ -466,14 +474,17 @@ const SRC = {
   share_a:      '/healthz → threads.model_share',
   delta:        'computed from threads.model_share − target_share',
   slots_total:  '/healthz → threads.registry, hosts[].max_threads',
-  k_req:        '/stats → requests_total',
-  k_ok:         '/stats → requests_ok',
-  k_err:        '/stats → errors_total',
-  k_5xx:        '/stats → http_503_total, http_507_total',
-  k_hits:       '/stats → thread_hits',
-  k_new:        '/stats → threads_new, threads_evicted',
-  k_rebind:     '/stats → threads_rebound',
-  k_uptime:     '/healthz → uptime_seconds',
+  /* Die Zähler der Flotte (#265). Sie standen bis dahin als Streifen unter den
+     Karten und lasen `/stats` — Prozesslaufzeit, neben einem Block, der für
+     einen Zeitraum antwortet. Seit #265 tragen sie denselben Zeitraum wie die
+     drei Tabellen, also zitiert der Tip `load.fleet` und nicht mehr `/stats`. */
+  load_by_fleet: '/healthz → load.fleet (same period as load.total)',
+  fleet_requests: '/healthz → load.fleet.requests (copied from load.total.requests)',
+  fleet_errors: '/healthz → load.fleet.errors (copied from load.total.errors)',
+  k_5xx:        '/healthz → load.fleet.http_503, load.fleet.http_507',
+  k_hits:       '/healthz → load.fleet.thread_hits',
+  k_new:        '/healthz → load.fleet.threads_new, load.fleet.threads_evicted',
+  k_rebind:     '/healthz → load.fleet.threads_rebind',
   d_time:       '/stats → decisions[].ts',
   d_model:      '/stats → decisions[].model',
   d_host:       '/stats → decisions[].host',
@@ -537,22 +548,23 @@ const SRC = {
   load_prompt_tokens: '/healthz → load.hosts[].prompt_tokens (oMLX usage.prompt_tokens, summed)',
   load_completion_tokens: '/healthz → load.hosts[].completion_tokens (oMLX usage.completion_tokens, summed)',
   load_since:   '/healthz → load.since, load.window_seconds',
+  load_period:  '/healthz → load.period, load.window_seconds, load.data_since',
   load_lead:    '/healthz → load.hosts[].{idle,loading,prefill,decode,mixed} / sampled_seconds',
   load_hide_idle: '/healthz → load.hosts[].sampled_seconds, .idle',
   load_seg:     '/healthz → load.hosts[].{idle,loading,prefill,decode,mixed} / sampled_seconds',
   load_reset:   'POST /admin/stats/reset (admin key)',
   load_no_usage: '/healthz → load.total.requests_without_usage',
-  load_cross:   "GET /admin/api/usage?range=today per node → totals (the node's own SQLite)",
+  load_cross:   "GET /admin/api/usage?range={7d|30d} per node → totals (the node's own SQLite; asked only for the two periods it has a span for, #268)",
   load_by_token: '/healthz → load.keys[] and load.keys_total (the client-key name, never the token)',
   /* 2.1 trägt seit #240 drei Tabellen: je Knoten, je API-Schlüssel, je Modell.
-     Jede nennt ihre Quelle in der Unterzeile — die Modelltabelle summiert zwei
-     Zähler je Knoten und liest die Rate aus demselben Bucket wie die
-     Verteilung. */
+     Jede nennt ihre Quelle in der Unterzeile. Seit #259 antworten alle drei für
+     denselben Zeitraum, und die Modelltabelle liest das Ledger je Modell statt
+     der 900-s-Serie. */
   load_by_host: '/healthz → load.hosts[] and load.total (oMLX usage, summed per node)',
-  load_by_model: '/healthz → hosts[].requests_by_model, hosts[].work_by_model; the rate: hosts[].series[].total',
-  load_tokens: '/healthz → hosts[].tokens_by_model (the `total_tokens` the node reported, summed)',
-  load_requests_model: '/healthz → hosts[].requests_by_model (the served window, summed over the nodes)',
-  load_tok_s: '/healthz → hosts[].series[].total (one 5 s bucket, summed over the nodes)',
+  load_by_model: '/healthz → load.models[] and load.models_total (the ledger per model); the rate: load.models[].completion_tokens / generation_seconds',
+  load_tokens: '/healthz → load.models[].prompt_tokens + completion_tokens (the ledger per model, summed)',
+  load_requests_model: '/healthz → load.models[].requests (the selected period, summed over the nodes)',
+  load_tok_s: '/healthz → load.models[].completion_tokens / generation_seconds (the selected period)',
   /* 7 Knoten (issue #71). Jede Zahl der Vorschau kommt aus der Antwort des
      Trockenlaufs, der dieselben zwei Aufrufe macht wie das Hinzufügen —
      deshalb steht dort der Endpunkt und nicht oMLX: was die Seite zeigt, ist
@@ -1855,6 +1867,12 @@ function renderFleet(h) {
       ? '<span class="site-warn">⚠ ' + esc(t('fleet.site_mismatch',
           {declared: x.site, derived: x.site_derived || '?'})) + '</span>'
       : '';
+    /* Rolle und Standort, ein Feld (#263): der Punkt gehört nur *zwischen*
+       zwei Werten. Ein Host ohne `site:` in `config.yaml` (alpha) trug
+       vorher ein „·“ ohne rechte Hälfte; jetzt steht dort nur die Rolle. */
+    const roleSite = [x.role, x.site]
+      .filter(v => v !== null && v !== undefined && String(v).trim() !== '')
+      .map(esc).join(' · ');
     /* Die eine Rate der Karte (#237): die Summe des Knotens, ihr Alter und ein
        Wort, das sagt, was die Zahl ist. Die Rate je Anfrage ist von der Karte
        verschwunden — `total / n` über Modelle hinweg mittelt ein DeepSeek mit
@@ -1958,7 +1976,7 @@ function renderFleet(h) {
           ${chip(x.state || x.status || 'unknown', x.phase || null,
                  x.phase ? phaseTip(x.phase, 'hosts[].phase') : '')}
           ${clusterChip}
-          <span class="role">${esc(x.role)} · ${esc(x.site)}</span>
+          ${roleSite ? '<span class="role">' + roleSite + '</span>' : ''}
           ${srcBadge}
           ${siteWarn}
         </div>
@@ -2033,32 +2051,6 @@ function renderFleet(h) {
       ${maintControl(x, keyed)}
     </article>`;
   }).join('');
-}
-
-/* ── Kennzahlenleiste ─────────────────────────────────────────────────────── */
-function renderKpis(h, s) {
-  const kpi = (keys, label, value, sub) =>
-    '<div class="kpi tip cell" data-tip="' + esc(tipBody(keys)) + '">' +
-      '<div class="kpi-lbl">' + label + '</div>' +
-      '<div class="kpi-val num">' + value + '</div>' +
-      '<div class="kpi-sub">' + sub + '</div>' +
-    '</div>';
-  const d = s.decisions || [];
-  const overflows = (s.http_503_total || 0) + (s.http_507_total || 0);
-  return [
-    kpi(['k_req', 'k_ok'], esc(t('kpi.requests')), nf(s.requests_total),
-        esc(t('kpi.ok', {n: nf(s.requests_ok)}))),
-    kpi(['k_err'], esc(t('kpi.errors')), nf(s.errors_total), esc(t('kpi.since_start'))),
-    kpi(['k_5xx'], '503 / 507', nf(s.http_503_total) + ' / ' + nf(s.http_507_total),
-        esc(overflows ? t('kpi.overflows', {n: nf(overflows)}) : t('kpi.no_overflows'))),
-    kpi(['k_hits'], esc(t('kpi.hits')), nf(s.thread_hits),
-        esc(t('kpi.of_requests', {n: nf(s.requests_total)}))),
-    kpi(['k_new'], esc(t('kpi.threads_new')), nf(s.threads_new),
-        esc(t('kpi.evicted', {n: nf(s.threads_evicted)}))),
-    kpi(['k_rebind'], esc(t('kpi.rebind')), nf(s.threads_rebound), esc(t('kpi.rebound'))),
-    kpi(['k_uptime'], esc(t('kpi.uptime')), nf((h.uptime_seconds || 0) / 3600, 1) + '<span class="den"> h</span>',
-        esc(t('kpi.since_boot'))),
-  ].join('');
 }
 
 /* ── 2 Modelle ────────────────────────────────────────────────────────────── */
@@ -2950,7 +2942,7 @@ function renderDist(h, s, c) {
         <div class="dist-cols" aria-hidden="true">
           <span class="dc"><b>${esc(t('dist.th_node'))}</b><span class="key">${esc(t('dist.th_node_sub'))}</span></span>
           <span class="dc"><b>${esc(t('dist.th_share'))}</b><span class="key">${esc(t('dist.th_share_sub'))}</span></span>
-          <span class="dc num tip drate" data-tip="${esc(noRate)}"><b>${esc(t('dist.th_rate'))}</b></span>
+          <span class="dc num tip drate" data-tip="${esc(noRate)}"><b>${esc(t('dist.th_rate'))}</b><span class="key">${esc(t('dist.th_rate_now'))}</span></span>
           <span class="dc num drate"><b>${esc(t('fleet.series_per_thread'))}</b><span class="key">÷ n</span></span>
           <span class="dc num tip" data-tip="${esc(t('dist.requests_tip') + '  ' + t('common.source') + ': /stats → by_host[].requests')}"><b>${esc(t('dist.th_req'))}</b><span class="key">${esc(t('dist.th_req_sub', {n: nf(win)}))}</span></span>
           <span class="dc num"><b>${esc(t('dist.th_target'))}</b><span class="key">${esc(t('dist.th_target_sub'))}</span></span>
@@ -3114,7 +3106,7 @@ function renderDist(h, s, c) {
           <span class="dc"><b>${esc(t(key === 'requests' ? 'dist.th_share_requests'
                                             : key === 'work' ? 'dist.th_share_work'
                                                              : 'dist.th_share'))}</b><span class="key">${esc(t('dist.th_share_sub'))}</span></span>
-          <span class="dc num tip drate" data-tip="${esc(t('dist.th_rate_sub') + '  ' + t('common.source') + ': /healthz → hosts[].series[].total')}"><b>${esc(t('dist.th_rate'))}</b></span>
+          <span class="dc num tip drate" data-tip="${esc(t('dist.th_rate_sub') + '  ' + t('common.source') + ': /healthz → hosts[].series[].total')}"><b>${esc(t('dist.th_rate'))}</b><span class="key">${esc(t('dist.th_rate_now'))}</span></span>
           <span class="dc num drate"><b>${esc(t('fleet.series_per_thread'))}</b><span class="key">÷ n</span></span>
           <span class="dc num tip" data-tip="${esc(reqTip)}"><b>${esc(t('dist.th_req'))}</b><span class="key">${esc(t('dist.th_req_sub', {n: nf(win)}))}</span></span>
           <span class="dc num"><b>${esc(t('dist.th_target'))}</b><span class="key">${esc(t('dist.th_target_sub'))}</span></span>
@@ -3291,9 +3283,10 @@ const repaintThreads = () => { if (last) apply('threads', renderThreads(last.h))
        Antwort, nur anders geschnitten — jede Antwort hat einen Autor und ein
        Modell. Kein Balken in beiden: die Zeit ist eine des Knotens.
 
-   Darunter die eigene Zählung der Knoten (SQLite, `range=today`) als
-   Gegenprobe: die Lücke zur RIPPLE-Zählung ist der Verkehr, der an RIPPLE
-   vorbei ging. Und die eine Aktion des Blocks — zurücksetzen — hinter dem
+   Darunter die eigene Zählung der Knoten (SQLite) als Gegenprobe — für die
+   zwei Zeiträume, die der Knoten auch beantworten kann (#268): die Lücke zur
+   RIPPLE-Zählung ist der Verkehr, der an RIPPLE vorbei ging. Und die eine
+   Aktion des Blocks — zurücksetzen — hinter dem
    Admin-Schlüssel, wie jeder andere Schreibgriff der Seite. */
 /* Der eine Schreibgriff des Blocks: `loadBusy` hält den zweiten Klick ab,
    `loadError` ist die letzte Absage (Schlüssel fehlt oder der Endpunkt sagt nein). */
@@ -3303,6 +3296,37 @@ let loadError = '';
    Anteile nur noch über die Zeit unter Last — Fenster minus Leerlauf. Reine
    Ansichtssache, kein Serverzustand: der Umschalter zeichnet den Block neu. */
 let loadHideIdle = false;
+
+/* Der Zeitraum des Blocks (#259): eine Wahl für alle drei Tabellen. Bis dahin
+   antworteten die zwei Ledger-Tabellen für „seit dem letzten Reset" und die
+   Modelltabelle für die 900-s-Serie — zwei Zeiträume in einem Block, und der
+   Tooltip behauptete, es sei derselbe. Die Wahl liegt in `localStorage`, weil
+   sie eine Ansicht ist und keinen Serverzustand beschreibt; der Server bekommt
+   sie als `?period=` und antwortet mit dem Zeitraum, den er angewandt hat
+   (`load.period`) — daran hängt auch, ob die Seite den Umschalter überhaupt
+   zeichnet: ein Server ohne die Angabe bekommt den Block von vorher.
+   Die ids stehen als Literale in der Tabelle, nicht zusammengesetzt: der
+   Katalog-Test liest Literale im Skript, und ein zusammengebauter id wäre für
+   ihn unsichtbar. */
+const LOAD_PERIODS = [
+  {token: '15m', id: 'load.period_15m'},
+  {token: '24h', id: 'load.period_24h'},
+  {token: '7d', id: 'load.period_7d'},
+  {token: '30d', id: 'load.period_30d'},
+  {token: 'reset', id: 'load.period_reset'},
+];
+const LOAD_PERIOD_KEY = 'ripple_load_period';
+const loadPeriodTokens = () => LOAD_PERIODS.map(p => p.token);
+/* Ein unbekannter Wert im Speicher (oder ein privater Modus, in dem es kein
+   `localStorage` gibt) fällt auf `reset` zurück — der Zeitraum, den die Seite
+   vor #259 immer zeigte. */
+function storedLoadPeriod() {
+  try {
+    const v = localStorage.getItem(LOAD_PERIOD_KEY);
+    return v && loadPeriodTokens().indexOf(v) >= 0 ? v : null;
+  } catch (e) { return null; }
+}
+let loadPeriod = storedLoadPeriod() || 'reset';
 
 /* Anzeigereihenfolge (#44): `mixed` steht zwischen den beiden Zustaenden, die es
    verbindet. Am Ende gelesen war es ein Rest am rechten Rand; zwischen Prefill
@@ -3332,6 +3356,39 @@ const LOAD_WORK = [
    bei `h`/`min`/`s` in `loadDur`. Eine Stückzahl trägt keine. */
 const LOAD_UNIT = {n: '', s: 's', mtok: 'Mtok'};
 
+/* Die vierte Tabelle des Blocks (#265): die eigenen Zähler der Flotte, ein Feld
+   je Spalte aus `load.fleet`. Acht Stückzahlen, also keine Einheit unter der
+   Überschrift; jede trägt ihren Tip, weil `503` und `507` allein nichts
+   erklären und `Rebind` zwei Ereignisse in einer Zahl ist.
+   Die Reihenfolge ist die der Frage, nicht die des Payloads: erst was die
+   Flotte beantwortet hat (requests, errors), dann was sie selbst abgelehnt hat
+   (503, 507), dann was ihr Thread-Cache getan hat (Treffer, neu, verdrängt,
+   umgehängt).
+
+   Die beiden 5xx-Kacheln heißen seit #271 `of which 503` / `of which 507`:
+   der Proxy zählt jede Antwort >= 400 in `errors`, die beiden Absagen sind
+   also ein **Teil** davon und keine zweite Summe daneben. Drei Kacheln
+   nebeneinander lesen sich sonst wie eine Addition; das Label sagt es, und
+   `tip.fleet_errors` sagt es noch einmal.
+
+   Fünf der acht Beschriftungen behalten ihre `kpi.`-Id aus dem Streifen: es
+   sind dieselben Wörter, und sie stehen in allen sechzehn Katalogen übersetzt
+   da (`Thread-Treffer`, `Nová vlákna`). Eine Umbenennung auf `load.fleet_*`
+   hiesse, fünf Wörter in vierzehn Sprachen neu zu übersetzen, damit kein Leser
+   etwas anderes sieht — und die Glossar-Köpfe hängen an genau diesen Ids
+   (`tests/test_glossary.py`, `HEAD_IDS`). Die Bedeutung trägt der Tip, nicht
+   die Id. */
+const FLEET_COLS = [
+  {id: 'kpi.requests', field: 'requests', tip: 'fleet_requests'},
+  {id: 'kpi.errors', field: 'errors', tip: 'fleet_errors'},
+  {id: 'load.fleet_503', field: 'http_503', tip: 'k_5xx'},
+  {id: 'load.fleet_507', field: 'http_507', tip: 'k_5xx'},
+  {id: 'kpi.hits', field: 'thread_hits', tip: 'k_hits'},
+  {id: 'kpi.threads_new', field: 'threads_new', tip: 'k_new'},
+  {id: 'load.fleet_evicted', field: 'threads_evicted', tip: 'k_new'},
+  {id: 'kpi.rebind', field: 'threads_rebind', tip: 'k_rebind'},
+];
+
 /* Ein Wert der Arbeitstabelle in seiner Einheit. `Mtok` teilt durch 1e6 und
    schreibt zwei Stellen — 522 105 Tokens sind 0,52 Mtok, nicht 522.105. */
 const loadValue = (value, unit) => {
@@ -3351,6 +3408,19 @@ const loadDur = v => {
   if (v === null || v === undefined || Number.isNaN(Number(v))) return '—';
   const s = Number(v);
   if (s >= 3600) return nf(s / 3600, 1) + ' h';
+  if (s >= 60) return nf(s / 60, 0) + ' min';
+  return nf(s, 0) + ' s';
+};
+
+/* Dieselbe Dauer für die Spanne des Blocks (#259): über zwei Tagen in Tagen —
+   `168.0 h` für eine Woche ist eine Zahl, die niemand in Tagen liest —, und
+   ganze Stunden ohne Nachkommastelle (`24 h`, nicht `24.0 h`). `d` ist wie
+   `h`/`min`/`s` ein Symbol und wird nicht übersetzt. */
+const loadSpanDur = v => {
+  if (v === null || v === undefined || Number.isNaN(Number(v))) return '—';
+  const s = Number(v);
+  if (s >= 172800) return nf(s / 86400, 0) + ' d';
+  if (s >= 3600) return nf(s / 3600, Number.isInteger(s / 3600) ? 0 : 1) + ' h';
   if (s >= 60) return nf(s / 60, 0) + ' min';
   return nf(s, 0) + ' s';
 };
@@ -3476,6 +3546,11 @@ function renderLoad(h) {
   const why = keyed ? '' : '<div class="maint-why">' + esc(keyHelp()) + '</div>';
   const trouble = loadError ? '<div class="maint-why">' + esc(loadError) + '</div>' : '';
 
+  /* Der Zeitraum, den der Server angewandt hat (#259). Fehlt er, ist es ein
+     Server von vor der Änderung: kein Umschalter, keine Spanne in den
+     Unterzeilen, und die Modelltabelle rechnet wie bisher über die Serie. */
+  const period = LOAD_PERIODS.filter(p => p.token === ld.period)[0] || null;
+
   /* Die Knotenspalte hat eine feste Breite, weil die Tabelle `table-layout:fixed`
      erbt und die Spalte sonst den Rest gleichmaessig teilt: Ungarisch
      "Csomópont" braucht 90 px, bekam in der schmalen Spalte von 2.1 aber 69 und
@@ -3567,8 +3642,25 @@ function renderLoad(h) {
      Block lassen sich sonst nur über die Reihenfolge unterscheiden. */
   const note = (id, tipKey, more) => '<div class="dist-note tip" data-tip="' +
     esc(tipText(tipKey)) + '">' + esc(t(id)) + (more ? ' · ' + more : '') + '</div>';
+  /* Die Spanne in der Unterzeile jeder Tabelle (#259). Sie ist der gewählte
+     Zeitraum, in demselben Wort wie sein Knopf („24 h", „7 Tage"); beginnt er
+     vor den Daten, kommt „Daten seit …" dazu — ein 30-Tage-Blick auf eine drei
+     Tage alte Installation ist nicht kaputt, er ist jung, und ohne den Zusatz
+     sähe er wie ein Datenverlust aus. Bei `reset` ist die Spanne das Ledger
+     selbst, also seine eigene Formulierung („seit …"). Ein Server ohne
+     `load.period` bekommt keine Spanne: sein Block ist der von vorher, und der
+     hatte keine. */
+  const spanStart = Number(ld.since || 0);
+  const dataSince = Number(ld.data_since || 0);
+  const young = dataSince > 0 && spanStart > 0 && dataSince > spanStart + 1;
+  const spanNote = period === null ? ''
+    : period.token === 'reset'
+      ? esc(t('load.since', {t: loadWhen(ld.since || ld.started_at || 0)}))
+      : esc(t(period.id)) +
+        (young ? ' · ' + esc(t('load.data_since', {t: loadWhen(dataSince)})) : '');
+  const withSpan = more => [spanNote, more].filter(Boolean).join(' · ');
   const keyTable = keys.length
-    ? note('load.by_token', 'load_by_token') +
+    ? note('load.by_token', 'load_by_token', withSpan('')) +
       '<table class="load-work load-tokens">' +
       head('load.th_token',
            LOAD_WORK.map(col => th(col.id, LOAD_UNIT[col.unit], col.tip)).join('')) +
@@ -3577,128 +3669,154 @@ function renderLoad(h) {
       '</tbody></table>'
     : '';
 
-  /* ── Die dritte Tabelle: die Last je Modell (#240) ────────────────────────
-     Der Betreiber hat für 2.1 nach einer Last-Statistik je Modell gefragt. Die
-     Zahlen dafür liegen im Payload und werden hier nur summiert:
-     `hosts[].requests_by_model` und `hosts[].work_by_model` über dasselbe
-     Fenster wie die zwei Tabellen darüber, die Rate aus `hosts[].series[]` —
-     denselben Buckets, die die Verteilung liest.
+  /* ── Die dritte Tabelle: die Last je Modell (#240, Ledger seit #259) ──────
+     Der Betreiber hat für 2.1 nach einer Last-Statistik je Modell gefragt. Bis
+     #259 summierte die Seite dafür `hosts[].requests_by_model` und
+     `hosts[].tokens_by_model` über die 900-s-Serie, während die zwei Tabellen
+     darüber das Ledger seit dem letzten Reset zeigten: drei Tabellen, zwei
+     Zeiträume, und der Tooltip behauptete, es sei derselbe. Jetzt lesen RQ,
+     Tokens **und die Rate** `load.models[]` — dieselben acht Felder wie eine
+     Schlüsselzeile, für denselben Zeitraum wie die zwei Tabellen darüber.
+     Die Rate ist seit #264 die **Decode-Rate über den gewählten Zeitraum**
+     (`Σ completion_tokens / Σ generation_seconds`), nicht mehr der neueste
+     5-s-Bucket der Serie: eine Spalte, ein Zeitraum. Vorher standen zwei
+     Bedeutungen derselben Zahl („jetzt" hier, „über den Zeitraum" daneben) auf
+     einer Seite, und der Leser konnte sie nicht auseinanderhalten.
 
-     Was es **nicht** gibt und was deshalb nicht in der Tabelle steht: PTK und
-     CTK getrennt je Modell. `_work_by_model` (`proxy.py`) summiert die vom
-     Knoten gemeldete `total_tokens`; wie viel davon Prompt und wie viel
-     Completion war, weiß niemand je Modell. Die Spalte heißt deshalb `Tokens`
-     und nicht zwei Spalten, die es nur je Knoten gibt — eine Aufteilung wäre
-     eine erfundene Zahl. Aus demselben Grund steht hier kein Balken: Leerlauf,
-     Laden, Prefill und Decode sind Zustände eines **Knotens** über die Zeit
-     (siehe die Schlüsseltabelle oben), und eine Aufteilung von Knoten-Zeit auf
-     ein Modell gäbe es nur als Schätzung. Die Rate ist die einzige
-     Zeitaussage, die je Modell gemessen wird; sie steht als Zahl da, und die
-     Unterzeile nennt das Alter ihres Buckets.
+     Die Spalte heißt `Tokens` und trägt Prompt **plus** Completion. Das Ledger
+     zählt die Aufteilung je Modell (die alte Begründung „weiß niemand" gilt
+     nicht mehr), aber die Frage dieser Tabelle ist, welches Modell die Last
+     trägt — eine Spalte, die Summe; die zwei Hälften stehen im Tooltip.
+
+     Aus demselben Grund steht hier kein Balken: Leerlauf, Laden, Prefill und
+     Decode sind Zustände eines **Knotens** über die Zeit (siehe die
+     Schlüsseltabelle oben), und eine Aufteilung von Knoten-Zeit auf ein Modell
+     gäbe es nur als Schätzung. Die Rate ist die einzige Zeitaussage, die je
+     Modell gemessen wird; sie steht als Zahl da, und ihr Tooltip nennt die
+     Probe, aus der sie kommt.
 
      Summe über die Knoten statt einer Zeile je (Modell, Knoten): die Frage des
      Blocks ist, welches Modell die Last trägt, und ein Modell läuft auf beiden
-     Knoten — zwei Zeilen je Modell wären zwei halbe Antworten. Die Buckets
-     sind absolut zeitgeschnitten (`stats.bucket_index`), also liegt Index i auf
-     jedem Knoten im selben 5-s-Fenster: die Rate ist die Summe **eines**
-     Buckets über die Knoten, keine Summe über verschiedene Zeitpunkte. Ein
-     Modell ohne Anfragen im Fenster bekommt keine Zeile — abwesend, nicht 0,
-     dieselbe Regel wie in der Verteilung. */
+     Knoten — zwei Zeilen je Modell wären zwei halbe Antworten. Ein Modell ohne
+     Anfragen im Zeitraum bekommt keine Zeile — abwesend, nicht 0, dieselbe
+     Regel wie in der Verteilung. */
+  const ledgerModels = Array.isArray(ld.models) ? ld.models : null;
   const fleetHosts = (h && h.hosts) || [];
-  const seriesOf = host => (Array.isArray(host && host.series) ? host.series : []);
-  const entryOf = (host, model) =>
-    seriesOf(host).filter(e => e && e.model === model)[0] || null;
-  /* Ein Bucket für die ganze Spalte, nicht je Zeile der neueste eigene: zwei
-     Zahlen aus zwei Buckets nebeneinander wären zwei Zeitpunkte in einer
-     Spalte. `bucket` ist der neueste Index, den irgendein Modell auf irgendeinem
-     Knoten mit einer Rate trägt; die Zeilen darunter lesen denselben Index. */
-  let buckets = 0, bucket = -1, bucketS = 0;
-  fleetHosts.forEach(host => seriesOf(host).forEach(entry => {
-    const totals = Array.isArray(entry.total) ? entry.total : [];
-    if (totals.length > buckets) buckets = totals.length;
-    if (!bucketS) bucketS = Number(entry.bucket_s || 0);
-    for (let i = totals.length - 1; i >= 0; i--) {
-      if (isNum(totals[i])) { if (i > bucket) bucket = i; break; }
-    }
-  }));
   const byModel = new Map();
   const modelRow = id => {
     let row = byModel.get(id);
     if (!row) {
-      row = {id: id, requests: 0, tokens: 0, counted: false,
-             rate: 0, rated: false, held: false};
+      row = {id: id, requests: 0, tokens: 0, completion: 0, generation: 0,
+             counted: false};
       byModel.set(id, row);
     }
     return row;
   };
-  fleetHosts.forEach(host => {
-    const reqs = (host && host.requests_by_model) || {};
-    Object.keys(reqs).forEach(id => {
-      const n = Number(reqs[id] || 0);
+  if (ledgerModels) {
+    /* Das Ledger je Modell (#259): RQ und die zwei Tokenhälften, vom Server
+       schon über die Knoten summiert. `requests_without_usage` sind Anfragen
+       ohne `usage` — ihre Tokens sind unbekannt und werden nicht geschätzt,
+       also tragen sie nichts zu `tokens` bei. `generation_seconds` ist die Zeit,
+       in der das Modell tatsächlich generiert hat: der Nenner der Rate (#264). */
+    ledgerModels.forEach(row => {
+      const id = row && row.name;
+      if (!id) return;
+      const n = Number(row.requests || 0);
       if (!(n > 0)) return;                  // abwesend, nicht 0
-      modelRow(id).requests += n;
+      const r = modelRow(id);
+      r.requests = n;
+      r.tokens = Number(row.prompt_tokens || 0) + Number(row.completion_tokens || 0);
+      r.completion = Number(row.completion_tokens || 0);
+      r.generation = Number(row.generation_seconds || 0);
+      r.counted = true;
     });
-  });
-  /* `tokens_by_model`, nicht `work_by_model`: die Arbeitsreihe zählt nur
-     Embedding und Rerank (das ist ihr Zweck im Arbeitsanteil), die Lasttabelle
-     listet die Chat-Modelle und stand deshalb bei jedem von ihnen auf `—`. */
-  fleetHosts.forEach(host => {
-    const tokens = (host && host.tokens_by_model) || {};
-    Object.keys(tokens).forEach(id => {
-      if (!byModel.has(id)) return;          // nur Modelle mit Anfragen im Fenster
-      const row = byModel.get(id);
-      row.tokens += Number(tokens[id] || 0);
-      row.counted = true;                    // ein Knoten hat Tokens gemeldet
+  } else {
+    fleetHosts.forEach(host => {
+      const reqs = (host && host.requests_by_model) || {};
+      Object.keys(reqs).forEach(id => {
+        const n = Number(reqs[id] || 0);
+        if (!(n > 0)) return;                // abwesend, nicht 0
+        modelRow(id).requests += n;
+      });
     });
-  });
-  if (bucket >= 0) {
-    byModel.forEach(row => fleetHosts.forEach(host => {
-      const entry = entryOf(host, row.id);
-      if (!entry) return;
-      const totals = Array.isArray(entry.total) ? entry.total : [];
-      if (isNum(totals[bucket])) { row.rate += Number(totals[bucket]); row.rated = true; }
-      const marks = Array.isArray(entry.held) ? entry.held : [];
-      if (marks[bucket] === true) row.held = true;
-    }));
+    /* `tokens_by_model`, nicht `work_by_model`: die Arbeitsreihe zählt nur
+       Embedding und Rerank (das ist ihr Zweck im Arbeitsanteil), die Lasttabelle
+       listet die Chat-Modelle und stand deshalb bei jedem von ihnen auf `—`. */
+    fleetHosts.forEach(host => {
+      const tokens = (host && host.tokens_by_model) || {};
+      Object.keys(tokens).forEach(id => {
+        if (!byModel.has(id)) return;        // nur Modelle mit Anfragen im Fenster
+        const row = byModel.get(id);
+        row.tokens += Number(tokens[id] || 0);
+        row.counted = true;                  // ein Knoten hat Tokens gemeldet
+      });
+    });
   }
-  /* Alter des Buckets, aus dem die Rate stammt: der neueste Index ist der
-     laufende Bucket, jeder Schritt nach links einer mehr. Ohne Rate gibt es
-     kein Alter und keine Zahl im Text. */
-  const rateAge = bucket >= 0 && buckets > bucket
-    ? (buckets - 1 - bucket) * (bucketS || 5) : null;
+  /* Die Rate dieser Spalte ist die **Decode-Rate über den gewählten Zeitraum**
+     (#264): `Σ completion_tokens / Σ generation_seconds` — wie schnell dieses
+     Modell dekodiert, während es dekodiert. Beide Felder stehen seit #259 in
+     `load.models[]`, für jeden Zeitraum; die Serie wird hier nicht mehr
+     gelesen. Konkurrenz anderer Modelle auf demselben Knoten steckt in
+     `generation_seconds` — gewollt. Leerlauf steckt nicht darin: ein Modell,
+     das zehn Minuten schnell war und danach idle, ist kein langsames Modell.
+     Unter 30 s Generierung ist die Zahl Rauschen (zwei Tokens in 0,02 s), also
+     steht dort `—`; dieselbe Schwelle gilt für die Summenzeile. Die `~`- und
+     `≥`-Marken der alten Spalte hatten hier keine Bedeutung mehr: die Zahl ist
+     eine Summe über den Zeitraum, keine übernommene Messung. */
+  const RATE_FLOOR_S = 30;
   const modelRows = Array.from(byModel.values()).sort((a, b) =>
     (b.tokens - a.tokens) || (b.requests - a.requests) ||
     (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  const modelRate = row => !row.rated ? '—'
-    : (row.held ? '~' : '') + nf(row.rate, 1);
+  const modelRate = row => {
+    const gen = Number(row.generation || 0);
+    if (!(gen >= RATE_FLOOR_S)) return '—';
+    return nf(Number(row.completion || 0) / gen, 1);
+  };
+  /* Die Probe im Tooltip: die Anfragen und die Sekunden, aus denen die Zahl
+     kommt. Eine Rate ohne ihren Nenner ist nicht nachprüfbar. */
+  const rateTip = row => t('load.rate_sample',
+      {n: nf(Number(row.requests || 0)), t: loadDur(row.generation || 0)}) +
+    '\n' + tipText('load_tok_s');
   const modelCells = row =>
     '<td class="num">' + T('load_requests_model', loadValue(row.requests, 'n')) + '</td>' +
     '<td class="num">' + T('load_tokens', row.counted ? loadValue(row.tokens, 'mtok') : '—') +
     '</td>' +
-    '<td class="num">' + T('load_tok_s', modelRate(row)) + '</td>';
+    '<td class="num tip" data-tip="' + esc(rateTip(row)) + '">' +
+    modelRate(row) + '</td>';
   /* Die Summenzeile: RQ und Tokens sind Summen der Zeilen (wie `keys_total`
-     über der Schlüsseltabelle). Die Rate ist es nur, wenn jede Zeile eine hat;
-     fehlt einem Modell die Rate, obwohl es lief, ist die Summe eine untere
-     Schranke und trägt `≥` — dieselbe Auszeichnung wie `~` für eine
-     übernommene Rate, und beide stehen im Tooltip der Spalte. */
+     über der Schlüsseltabelle). Die Rate ist **der Quotient der Summen**, nicht
+     die Summe der Zeilenraten (#264): Σcompletion / Σgeneration über alle
+     Zeilen. Die Summe der Raten wäre ein Modell, das doppelt so lange
+     generiert, doppelt zu gewichten. */
   const modelTotal = modelRows.reduce((a, row) => ({
     requests: a.requests + row.requests,
     tokens: a.tokens + (row.counted ? row.tokens : 0),
+    completion: a.completion + (row.counted ? row.completion : 0),
+    generation: a.generation + (row.counted ? row.generation : 0),
     counted: a.counted || row.counted,
-    rate: a.rate + (row.rated ? row.rate : 0),
-    rated: a.rated || row.rated,
-    held: a.held || row.held,
-    lower: a.lower || !row.rated,
-  }), {requests: 0, tokens: 0, counted: false, rate: 0, rated: false,
-       held: false, lower: false});
+  }), {requests: 0, tokens: 0, completion: 0, generation: 0, counted: false});
+  /* Die Summenzeile ist `load.models_total` — die Zahl, die der Server schon
+     addiert hat, wie `keys_total` über der Schlüsseltabelle. Sie trägt
+     `completion_tokens` und `generation_seconds` als Spaltensummen, also
+     derselbe Quotient aus denselben Zeilen. Fehlt `models_total`, bleibt es
+     bei der Summe der Zeilen. */
+  const modelsTotal = (ld.models_total && typeof ld.models_total === 'object' &&
+                       ld.models_total.requests !== undefined) ? ld.models_total : null;
+  if (modelsTotal) {
+    modelTotal.requests = Number(modelsTotal.requests || 0);
+    modelTotal.tokens = Number(modelsTotal.prompt_tokens || 0) +
+                        Number(modelsTotal.completion_tokens || 0);
+    modelTotal.completion = Number(modelsTotal.completion_tokens || 0);
+    modelTotal.generation = Number(modelsTotal.generation_seconds || 0);
+    modelTotal.counted = true;
+  }
   const modelTable = modelRows.length
-    ? note('load.by_model', 'load_by_model',
-           rateAge === null ? '' : esc(t('load.bucket_age', {t: loadDur(rateAge)}))) +
+    ? note('load.by_model', 'load_by_model', withSpan('')) +
       '<table class="load-work load-models">' +
       head('load.th_model', [
         th('load.requests', LOAD_UNIT.n, 'load_requests_model'),
         th('load.tokens', LOAD_UNIT.mtok, 'load_tokens'),
-        th('dist.th_rate', '', 'load_tok_s'),
+        th('load.th_rate', '', 'load_tok_s'),
       ].join(''), '200px') +
       '<tbody>' + modelRows.map(row =>
         '<tr data-key="model-' + esc(row.id) + '"><td title="' + esc(row.id) + '">' +
@@ -3707,19 +3825,54 @@ function renderLoad(h) {
       '</td><td class="num">' + T('load_requests_model', loadValue(modelTotal.requests, 'n')) +
       '</td><td class="num">' +
       T('load_tokens', modelTotal.counted ? loadValue(modelTotal.tokens, 'mtok') : '—') +
-      '</td><td class="num">' +
-      T('load_tok_s', !modelTotal.rated ? '—'
-        : (modelTotal.lower ? '≥' : '') + (modelTotal.held ? '~' : '') +
-          nf(modelTotal.rate, 1)) +
-      '</td></tr>' +
+      '</td><td class="num tip" data-tip="' + esc(rateTip(modelTotal)) + '">' +
+      modelRate(modelTotal) + '</td></tr>' +
       '</tbody></table>'
+    : '';
+
+  /* ── Der vierte Block: die eigenen Zähler der Flotte (#265) ────────────────
+     Bis #265 standen diese acht Zahlen als Streifen am Ende von §1 und lasen
+     `/stats`: Prozesslaufzeit neben Karten, deren Zahlen für ein Fenster
+     gelten. Hier antworten sie für denselben Zeitraum wie die drei Tabellen
+     darüber, aus `load.fleet` — der Server kopiert `requests` und `errors` aus
+     `load.total`, damit diese Zeile und die Summenzeile derselben Seite nicht
+     zwei Zahlen für eine Sache zeigen.
+
+     Acht Kacheln statt einer Tabellenzeile, und das ist gemessen, nicht
+     Geschmack: eine Tabelle mit neun Spalten (`Flotte` + acht Zahlen) teilt bei
+     1440 px 1327 px auf neun Zellen, also 154 px je Zahl. Die längste
+     **unbrechbare** Überschrift der sechzehn Kataloge ist das russische
+     `Перепривязка` mit 147 px (gemessen im Kopfzeilen-Font, mit Sperrung); mit
+     der Zellpolsterung braucht sie 159 px. Acht Spalten bräuchten 1368 px, das
+     sind 41 px mehr als die Seite hergibt — eine Kopfzelle liefe in die
+     Nachbarspalte (die Klasse Fehler von #53) oder die Tabelle bekäme bei 1440
+     einen waagerechten Balken. Eine Kachel trägt ihr Label über der Zahl und
+     darf umbrechen; `auto-fit minmax(280px,1fr)` gibt ihr bei 1440 px 332 px
+     (vier je Reihe), bei 900 px zwei und auf dem Telefon eine — in jeder der
+     sechzehn Sprachen ohne Überlauf und ohne Balken.
+     Es ist außerdem die Form, die der Streifen schon hatte (Label oben, Zahl
+     darunter): die Lesegewohnheit des Betreibers zieht mit, nur der Zeitraum ist
+     neu. Die Typografie bleibt die des Blocks — Label in `th-main`-Manier
+     (12 px, versal, gesperrt), Zahl rechtsbündig und tabellarisch. */
+  const fleetRow = (ld.fleet && typeof ld.fleet === 'object') ? ld.fleet : null;
+  const fleetBlock = fleetRow
+    ? '<div class="load-fleet-block">' +
+      note('load.by_fleet', 'load_by_fleet', withSpan('')) +
+      '<div class="fleet-counters">' +
+      FLEET_COLS.map(col =>
+        '<div class="fc tip" data-tip="' + esc(tipText(col.tip)) + '">' +
+        '<span class="fc-lbl">' + esc(t(col.id)) + '</span>' +
+        '<span class="fc-val num">' + loadValue(fleetRow[col.field], 'n') + '</span>' +
+        '</div>').join('') +
+      '</div></div>'
     : '';
 
   /* `since` trägt beides: den Anfang des Fensters und seine Länge. Zwei Zahlen
      in einem Satz statt einer zweiten Beschriftung, die es in acht Sprachen
-     nicht gibt. */
+     nicht gibt. Seit #259 ist die Länge der gewählte Zeitraum — dieselbe Zahl,
+     die in den Unterzeilen der drei Tabellen steht. */
   const since = loadWhen(ld.since || ld.started_at || 0) + ' · ' +
-                loadDur(ld.window_seconds);
+                loadSpanDur(ld.window_seconds);
   const noUsage = Number(total.requests_without_usage || 0);
 
   /* Die Gegenprobe: die Beschriftung der drei Zahlen einmal oben, darunter je
@@ -3729,15 +3882,46 @@ function renderLoad(h) {
   const crossRows = cross.hosts || [];
   const triple = row => nf(row.requests) + ' · ' + loadDur(row.prefill_seconds) +
     ' · ' + loadDur(row.generation_seconds);
-  const crossLine = crossRows.length
-    ? '<div class="dist-note tip" data-tip="' + esc(tipText('load_cross')) + '"' +
-      (cross.error ? ' title="' + esc(cross.error) + '"' : '') + '>' +
-      esc(t('load.cross', {range: cross.range || 'today'})) + ' · ' +
-      [t('load.requests'), t('load.prefill_s'), t('load.decode_s')]
+  /* Die Gegenprobe (#268): die eigene SQLite der Knoten, für den Zeitraum, den
+     sie auch beantworten kann. Der Knoten kennt `today`, `7d` und `30d` und
+     antwortet auf alles andere mit 422; `today` beginnt um Mitternacht und ist
+     weder rollend noch der Reset-Zeitpunkt. Nur `7d` und `30d` sind deshalb
+     derselbe Zeitraum wie der Block — alles andere bekommt einen Satz statt
+     einer Zahl, die wie der Zähler des Blocks aussieht (#268).
+
+     Die dritte Antwort (#269): der Knoten hat die Spanne, das Buch nicht.
+     `data_since` liegt im Fenster — die Buckets begannen, als die Funktion
+     kam, und ein Reset verschiebt `data_since`, ohne die Datenbank des Knotens
+     anzufassen. Dann zählt der Knoten 168 h und der Block 4,2 h. Der Satz nennt
+     beide Zahlen und sagt, dass die Lücke fehlende Historie ist und nicht
+     Verkehr an RIPPLE vorbei; `cross_book` und `cross_same_span` stehen in
+     diesem Zustand nicht, weil beide zum Vergleich einladen. */
+  const crossTable = crossRows.length
+    ? [t('load.requests'), t('load.prefill_s'), t('load.decode_s')]
         .map(word => esc(word)).join(' · ') + '<br>' +
       crossRows.map(r => esc(r.name) + ' ' + triple(r)).join('   ·   ') +
-      '   ·   ' + esc(t('load.total')) + ' ' + triple(cross.total || {}) + '</div>'
+      '   ·   ' + esc(t('load.total')) + ' ' + triple(cross.total || {})
     : '';
+  const crossLine = cross.reason === 'ledger_shorter'
+    ? '<div class="dist-note"' +
+      (cross.error ? ' title="' + esc(cross.error) + '"' : '') + '>' +
+      esc(t('load.cross_ledger_shorter', {
+        range: cross.range,
+        since: loadWhen(ld.data_since || 0),
+        covered: loadSpanDur(cross.coverage_seconds),
+        window: loadSpanDur(cross.window_seconds)})) +
+      (crossTable ? '<br>' + crossTable : '') + '</div>'
+    : cross.comparable === false
+      ? '<div class="dist-note tip" data-tip="' + esc(tipText('load_cross')) + '"' +
+        (cross.error ? ' title="' + esc(cross.error) + '"' : '') + '>' +
+        esc(t('load.cross_no_range')) + '</div>'
+      : crossRows.length
+        ? '<div class="dist-note tip" data-tip="' + esc(tipText('load_cross')) + '"' +
+          (cross.error ? ' title="' + esc(cross.error) + '"' : '') + '>' +
+          esc(t('load.cross', {range: cross.range})) + ' — ' +
+          esc(t('load.cross_book')) + ' · ' + esc(t('load.cross_same_span')) + '<br>' +
+          crossTable + '</div>'
+        : '';
 
   /* Der Balken über die volle Breite, die drei Tabellen als **Reihe von
      Gleichrangigen** darunter (#240, umgebaut 08.12.2026). Vorher standen sie
@@ -3746,7 +3930,28 @@ function renderLoad(h) {
      dieselbe Last auf drei Arten — Knoten, Schlüssel, Modell —, also stehen sie
      nebeneinander und nicht hintereinander; der Balken ist eine Zeitreihe und
      will die Breite, die ihm die Spalte vorher wegnahm. */
+  /* Der Umschalter des Zeitraums (#259): eine Zeile über dem Block, rechts —
+     die Wahl gilt für alle drei Tabellen und beide Summenzeilen. `aria-pressed`
+     wie beim Leerlauf-Umschalter: es ist eine Ansicht, kein Schreibgriff. Ein
+     Server ohne `load.period` bekommt die Zeile nicht und zeigt den Block von
+     vorher. Die Zeile ist eine `.load-legendrow` ohne Trennlinie: dieselbe
+     Bauform wie die Legendenzeile, ein Haarstrich weniger. */
+  const periodBar = period === null ? '' :
+    '<div class="load-legendrow" style="border-bottom:0;padding-bottom:0">' +
+    '<span class="load-tools" role="group" aria-label="' + esc(t('load.period')) +
+    '" data-tip="' + esc(tipText('load_period')) +
+    '" style="margin-left:auto;flex-wrap:wrap;gap:4px">' +
+    '<span class="tip" style="align-self:center;margin-right:4px">' +
+    esc(t('load.period')) + '</span>' +
+    LOAD_PERIODS.map(p =>
+      '<button class="btn load-toggle" type="button" data-period="' + p.token +
+      '" aria-pressed="' + (p.token === period.token ? 'true' : 'false') +
+      '" onclick="loadSetPeriod(\'' + p.token + '\')">' + esc(t(p.id)) +
+      '</button>').join('') +
+    '</span></div>';
+
   return `
+    ${periodBar}
     <div class="load-split">
       <div class="load-main">
         <div class="loadbars">${barRows}</div>
@@ -3754,7 +3959,7 @@ function renderLoad(h) {
       </div>
       <div class="load-side">
         <div class="load-tbl">
-          ${note('load.by_host', 'load_by_host')}
+          ${note('load.by_host', 'load_by_host', withSpan(''))}
           <table class="load-work">
             ${head('dist.th_node', LOAD_WORK.map(col => th(col.id, LOAD_UNIT[col.unit], col.tip)).join(''))}
             <tbody>${workRows}</tbody>
@@ -3764,6 +3969,7 @@ function renderLoad(h) {
         ${modelTable ? '<div class="load-tbl">' + modelTable + '</div>' : ''}
       </div>
     </div>
+    ${fleetBlock}
     <div class="log-foot">
       <span>${T('load_since', esc(t('load.since', {t: since})))}</span>
       ${noUsage > 0 ? '<span>' + T('load_no_usage',
@@ -3774,12 +3980,37 @@ function renderLoad(h) {
     ${crossLine}`;
 }
 
-/* Ohne Schlüssel sagt der Knopf warum; mit Schlüssel setzt er die Zählung auf
-   null und liest sie gleich wieder — sonst stünden für bis zu zwei Sekunden die
-   alten Zahlen unter dem neuen `since`. */
+/* Die Rückfrage vor dem Reset (#270): der Knopf sitzt am rechten Ende der
+   Fußzeile, eine Zeile unter dem Zeitraum-Umschalter, und ein Klick, der dem
+   Zeitraum galt, trifft ihn. Der Satz nennt, was verschwindet, mit den Zahlen,
+   die im Block schon stehen — `nf`, `loadValue` und `loadSpanDur` sind dieselben
+   Formatierer wie in den Tabellen und in der Fußzeile, keine zweite Schreibweise
+   für dieselbe Größe. Ein leeres Ledger bekommt den anderen Satz: dort ist
+   nichts zu verlieren, nur der Beginn des Fensters verschiebt sich. */
+const loadResetAsk = ld => {
+  const total = (ld && ld.total) || {};
+  const since = loadWhen((ld && (ld.since || ld.data_since)) ||
+                         (ld && ld.started_at) || 0);
+  if (!(Number(total.requests || 0) > 0)) {
+    return t('load.reset_confirm_empty', {since: since});
+  }
+  return t('load.reset_confirm', {
+    requests: nf(total.requests),
+    prompt: loadValue(total.prompt_tokens, 'mtok'),
+    completion: loadValue(total.completion_tokens, 'mtok'),
+    span: loadSpanDur(ld.window_seconds),
+    since: since,
+  });
+};
+
+/* Ohne Schlüssel sagt der Knopf warum; mit Schlüssel fragt er erst und setzt
+   dann die Zählung auf null und liest sie gleich wieder — sonst stünden für bis
+   zu zwei Sekunden die alten Zahlen unter dem neuen `since`. Ein „nein" lässt
+   die Seite, wie sie war: kein Spinner, kein Neulesen, keine Meldung. */
 async function loadReset() {
   if (loadBusy) return;
   if (!adminKey()) { loadError = keyHelp(); repaintLoad(); return; }
+  if (!window.confirm(loadResetAsk(last && last.h && last.h.load))) return;
   loadBusy = true;
   loadError = '';
   repaintLoad();
@@ -3799,6 +4030,18 @@ const repaintLoad = () => { if (last) apply('load', renderLoad(last.h)); };
 /* Der Leerlauf-Umschalter: kein Serveraufruf, nur ein neues Zeichnen mit anderem
    Rechenfenster. */
 function loadToggleIdle() { loadHideIdle = !loadHideIdle; repaintLoad(); }
+
+/* Der Umschalter des Zeitraums (#259): Ansicht, kein Schreibgriff. Er merkt
+   sich die Wahl und liest den Block neu — die Zahlen kommen vom Server, also
+   ein Tick und keine Umrechnung im Browser. Ein unbekannter Token wird
+   abgewiesen: der Server antwortet darauf mit 400, und ein 400 im 2-s-Takt
+   wäre eine kaputte Seite. */
+function loadSetPeriod(period) {
+  if (loadPeriodTokens().indexOf(period) < 0) return;
+  loadPeriod = period;
+  try { localStorage.setItem(LOAD_PERIOD_KEY, period); } catch (e) { /* privater Modus */ }
+  tick();
+}
 
 /* Derselbe Zustand ohne Zeichnen — für Messungen, die den Block als Zeichenkette
    prüfen wollen (dieselbe Rolle wie `setDim`). */
@@ -6123,7 +6366,6 @@ function render(h, s, c) {
   apply('legend', renderLegend());
   apply('banners', renderBanners(h));
   apply('fleet', renderFleet(h));
-  apply('kpis', renderKpis(h, s));
   apply('models', renderModels(h));
   apply('dist', renderDist(h, s, c));
   apply('threads', renderThreads(h));
@@ -6224,7 +6466,7 @@ const ready = (async () => {
 /* Exported for the layout test (tests/test_dashboard.py): the render functions
    are pure string builders, so a DOM stub can measure what they produce. */
 globalThis.RIPPLE = {
-  renderFleet, renderKpis, renderModels, renderDist, renderThreads, renderLog,
+  renderFleet, renderModels, renderDist, renderThreads, renderLog,
   /* Die Naht des Verteilungs-Blocks (#202): der Key und der Hinweis, den er
      bedeutet — als öffentliche Fläche, damit ein Test die Regel nennen kann,
      statt sie im Markup zu suchen. */
@@ -6269,8 +6511,11 @@ globalThis.RIPPLE = {
   replState,
   /* The per-host ledger (#33): the block, the one click behind the admin key and
      the formatters its cells use. */
-  renderLoad, loadReset, loadToggleIdle, loadSetHideIdle, loadDur, loadWhen,
+  renderLoad, loadReset, loadResetAsk, loadToggleIdle, loadSetHideIdle, loadDur, loadWhen,
   loadShare, LOAD_STATES, LOAD_WORK,
+  /* Der Zeitraum des Blocks (#259): die Tabelle der fünf Tokens, der Weg in
+     den Speicher und die Spanne, die in den Unterzeilen steht. */
+  loadSetPeriod, loadPeriodTokens, storedLoadPeriod, LOAD_PERIODS, loadSpanDur,
   /* The delete control of a thread (#35): the click behind the admin key. */
   threadDelete,
   /* Die Quelle eines Threads im Chip (#103): `new` ist die Geburt, nicht das

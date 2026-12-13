@@ -18,11 +18,13 @@ catalog, and each has one job:
   `/config`, render, and patch the DOM every two seconds.
 
 The layout is the one approved in `docs/dashboard-mockup.html`: fleet cards with
-the memory bar, the seven KPIs, the model matrix, the distribution, the thread
-registry and the decision log. Every heading carries a number and none of them
+the memory bar, the model matrix, the distribution, the thread registry and the
+decision log. The fleet's own counters sat as a seven-cell strip under the cards
+until #265; they are the fourth table of block 2.1 now, where they answer for
+the same period as the three tables beside them. Every heading carries a number and none of them
 leaves a gap (issue #19, #25); the numbers are the reading order inside the
 tabs, so each tab counts up and the tabs themselves run 1 → 2 → 3 → 4 → 5:
-`1` fleet with the KPIs, `2` distribution, `2.1` load per host, `3` models,
+`1` fleet, `2` distribution, `2.1` load per host, `3` models,
 `4` threads, `5` last interaction round, `6` operations with `6.1` maintenance
 … `6.6` restart. They are deliberately **not** the numbers of the FA-22 list —
 that list has models second and distribution third, which would count
@@ -259,7 +261,6 @@ SHELL = """<!DOCTYPE html>
         <p class="hint" data-i18n="sec.fleet.hint"></p>
       </div>
       <div class="fleet" id="fleet"></div>
-      <div class="kpis" id="kpis"></div>
     </section>
 
     <!-- 2 Verteilung (issue #73): ein Block **je Modell** — in dieser
@@ -503,7 +504,6 @@ SHELL = """<!DOCTYPE html>
   </section>
 
   <footer>
-    <span>FA-22 · <code>/healthz</code> + <code>/stats</code> + <code>/config</code></span>
     <span data-i18n="foot.source"></span>
     <span data-i18n="foot.readonly"></span>
     <span id="conn" data-i18n="conn.connecting"></span>

@@ -40,6 +40,8 @@ import time
 from datetime import datetime, timedelta, timezone
 
 from ripple import __version__
+from ripple.host_stats import (CROSS_REASON_LEDGER_SHORTER, CROSS_REASON_NO_RANGE,
+                               cross_tolerance, node_range, period_seconds)
 from ripple.placement import routing_level
 from ripple.stats import node_series
 
@@ -104,6 +106,19 @@ PP_B = 970.0
 
 SERIES_BUCKET_S = 5
 SERIES_WINDOW_S = 300
+
+# ── the load block's period (issue #259, picture since #261) ─────────────────
+# The block has one period for all three tables. The picture shows `7 d`
+# selected on an installation that is only ~2.9 h old: `since` is the start of
+# the nominal window, `data_since` the moment the ledger's oldest bucket was
+# written. That is the state the manual describes — the caption reads
+# `7 d · data since 09:12` instead of claiming a week of history — and it is
+# the state issue #269 is about: the node's own count covers the whole week,
+# the ledger covers 2.9 h of it. `window_seconds` is the nominal length of the
+# selected period, not the data it actually holds.
+UPTIME_S = 10569.3
+SAMPLED_S = 10530.0
+LOAD_PERIOD = "7d"
 
 
 def _iso(ts: float) -> str:
@@ -345,6 +360,217 @@ LOCK_NOTE_A32 = (f"{ATLAS32} is locked and resident on {NODE_A}, {NODE_B}: a req
 LOCK_SINCE = "2026-11-19T09:41:00"
 
 
+def _work_sum(rows: list[dict]) -> dict:
+    """The total row of a work table: one column sum, no name to carry.
+
+    The same shape `HostStats._column_sum` builds for `/healthz`: counted
+    fields stay whole numbers, the three second sums are rounded to a
+    millisecond. Every total on the load block comes from here — a typed total
+    beside rows that add up to something else is the failure this avoids.
+    """
+    out: dict[str, float] = {}
+    for row in rows:
+        for key, value in row.items():
+            if key == "name" or isinstance(value, bool):
+                continue
+            if not isinstance(value, (int, float)):
+                continue
+            out[key] = out.get(key, 0) + value
+    return {key: (value if isinstance(value, int) else round(float(value), 3))
+            for key, value in out.items()}
+
+
+def _cross_block(now: float, period: str) -> dict:
+    """`/healthz → load.cross` for `period` — two of the three states (#268/#269).
+
+    The node answers `today`, `7d` and `30d` only, so `15m`, `24h` and `reset`
+    carry no numbers at all: `range: None`, `reason: no_node_range`, an empty
+    `hosts` list and a zeroed `total`. `7d` and `30d` are the node's spans, but
+    this fleet's ledger is only ~2.9 h old (`SAMPLED_S`), so the node's week
+    meets a block that counts 2.9 h of it: `reason: ledger_shorter`, the node's
+    real answer for the whole span beside `coverage_seconds` of
+    `window_seconds`. That is the state the picture shows (issue #269).
+
+    The comparable state is *not* produced here, and that is the point: this
+    fleet is younger than every window it can ask the node about, so its ledger
+    never covers a `7d` or `30d` span. A mature ledger's payload is held by the
+    page's own fixtures (`tests/test_dashboard.py`), and the rule itself lives
+    in `HostStats.cross_view` — the tolerance below is imported from there, so
+    the mock cannot drift from the server it models. Every key the older
+    payload had stays: `hosts`, `total`, `at`, `error`.
+    """
+    window = period_seconds(period)
+    covered = SAMPLED_S
+    spans = {"coverage_seconds": round(min(covered, window), 3),
+             "window_seconds": round(window, 3)}
+    if node_range(period) is None:
+        return {
+            "period": period,
+            "range": None,
+            "comparable": False,
+            "reason": CROSS_REASON_NO_RANGE,
+            "hosts": [],
+            "total": {"requests": 0, "prefill_seconds": 0.0,
+                      "generation_seconds": 0.0},
+            "at": None,
+            "error": None,
+            **spans,
+        }
+    # Der Knoten zählt ein anderes Buch als der Block: eine Anfrage, die vor
+    # der Knotenwahl abgewiesen wurde, steht in ihrer Datenbank und nie im
+    # Buch — deshalb 20 463 gegen 1 284 in `total`. Beide Zahlen sind ehrlich;
+    # die Zeile auf der Seite sagt, dass die Lücke hier fehlende Historie ist
+    # und nicht Verkehr an RIPPLE vorbei (#269).
+    shorter = covered < window - cross_tolerance(period)
+    return {
+        "period": period,
+        "range": node_range(period),
+        "comparable": not shorter,
+        "reason": CROSS_REASON_LEDGER_SHORTER if shorter else None,
+        "hosts": [
+            {"name": NODE_A, "requests": 14_102, "prefill_seconds": 35_360.0,
+             "generation_seconds": 110_432.0},
+            {"name": NODE_B, "requests": 6_361, "prefill_seconds": 49_568.0,
+             "generation_seconds": 65_760.0},
+        ],
+        "total": {"requests": 20_463, "prefill_seconds": 84_928.0,
+                  "generation_seconds": 176_192.0},
+        "at": now - 300,
+        "error": None,
+        **spans,
+    }
+
+
+def _load_block(now: float, period: str = LOAD_PERIOD) -> dict:
+    """`/healthz → load`: one period, three tables, both totals computed.
+
+    The per-node rows are the ledger's cumulative counters as the selected
+    period sees them; the key rows are the same work per client key and the
+    model rows the same work per model (issue #259 moved the model table from
+    the 900 s series onto these rows). All three answer for `period`, so
+    `total`, `keys_total` and `models_total` are the same work seen three ways
+    and are computed, never typed: the rows add up to the host total field by
+    field, which `tests/test_mockup_crops.py` holds.
+    """
+    host_rows = [
+        {"name": NODE_A, "requests": 861, "errors": 10,
+         "prompt_tokens": 2_184_310, "completion_tokens": 184_902,
+         "prefill_seconds": 2140.5, "generation_seconds": 6820.4,
+         "client_seconds": 9012.7, "requests_without_usage": 4,
+         "idle": 4210.0, "loading": 240.0, "prefill": 1180.0,
+         "decode": 4760.0, "mixed": 140.0, "sampled_seconds": SAMPLED_S},
+        {"name": NODE_B, "requests": 423, "errors": 4,
+         "prompt_tokens": 741_208, "completion_tokens": 96_431,
+         "prefill_seconds": 3120.8, "generation_seconds": 4180.2,
+         "client_seconds": 7411.9, "requests_without_usage": 1,
+         "idle": 6120.0, "loading": 0.0, "prefill": 900.0,
+         "decode": 3420.0, "mixed": 90.0, "sampled_seconds": SAMPLED_S},
+    ]
+    # Die Arbeitstabelle ein zweites Mal, je API-Schlüssel (#208). Die
+    # Namen sind die des Schlüsselblatts (§5.7) und nicht neu erfunden:
+    # ein Bild, das Schlüssel zeigt, die es auf der Schlüsselseite nicht
+    # gibt, widerspricht dem nächsten Bild derselben Anleitung.
+    # `None` ist der Aufruf ohne Schlüssel (Loopback, Fingerabdruck); er
+    # steht an seinem sortierten Platz und ist keine Summenzeile.
+    key_rows = [
+        {"name": "manual", "requests": 780, "errors": 9,
+         "prompt_tokens": 1_842_000, "completion_tokens": 176_000,
+         "prefill_seconds": 2900.0, "generation_seconds": 6900.4,
+         "client_seconds": 10240.0, "requests_without_usage": 3},
+        {"name": "ingest", "requests": 412, "errors": 3,
+         "prompt_tokens": 968_000, "completion_tokens": 92_000,
+         "prefill_seconds": 2100.5, "generation_seconds": 3600.2,
+         "client_seconds": 5100.0, "requests_without_usage": 1},
+        {"name": "notebook", "requests": 71, "errors": 1,
+         "prompt_tokens": 98_000, "completion_tokens": 11_000,
+         "prefill_seconds": 200.8, "generation_seconds": 460.0,
+         "client_seconds": 900.0, "requests_without_usage": 1},
+        {"name": None, "requests": 21, "errors": 1,
+         "prompt_tokens": 17_518, "completion_tokens": 2_333,
+         "prefill_seconds": 60.0, "generation_seconds": 40.0,
+         "client_seconds": 184.6, "requests_without_usage": 0},
+    ]
+    # Dieselbe Arbeit, je Modell, über die Knoten summiert (#259) — die dritte
+    # Tabelle des Blocks. Die Zeilen sind die Summe der beiden Knotenspalten
+    # (`requests_by_model`/`tokens_by_model` unten tragen dieselbe Aufteilung),
+    # damit Modelltabelle und Knotentabelle nicht zwei verschiedene Welten
+    # zeigen. Sortiert wie im Server: `requests` absteigend, dann der Name.
+    # `atlas-14b-oQ4e` steht deshalb vor `atlas-9b-oQ4e-mtp`, obwohl die Seite
+    # die Tabelle nach Tokens ordnet.
+    model_rows = [
+        {"name": ATLAS32, "requests": 812, "errors": 8,
+         "prompt_tokens": 1_960_000, "completion_tokens": 192_460,
+         "prefill_seconds": 3760.7, "generation_seconds": 8631.3,
+         "client_seconds": 12830.6, "requests_without_usage": 3},
+        {"name": ATLAS14, "requests": 178, "errors": 3,
+         "prompt_tokens": 419_130, "completion_tokens": 35_562,
+         "prefill_seconds": 447.5, "generation_seconds": 919.5,
+         "client_seconds": 1212.1, "requests_without_usage": 1},
+        {"name": ATLAS9, "requests": 171, "errors": 2,
+         "prompt_tokens": 371_180, "completion_tokens": 31_000,
+         "prefill_seconds": 402.6, "generation_seconds": 780.2,
+         "client_seconds": 1090.4, "requests_without_usage": 1},
+        {"name": LUMEN, "requests": 123, "errors": 1,
+         "prompt_tokens": 175_208, "completion_tokens": 22_311,
+         "prefill_seconds": 650.5, "generation_seconds": 669.6,
+         "client_seconds": 1291.5, "requests_without_usage": 0},
+    ]
+    total = _work_sum(host_rows)
+    # Die eigenen Zähler der Flotte (#265), die vierte Tabelle des Blocks.
+    # `requests` und `errors` kommen aus `total` — genau wie im Server, der sie
+    # aus der Summenzeile kopiert: die Zeile und die Summenzeile derselben Seite
+    # dürfen nicht zwei Zahlen für eine Sache zeigen. Die sechs übrigen sind
+    # Zähler des Prozesses und deshalb getippt; `thread_hits` ist daraus
+    # gerechnet, damit die Zeile in sich stimmt: eine Anfrage mit Sitzungs-Id
+    # trifft einen bestehenden Thread oder legt einen neuen an, und `ONESHOT`
+    # sind die ohne Id — weder Treffer noch neuer Thread.
+    #
+    # Die beiden Absagen sind ein **Teil** von `errors`, keine zweite Summe
+    # daneben (#271): der Proxy zählt jede Antwort >= 400 in `errors_total`,
+    # eine 503 und eine 507 eingeschlossen. Deshalb stehen hier neun 503 und
+    # eine 507 in vierzehn Fehlern — die übrigen vier sind die anderen 4xx/5xx.
+    # `tests/test_mockup_crops.py` hält `errors >= http_503 + http_507` fest,
+    # damit kein künftiger Bild-Lauf diese Verschachtelung wieder verliert.
+    oneshot = 47
+    threads_new = 137
+    fleet = {
+        "requests": total["requests"],
+        "errors": total["errors"],
+        "http_503": 9,
+        "http_507": 1,
+        "thread_hits": total["requests"] - threads_new - oneshot,
+        "threads_new": threads_new,
+        "threads_evicted": 12,
+        "threads_rebind": 23,
+    }
+    return {
+        # The period the page paints the selector from, and the span it names.
+        "period": period,
+        "started_at": round(now - UPTIME_S, 3),
+        "reset_at": None,
+        # `since` is the start of the selected window; `data_since` is where
+        # the ledger actually begins (the process started 2.9 h ago), so the
+        # page prints `7 d · data since …` — a young ledger, not a lost one.
+        "since": round(now - period_seconds(period), 3),
+        "data_since": round(now - SAMPLED_S, 3),
+        "window_seconds": period_seconds(period),
+        "sampled_seconds": SAMPLED_S,
+        "hosts": host_rows,
+        "total": total,
+        # Die vierte Tabelle (#265): acht Zahlen, derselbe Zeitraum wie `total`.
+        "fleet": fleet,
+        "keys": key_rows,
+        "keys_total": _work_sum(key_rows),
+        "models": model_rows,
+        "models_total": _work_sum(model_rows),
+        # Die Gegenprobe (#269): auf `7 d` — dem Zeitraum dieses Bildes — hat
+        # der Knoten die Spanne, das Buch aber nur 2.9 h davon. Die Zeile sagt
+        # das mit beiden Zahlen, statt die beiden Bücher gegeneinander zu
+        # stellen.
+        "cross": _cross_block(now, period),
+    }
+
+
 def healthz(now: float | None = None, commit: str = "0000000",
             dirty: bool = False, date: str | None = None) -> dict:
     """The Fleet tab's whole world: hosts, models, threads, ledger, series.
@@ -373,77 +599,7 @@ def healthz(now: float | None = None, commit: str = "0000000",
         "restart": {"supervised": True, "supervisor": "ai.ripple", "reason": None,
                     "inflight": 0, "hosts": [], "pending": False,
                     "delay_seconds": 1.0},
-        "load": {
-            "started_at": now - 10569.3, "reset_at": None, "since": now - 10569.3,
-            "window_seconds": 10569.3, "sampled_seconds": 10530.0,
-            "hosts": [
-                {"name": NODE_A, "requests": 861, "errors": 2,
-                 "prompt_tokens": 2_184_310, "completion_tokens": 184_902,
-                 "prefill_seconds": 2140.5, "generation_seconds": 6820.4,
-                 "client_seconds": 9012.7, "requests_without_usage": 4,
-                 "idle": 4210.0, "loading": 240.0, "prefill": 1180.0,
-                 "decode": 4760.0, "mixed": 140.0, "sampled_seconds": 10530.0},
-                {"name": NODE_B, "requests": 423, "errors": 1,
-                 "prompt_tokens": 741_208, "completion_tokens": 96_431,
-                 "prefill_seconds": 3120.8, "generation_seconds": 4180.2,
-                 "client_seconds": 7411.9, "requests_without_usage": 1,
-                 "idle": 6120.0, "loading": 0.0, "prefill": 900.0,
-                 "decode": 3420.0, "mixed": 90.0, "sampled_seconds": 10530.0},
-            ],
-            "total": {"requests": 1284, "errors": 3, "prompt_tokens": 2_925_518,
-                      "completion_tokens": 281_333, "prefill_seconds": 5261.3,
-                      "generation_seconds": 11000.6, "client_seconds": 16424.6,
-                      "requests_without_usage": 5, "idle": 10330.0,
-                      "loading": 240.0, "prefill": 2080.0, "decode": 8180.0,
-                      "mixed": 230.0, "sampled_seconds": 21060.0},
-            # Die Arbeitstabelle ein zweites Mal, je API-Schlüssel (#208). Die
-            # Namen sind die des Schlüsselblatts (§5.7) und nicht neu erfunden:
-            # ein Bild, das Schlüssel zeigt, die es auf der Schlüsselseite nicht
-            # gibt, widerspricht dem nächsten Bild derselben Anleitung.
-            # Die Zahlen sind Dokumentation und müssen deshalb aufgehen — die
-            # vier Zeilen addieren sich zeilengenau auf `total` darüber, sonst
-            # zeigte die Tabelle zwei Summen derselben Sache. `None` ist der
-            # Aufruf ohne Schlüssel (Loopback, Fingerabdruck); er steht an
-            # seinem sortierten Platz und ist keine Summenzeile.
-            "keys": [
-                {"name": "manual", "requests": 780, "errors": 2,
-                 "prompt_tokens": 1_842_000, "completion_tokens": 176_000,
-                 "prefill_seconds": 2900.0, "generation_seconds": 6900.4,
-                 "client_seconds": 10240.0, "requests_without_usage": 3},
-                {"name": "ingest", "requests": 412, "errors": 1,
-                 "prompt_tokens": 968_000, "completion_tokens": 92_000,
-                 "prefill_seconds": 2100.5, "generation_seconds": 3600.2,
-                 "client_seconds": 5100.0, "requests_without_usage": 1},
-                {"name": "notebook", "requests": 71, "errors": 0,
-                 "prompt_tokens": 98_000, "completion_tokens": 11_000,
-                 "prefill_seconds": 200.8, "generation_seconds": 460.0,
-                 "client_seconds": 900.0, "requests_without_usage": 1},
-                {"name": None, "requests": 21, "errors": 0,
-                 "prompt_tokens": 17_518, "completion_tokens": 2_333,
-                 "prefill_seconds": 60.0, "generation_seconds": 40.0,
-                 "client_seconds": 184.6, "requests_without_usage": 0},
-            ],
-            # Dieselben Felder ohne `name` — die Summe über die Zeilen.
-            "keys_total": {"requests": 1284, "errors": 3,
-                           "prompt_tokens": 2_925_518,
-                           "completion_tokens": 281_333,
-                           "prefill_seconds": 5261.3,
-                           "generation_seconds": 11000.6,
-                           "client_seconds": 16424.6,
-                           "requests_without_usage": 5},
-            "cross": {
-                "range": "today",
-                "hosts": [
-                    {"name": NODE_A, "requests": 884, "prefill_seconds": 2210.0,
-                     "generation_seconds": 6902.0},
-                    {"name": NODE_B, "requests": 401, "prefill_seconds": 3098.0,
-                     "generation_seconds": 4110.0},
-                ],
-                "total": {"requests": 1285, "prefill_seconds": 5308.0,
-                          "generation_seconds": 11012.0},
-                "at": now - 300, "error": None,
-            },
-        },
+        "load": _load_block(now),
         "capabilities": {"availability": True, "residency": True, "capacity": True,
                          "lifecycle": True, "identity": True, "prefix_cache": True,
                          "eviction_guard": True},

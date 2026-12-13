@@ -3,6 +3,95 @@
 All notable changes to this project. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.0] - 2026-12-13
+
+### Added
+
+- **The statistics reset asks first and names the loss** (issue #270). One mis-click on `löschen`
+  deleted months of ledger: the button sits next to the period selector and fired on the first click.
+  It now opens a confirmation that reads the numbers it is about — *Reset the ledger? This deletes 413
+  requests, 1.47 Mtok prompt and 0.06 Mtok completion tokens recorded over 2 h since 16.11. 11:46 —
+  together with every bucket behind 15m · 24h · 7d · 30d* — and cancelling does nothing at all: no
+  request, no spinner, no re-read. On an empty ledger the sentence says that instead of asking about
+  nothing.
+
+- **One period for the whole load block** (issue #259). The block answered for two spans at once: the
+  two counters above the tables came from the ledger (hours, since a reset), the model table from a
+  900-second series. Measured on a running instance: 9,087 requests / 1.18 G tokens against 7
+  requests / 214 k tokens, a factor of 5,500. The ledger now carries a per-model row and minute/hour
+  buckets, and a selector — `15m · 24h · 7d · 30d · seit Reset` — applies to the node, key, model and
+  fleet tables together. `reset` clears the cumulative row *and* the buckets, and persists
+  immediately. `/healthz` gains `load.period`, `load.data_since` and `load.models[]`; an unknown
+  token is a `400`, not a silent fallback.
+
+- **The fleet counters are the fourth block of §2.1** (issue #265). Requests, errors, 503 and 507
+  refusals, thread hits, threads new, evicted and rebound — the same period as the three tables above,
+  from a bucketed fleet row. The §1 strip that carried five of them, and its two "since start"
+  sentences, are gone; uptime stays in the footer, where a process lifetime belongs.
+
+- **`⌀ tok/s` is a decode rate over the period** (issue #264). The model table's last column is now
+  Σ `completion_tokens` / Σ `generation_seconds`: how fast the model computes while it computes.
+  Idle time does not dilute it, contention from other models on the same node does — that is the
+  honest reading of a shared machine. Below 30 s of generation the cell and the total say `—`; the
+  total is the quotient of the sums, not the sum of the rates (mock fleet: 25.6 against an unweighted
+  33.5). The `~` and `≥` marks and the bucket-age caption went with the old semantics.
+
+- **One declared reason vocabulary** (issue #266). `ripple/reasons.py` holds 33 tokens in three groups
+  — routing, migration, refusal — each with the sentence that defines it, plus the ten tokens that
+  only ever appear in `optimizer_skip` log lines. Every token has a catalog entry in all 16 languages
+  and a row in the manual's table, and a test compares code, catalog and table in both directions, so
+  a new reason cannot arrive as a bare token.
+
+### Changed
+
+- **The fleet band says which of its numbers are inside another** (issue #271). `503` and `507` are
+  counted inside `errors` — every `status >= 400` goes into the same total — and the three cells sat
+  side by side as if they added up. They are labelled `of which 503` / `of which 507`, the errors
+  tooltip says both are part of it, and the manual has the entry it was missing: the causes of a 503
+  (no node offering the model, `no_slot` from a node, a locked model, one switched off or hidden, a
+  fleet momentarily full) and the single cause of a 507. The mock carried ten refusals under three
+  errors; a test now pins `errors ≥ 503 + 507` on the payload.
+- **The `503` tooltip no longer counts to two** (issue #271). It said "503 sums two refusals" while the
+  dispatcher had five ways to answer 503. It names them in four readable groups now and says that the
+  number alone does not tell which.
+
+- **The cross-check asks for the period's own range** (issues #268, #269). The row reads each node's
+  own SQLite and always asked for `today`, whatever period the block showed — while the node knows
+  only `today · 7d · 30d`. It now asks for `7d` or `30d` when the period has an equivalent, and has
+  three states instead of two numbers: comparable, `no_node_range` (the node has no such span) and
+  `ledger_shorter` (the span matches but the ledger does not cover it — the case that made a
+  four-hour ledger sit inside a seven-day window and invite 6 against 20,463). None of the three
+  looks like a failed read.
+- **The reason column's table is complete and counted** (issue #266). The manual claimed twenty-six
+  tokens and listed 27; the second-most-common token in the live buffer — `delta_non_positive`, 56 of
+  200 rows — was in neither. Now 33 rows, and the sentences that admitted bare tokens are gone
+  because they became false.
+- **§2 labels its instantaneous rate `now`** (issue #264), so the same three letters no longer mean
+  two different things on one page.
+- **The footer loses FA-22** (issue #263) — a requirement id belongs in the traceability file, not
+  under the operator's nose — and a node's `role · site` no longer prints a dangling separator when
+  it has no site.
+
+### Fixed
+
+- **A model that is not approved now reads as not approved** (issue #272). Its row was dimmed one
+  step below an ordinary "not loaded" row, which on screen was barely visible; the bold node name
+  carries its own colour rule and stayed white in the middle of a dark row; and the `löschen` button
+  in a thread block sat 4.0 px below the text beside it, because the meta fields were stretched to the
+  button's height and carried their text at the top while the button centred its label. Measured
+  `--fg-3` 5.26:1 against `--fg-4` 3.71:1 on the background, and a text top of 359.7 px against
+  355.7 px. The name follows its row now, and the button shares the line.
+
+- **14 glossaries named a block that no longer exists** (issue #267). The five entries that said "KPI
+  strip" in `cs, el, es, fr, hr, hu, it, pl, pt, ru, sk, sl, tr, zh` now say fleet block — and the
+  footer for uptime — in each language's own words.
+
+### Removed
+
+- The §1 KPI strip and its catalog ids (issue #265), `load.bucket_age` and its 16 catalog entries
+  (issue #264), the hardcoded English cross-check clause (issue #268), and `tests/test_i18n.py`'s
+  second copy of the reason list (issue #266).
+
 ## [0.5.0] - 2026-12-12
 
 ### Added

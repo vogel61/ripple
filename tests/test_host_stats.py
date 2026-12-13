@@ -227,6 +227,22 @@ def test_the_ledger_survives_a_restart(tmp_path):
     assert second.sampled_seconds == 10.0
 
 
+def test_the_cumulative_read_and_a_wide_window_agree_on_one_request():
+    """One delta feeds the counters and both bucket maps (issue #259), so a
+    request counted once is the same request in the cumulative read and in a
+    30-day window. The two only ever differ about the span, never the work."""
+    ledger = HostStats(["A"])
+    ledger.record("A", usage=OMLX_USAGE, client_seconds=0.7, key_name="alice",
+                  model="m1")
+    reset = ledger.snapshot()
+    month = ledger.snapshot(period="30d")
+    for field in WORK:
+        assert month["models_total"][field] == reset["models_total"][field], field
+    assert month["keys"] == reset["keys"]
+    assert month["hosts"] == reset["hosts"]
+    assert month["models"][0]["name"] == "m1"
+
+
 def test_a_missing_or_broken_file_means_zeros_and_one_note(tmp_path, caplog):
     """A first start has no file and a half-written one must not stop the
     service — zeros, and one note per start, not per host.
@@ -531,15 +547,24 @@ async def test_the_sampler_reads_the_node_and_the_cross_check(
     harness.ripple.start_host_stats()
     await wait_until(lambda: stub.state.count("activity") >= 3, timeout=10)
 
-    load = (await harness.healthz())["load"]
+    # The cross-check is only read for a period the node can answer for (#268):
+    # `reset` has no node span, so the page asks for `7d` here.
+    await harness.healthz(period="7d")
+    await wait_until(lambda: "7d" in harness.ripple.host_stats.cross, timeout=10)
+    load = (await harness.healthz(period="7d"))["load"]
     assert load["sampled_seconds"] > 0
     row = load["hosts"][0]
     # Two ticks observed "decode", so the interval between them is decode time.
     assert row["decode"] > 0
     assert row["idle"] == 0.0
-    # The node's own count, read once and labelled with its range.
-    assert load["cross"]["range"] == "today"
-    assert stub.state.usage_ranges == ["today"]
+    # The node's own count, read once and labelled with its range. The test
+    # ledger is seconds old against a 7 d span, so the row is honest about the
+    # coverage instead of inviting a comparison (issue #269).
+    assert load["cross"]["range"] == "7d"
+    assert load["cross"]["comparable"] is False
+    assert load["cross"]["reason"] == "ledger_shorter"
+    assert load["cross"]["coverage_seconds"] < load["cross"]["window_seconds"]
+    assert set(stub.state.usage_ranges) == {"7d"}
     assert load["cross"]["hosts"][0]["requests"] == 431
     assert load["cross"]["hosts"][0]["prefill_seconds"] == pytest.approx(1400.5)
     assert load["cross"]["total"]["generation_seconds"] == pytest.approx(4700.5)
@@ -559,7 +584,9 @@ async def test_a_node_that_refuses_the_activity_call_stays_out(
     harness = await ripple_factory(cfg)
     harness.ripple.start_host_stats()
     await wait_until(lambda: stub.state.count("activity") >= 2, timeout=10)
-    load = (await harness.healthz())["load"]
+    await harness.healthz(period="7d")
+    await wait_until(lambda: "7d" in harness.ripple.host_stats.cross, timeout=10)
+    load = (await harness.healthz(period="7d"))["load"]
     row = load["hosts"][0]
     assert row["idle"] == 0.0 and row["sampled_seconds"] == 0.0
     assert load["cross"]["hosts"][0]["requests"] == 431
@@ -576,11 +603,13 @@ async def test_without_an_admin_key_the_sampler_does_not_even_ask(
     cfg.replication = ReplicationConfig(admin_key="")
     harness = await ripple_factory(cfg)
     harness.ripple.start_host_stats()
-    await wait_until(lambda: harness.ripple.host_stats.cross["error"] is not None,
+    await harness.healthz(period="7d")
+    await wait_until(lambda: "7d" in harness.ripple.host_stats.cross
+                     and harness.ripple.host_stats.cross["7d"]["error"] is not None,
                      timeout=10)
     assert stub.state.count("activity") == 0
     assert stub.state.count("usage") == 0
-    load = (await harness.healthz())["load"]
+    load = (await harness.healthz(period="7d"))["load"]
     assert load["cross"]["error"] == "no oMLX admin key configured"
     assert load["cross"]["hosts"][0]["requests"] == 0
 

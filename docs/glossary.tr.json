@@ -28,7 +28,7 @@
     },
     "Request": {
       "term": "İstek",
-      "body": "API'ye yapılan bir çağrı — bir prompt, bir yanıt, geçmiş tablosunda bir satır. Üç sayaç bu kelimeyi taşır ve farklı şeyleri sayar. KPI şeridindeki `requests total`, işleyicinin başında, herhangi bir düğüm seçilmeden önce artırılır: **gelen** istekleri sayar, her birini bir kez — bir düğümde başarısız olup ikincisinde yeniden denenen istek bir kez sayılır ve hiçbir düğüme ulaşmayan istek (kullanılabilir host yokken 503) yine de sayılır. Bir kartın altbilgisindeki `6 requests`, düğüm başına denemenin içinde artırılır, yani bir **deneme** sayısıdır: yeniden denenen istek iki kez sayılır, gönderildiği her düğüm için bir kez. Defterdeki `RQ`, bir düğümün **yanıtladığı** çağrıları sayar ve yanıt kaydedilirken eklenir. Bu bir thread değildir: thread konuşmadır, istek onun bir turudur, bir thread yüzlerce istek taşır ve tek seferlik bir istek hiç thread taşımaz. `RQ` ile `inflight` yine farklı sorulara yanıt verir: düğümün sayacı başladığından beri neyi yanıtladığı ve şu anda neyin çalıştığı."
+      "body": "API'ye yapılan bir çağrı — bir prompt, bir yanıt, geçmiş tablosunda bir satır. Üç sayaç bu kelimeyi taşır ve farklı şeyleri sayar. Filo bloğundaki `requests total`, işleyicinin başında, herhangi bir düğüm seçilmeden önce artırılır: **gelen** istekleri sayar, her birini bir kez — bir düğümde başarısız olup ikincisinde yeniden denenen istek bir kez sayılır ve hiçbir düğüme ulaşmayan istek (kullanılabilir host yokken 503) yine de sayılır. Bir kartın altbilgisindeki `6 requests`, düğüm başına denemenin içinde artırılır, yani bir **deneme** sayısıdır: yeniden denenen istek iki kez sayılır, gönderildiği her düğüm için bir kez. Defterdeki `RQ`, bir düğümün **yanıtladığı** çağrıları sayar ve yanıt kaydedilirken eklenir. Bu bir thread değildir: thread konuşmadır, istek onun bir turudur, bir thread yüzlerce istek taşır ve tek seferlik bir istek hiç thread taşımaz. `RQ` ile `inflight` yine farklı sorulara yanıt verir: düğümün sayacı başladığından beri neyi yanıtladığı ve şu anda neyin çalıştığı."
     },
     "Token": {
       "term": "Token",
@@ -44,11 +44,11 @@
     },
     "Thread": {
       "term": "Thread",
-      "body": "Bir konuşma; yerleştirmenin ve prefix önbelleğinin birimi. Bir thread, yeniden bağlanana, silinene, TTL'i dolana ya da tahliye edilene kadar tam olarak bir düğümde bir slot tutar. Tahliye dördüncü sondur ve kimsenin istemediği tek sondur: yeni bir konuşma geldiğinde ve düğümde boş slot yoksa RIPPLE yer açmak için en uzun süredir kullanılmayan boştaki threadi düşürür; bu, KPI şeridinde `Threads new` altında `… evicted` satırı olarak sayılır — alternatifi tahliye yokken ölçülmüştü: 24 bitmiş thread, `inflight 0` ve her yeni konuşma `503 no_slot` ile reddediliyordu. Bedeli, o konuşma geri gelirse en fazla bir yeniden prefill'dir. İstemcinin `X-Session-Id` değeriyle (`sid:…`) ya da ilk mesajının bir parmak iziyle (`fp:…`) tanımlanır."
+      "body": "Bir konuşma; yerleştirmenin ve prefix önbelleğinin birimi. Bir thread, yeniden bağlanana, silinene, TTL'i dolana ya da tahliye edilene kadar tam olarak bir düğümde bir slot tutar. Tahliye dördüncü sondur ve kimsenin istemediği tek sondur: yeni bir konuşma geldiğinde ve düğümde boş slot yoksa RIPPLE yer açmak için en uzun süredir kullanılmayan boştaki threadi düşürür; bu, filo bloğunda `Threads new` altında `… evicted` satırı olarak sayılır — alternatifi tahliye yokken ölçülmüştü: 24 bitmiş thread, `inflight 0` ve her yeni konuşma `503 no_slot` ile reddediliyordu. Bedeli, o konuşma geri gelirse en fazla bir yeniden prefill'dir. İstemcinin `X-Session-Id` değeriyle (`sid:…`) ya da ilk mesajının bir parmak iziyle (`fp:…`) tanımlanır."
     },
     "Thread hit": {
       "term": "Thread isabeti",
-      "body": "RIPPLE'ın zaten bildiği bir oturum kimliğiyle gelen ve threadini bulan istek — KPI şeridindeki `Thread hits`, thread bulunduğu anda sayılır. Bir önbellek isabeti değildir: önekin hâlâ sıcak olup olmadığına dair hiçbir şey kontrol edilmez ve az önce başka bir düğüme taşınan ya da önbelleğini düğümün düşürdüğü bir thread de isabet sayılır. Yüksek bir sayı, konuşmaların bir arada kaldığını söyler, prefill'in atlandığını değil."
+      "body": "RIPPLE'ın zaten bildiği bir oturum kimliğiyle gelen ve threadini bulan istek — filo bloğundaki `Thread hits`, thread bulunduğu anda sayılır. Bir önbellek isabeti değildir: önekin hâlâ sıcak olup olmadığına dair hiçbir şey kontrol edilmez ve az önce başka bir düğüme taşınan ya da önbelleğini düğümün düşürdüğü bir thread de isabet sayılır. Yüksek bir sayı, konuşmaların bir arada kaldığını söyler, prefill'in atlandığını değil."
     },
     "Slot": {
       "term": "Slot",
@@ -88,7 +88,7 @@
     },
     "Rebind": {
       "term": "Rebind",
-      "body": "Bir düğümden alınıp diğerine bağlanan thread, KPI şeridinin `rebind` hücresinde sayılır (`threads_rebound`). Tek sayaç, iki olay ve ikisi de rebinddir: dağılımı düzleyen ve loga `rebind thread=… src=… dst=…` yazan sweep'in fiyatlı hamlesi ve gönderilmeden önce yeniden yerleştirilen gelen istek; `migrate thread=… from=… to=…` olarak kaydedilir ve geçmişte `moved` gerekçesiyle görünür. İkisini ayıran, kimin ödediğidir: sweep boştaki bir threadi filonun dengesi için taşır, gelen tur kendini taşır çünkü prefill kalan turlarda kendini öder. Sayaç ikisini ayırmaz — geçmişteki gerekçe ayırır."
+      "body": "Bir düğümden alınıp diğerine bağlanan thread, filo bloğunun `rebind` hücresinde sayılır (`threads_rebound`). Tek sayaç, iki olay ve ikisi de rebinddir: dağılımı düzleyen ve loga `rebind thread=… src=… dst=…` yazan sweep'in fiyatlı hamlesi ve gönderilmeden önce yeniden yerleştirilen gelen istek; `migrate thread=… from=… to=…` olarak kaydedilir ve geçmişte `moved` gerekçesiyle görünür. İkisini ayıran, kimin ödediğidir: sweep boştaki bir threadi filonun dengesi için taşır, gelen tur kendini taşır çünkü prefill kalan turlarda kendini öder. Sayaç ikisini ayırmaz — geçmişteki gerekçe ayırır."
     },
     "Sweep": {
       "term": "Sweep",
@@ -134,13 +134,17 @@
       "term": "Decode",
       "body": "Düğümün tokenları tek tek ürettiği faz — kartlardaki `tok/s` sayısı. Prefill ve decode, yüklü bir modelin yanındaki noktanın yanıp söndüğü iki fazdır."
     },
+    "Period rate (⌀ tok/s)": {
+      "term": "Dönem hızı (⌀ tok/s)",
+      "body": "**Seçilen dönemdeki decode hızı** yük bloğunun model tablosunda: bir model için `Σ completion_tokens / Σ generation_seconds` — kod çözerken ne kadar hızlı kod çözdüğü. Aynı düğümdeki diğer modellerin rekabeti bu saniyelerin içindedir, boşta geçen süre değil; on dakika hızlı olup sonra boşta kalan bir model yavaş model değildir. 30 s üretimin altında hücre `—` gösterir (0,02 s'de iki token gürültüdür, hız değil) ve toplam satırı satır hızlarının toplamı değil, toplamların bölümüdür. Bu, **Node total** (bir düğümün tek bir 5 s aralığındaki verimi) değildir ve dağıtım bloğunun düğüm başına yazdığı hız da değildir: o `now` taşır, çünkü en yeni aralıktır; bu ise pencere üzerinden bir ortalamadır."
+    },
     "Ledger": {
       "term": "Defter",
       "body": "Her makinenin son sıfırlamadan bu yana *ne yaptığının* düğüm başına kaydı: boşta, yükleniyor, prefill, karışık ve decode ayrı saniyeler olarak, artı istekler ve tokenlar. Beş durum `sampled_seconds` değerine toplanır — düğümün o pencerede gerçekten gözlendiği zaman, her on saniyelik tik başlangıcında görülen duruma yazılır — ve bu, yük satırlarındaki her yüzdenin bölenidir: bir durumun payı, saniyelerinin pencerenin duvar saatine değil, `sampled_seconds` değerine bölünmesidir (bkz. **Pencere, başlangıç**). `/stats → host_stats` ve `/healthz → load` içinde yaşar, `~/.ripple/host_stats.json` içinde kalıcıdır ve *Ana makine başına yük* adlı tablodur — **Yükler (hostlar, API, modeller)** bölümündeki üç tablonun ilki. Düğümün işini sayar, RIPPLE'ın kararlarını değil."
     },
     "Uptime": {
       "term": "Çalışma süresi",
-      "body": "RIPPLE sürecinin son başlatmasından bu yana çalışma süresi (`uptime_seconds`), KPI şeridinde yazılır ve yalnızca bir yeniden başlatmayla sıfırlanır — defterin sıfırlanmasıyla değil: **Pencere, başlangıç** defterin kapsadığı aralıktır ve `POST /admin/stats/reset` o pencereyi kaydırırken çalışma süresi saymaya devam eder."
+      "body": "RIPPLE sürecinin son başlatmasından bu yana çalışma süresi (`uptime_seconds`), altbilgide yazılır ve yalnızca bir yeniden başlatmayla sıfırlanır — defterin sıfırlanmasıyla değil: **Pencere, başlangıç** defterin kapsadığı aralıktır ve `POST /admin/stats/reset` o pencereyi kaydırırken çalışma süresi saymaya devam eder."
     },
     "Window, since": {
       "term": "Pencere, başlangıç",
@@ -156,7 +160,7 @@
     },
     "Cross-check": {
       "term": "Karşı kontrol",
-      "body": "Yük bloğunun altındaki ikinci defter: her düğümün kendi SQLite'ından okunan `RQ`, `PTK` ve `CTK` (`GET /admin/api/usage?range=today`), RIPPLE'ın defterinin yanında yazılır ve ona asla eklenmez. Karşılaştırılmak içindir, birleştirilmek değil — fark, RIPPLE'ın yanından geçen trafiktir — ve bilerek bağımsızdır: `POST /admin/stats/reset` RIPPLE'ın defterini sıfırlar ve düğümün tablosunu saymaya bırakır, bu yüzden sıfırlamadan hemen sonra ikisi uyuşmaz ve ikisi de haklıdır."
+      "body": "Yük bloğunun altındaki ikinci defter: her düğümün kendi SQLite'ından okunan `RQ`, `PTK` ve `CTK` (`GET /admin/api/usage?range=7d`, `?range=30d`), RIPPLE'ın defterinin yanında yazılır ve ona asla eklenmez. Karşılaştırılmak içindir, birleştirilmek değil — fark, RIPPLE'ın yanından geçen trafiktir — ve bilerek bağımsızdır: `POST /admin/stats/reset` RIPPLE'ın defterini sıfırlar ve düğümün tablosunu saymaya bırakır, bu yüzden sıfırlamadan hemen sonra ikisi uyuşmaz ve ikisi de haklıdır."
     },
     "Overlay": {
       "term": "Katman",

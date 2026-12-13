@@ -28,7 +28,7 @@
     },
     "Request": {
       "term": "Pedido",
-      "body": "Uma chamada à API — um prompt, uma resposta, uma linha na tabela do histórico. Três contadores levam a palavra e contam coisas diferentes. `requests total` na faixa de KPI é incrementado no início do handler, antes de qualquer nó ser escolhido: conta os pedidos **recebidos**, uma vez cada — um pedido que falha num nó e é repetido num segundo conta uma vez, e um pedido que nunca chegou a um nó (um 503 sem host disponível) conta à mesma. `6 requests` no rodapé de um cartão é incrementado dentro da tentativa por nó, por isso é uma contagem de **tentativas**: um pedido repetido conta duas vezes, uma por cada nó para onde foi enviado. `RQ` no registo conta as chamadas que um nó **respondeu**, somadas quando a resposta é registada. Não é uma thread: uma thread é a conversa, um pedido é um turno dela, uma thread leva centenas de pedidos, e um pedido pontual não leva thread nenhuma. `RQ` e `inflight` continuam a responder a perguntas diferentes: o que o nó respondeu desde que o seu contador começou, e o que está a correr neste momento."
+      "body": "Uma chamada à API — um prompt, uma resposta, uma linha na tabela do histórico. Três contadores levam a palavra e contam coisas diferentes. `requests total` no bloco da frota é incrementado no início do handler, antes de qualquer nó ser escolhido: conta os pedidos **recebidos**, uma vez cada — um pedido que falha num nó e é repetido num segundo conta uma vez, e um pedido que nunca chegou a um nó (um 503 sem host disponível) conta à mesma. `6 requests` no rodapé de um cartão é incrementado dentro da tentativa por nó, por isso é uma contagem de **tentativas**: um pedido repetido conta duas vezes, uma por cada nó para onde foi enviado. `RQ` no registo conta as chamadas que um nó **respondeu**, somadas quando a resposta é registada. Não é uma thread: uma thread é a conversa, um pedido é um turno dela, uma thread leva centenas de pedidos, e um pedido pontual não leva thread nenhuma. `RQ` e `inflight` continuam a responder a perguntas diferentes: o que o nó respondeu desde que o seu contador começou, e o que está a correr neste momento."
     },
     "Token": {
       "term": "Token",
@@ -44,11 +44,11 @@
     },
     "Thread": {
       "term": "Thread",
-      "body": "Uma conversa, a unidade da colocação e da cache de prefixo. Uma thread mantém um slot em exatamente um nó até ser reafetada, eliminada, o seu TTL expirar ou ser expulsa. A expulsão é o quarto final e o único que ninguém pediu: quando chega uma conversa nova e o nó não tem slot livre, a RIPPLE descarta a thread inativa usada há mais tempo para abrir espaço, contada na faixa de KPI sob `Threads new`, como a linha `… evicted` — a alternativa tinha sido medida antes de a expulsão existir: 24 threads terminadas, `inflight 0`, e cada conversa nova recusada com `503 no_slot`. O custo é no máximo um novo prefill se essa conversa voltar. Identificada pelo `X-Session-Id` do cliente (`sid:…`) ou por uma impressão digital da sua primeira mensagem (`fp:…`)."
+      "body": "Uma conversa, a unidade da colocação e da cache de prefixo. Uma thread mantém um slot em exatamente um nó até ser reafetada, eliminada, o seu TTL expirar ou ser expulsa. A expulsão é o quarto final e o único que ninguém pediu: quando chega uma conversa nova e o nó não tem slot livre, a RIPPLE descarta a thread inativa usada há mais tempo para abrir espaço, contada no bloco da frota sob `Threads new`, como a linha `… evicted` — a alternativa tinha sido medida antes de a expulsão existir: 24 threads terminadas, `inflight 0`, e cada conversa nova recusada com `503 no_slot`. O custo é no máximo um novo prefill se essa conversa voltar. Identificada pelo `X-Session-Id` do cliente (`sid:…`) ou por uma impressão digital da sua primeira mensagem (`fp:…`)."
     },
     "Thread hit": {
       "term": "Acerto de thread",
-      "body": "Um pedido que chegou com um id de sessão que a RIPPLE já conhece e que encontrou a sua thread — `Thread hits` na faixa de KPI, contado no momento em que a thread é encontrada. Não é um acerto de cache: nada é verificado sobre se o prefixo ainda está quente, e uma thread que acabou de ser mudada para outro nó, ou cuja cache o nó descartou, conta à mesma como acerto. Um número alto diz que as conversas ficaram juntas, não que o prefill foi saltado."
+      "body": "Um pedido que chegou com um id de sessão que a RIPPLE já conhece e que encontrou a sua thread — `Thread hits` no bloco da frota, contado no momento em que a thread é encontrada. Não é um acerto de cache: nada é verificado sobre se o prefixo ainda está quente, e uma thread que acabou de ser mudada para outro nó, ou cuja cache o nó descartou, conta à mesma como acerto. Um número alto diz que as conversas ficaram juntas, não que o prefill foi saltado."
     },
     "Slot": {
       "term": "Slot",
@@ -88,7 +88,7 @@
     },
     "Rebind": {
       "term": "Rebind",
-      "body": "Uma thread tirada de um nó e associada a outro, contada na célula `rebind` da faixa de KPI (`threads_rebound`). Um contador, dois eventos, e ambos são rebinds: o movimento com preço do sweep, que nivela a distribuição e registra no log `rebind thread=… src=… dst=…`, e um pedido que chega e é recolocado antes do seu envio, registado como `migrate thread=… from=… to=…` e anotado no histórico com motivo `moved`. O que os separa é quem paga: o sweep move uma thread inativa pelo equilíbrio da frota, o turno que chega move-se a si mesmo porque o prefill se paga nos turnos que restam. O contador não os distingue — o motivo no histórico sim."
+      "body": "Uma thread tirada de um nó e associada a outro, contada na célula `rebind` do bloco da frota (`threads_rebound`). Um contador, dois eventos, e ambos são rebinds: o movimento com preço do sweep, que nivela a distribuição e registra no log `rebind thread=… src=… dst=…`, e um pedido que chega e é recolocado antes do seu envio, registado como `migrate thread=… from=… to=…` e anotado no histórico com motivo `moved`. O que os separa é quem paga: o sweep move uma thread inativa pelo equilíbrio da frota, o turno que chega move-se a si mesmo porque o prefill se paga nos turnos que restam. O contador não os distingue — o motivo no histórico sim."
     },
     "Sweep": {
       "term": "Sweep",
@@ -134,13 +134,17 @@
       "term": "Decode",
       "body": "A fase em que o nó produz tokens um a um — o número `tok/s` nos cartões. Prefill e decode são as duas fases pelas quais o ponto ao lado de um modelo carregado pisca."
     },
+    "Period rate (⌀ tok/s)": {
+      "term": "Taxa do período (⌀ tok/s)",
+      "body": "A **taxa de descodificação no período selecionado** na tabela por modelo do bloco de carga: `Σ completion_tokens / Σ generation_seconds` para um modelo — a rapidez com que descodifica enquanto descodifica. A concorrência de outros modelos no mesmo nó está dentro desses segundos, o tempo inativo não; um modelo rápido durante dez minutos e depois inativo não é um modelo lento. Abaixo de 30 s de geração a célula mostra `—` (dois tokens em 0,02 s são ruído, não uma taxa), e a linha de total é o quociente das somas, não a soma das taxas das linhas. Não é o **Node total** (o débito de um nó num único intervalo de 5 s) nem a taxa que o bloco de distribuição imprime por nó: essa leva `now`, porque é o intervalo mais recente, enquanto esta é uma média sobre a janela."
+    },
     "Ledger": {
       "term": "Registo",
       "body": "O registo por nó do que cada máquina *fez* desde o último reinício do registo: inativo, carregamento, prefill, misto e decode como segundos exclusivos, mais pedidos e tokens. Os cinco estados somam `sampled_seconds` — o tempo em que o nó foi realmente observado nessa janela, cada tick de dez segundos debitado ao estado visto no seu início — e esse é o denominador de cada percentagem nas linhas de carga: a quota de um estado são os seus segundos a dividir por `sampled_seconds`, não pelo relógio de parede da janela (ver **Janela, desde**). Vive em `/stats → host_stats` e `/healthz → load`, é persistido em `~/.ripple/host_stats.json`, e é a tabela *Carga por host* — a primeira das três da secção **Cargas (hosts, API, modelos)**. Conta o trabalho do nó, não as decisões da RIPPLE."
     },
     "Uptime": {
       "term": "Tempo de atividade",
-      "body": "O tempo de execução do processo RIPPLE desde o seu último arranque (`uptime_seconds`), impresso na faixa de KPI e limpo apenas por um reinício — não por um reinício do registo: **Janela, desde** é o troço que o registo cobre, e `POST /admin/stats/reset` move essa janela enquanto o tempo de atividade continua a contar."
+      "body": "O tempo de execução do processo RIPPLE desde o seu último arranque (`uptime_seconds`), impresso no rodapé e limpo apenas por um reinício — não por um reinício do registo: **Janela, desde** é o troço que o registo cobre, e `POST /admin/stats/reset` move essa janela enquanto o tempo de atividade continua a contar."
     },
     "Window, since": {
       "term": "Janela, desde",
@@ -156,7 +160,7 @@
     },
     "Cross-check": {
       "term": "Contraprova",
-      "body": "O segundo livro sob o bloco da carga: `RQ`, `PTK` e `CTK` lidos do SQLite de cada nó (`GET /admin/api/usage?range=today`), impressos ao lado do registo da RIPPLE e nunca somados a ele. Está ali para ser comparado, não fundido — a diferença é o tráfego que passou ao lado da RIPPLE — e é deliberadamente independente: `POST /admin/stats/reset` põe a zero o registo da RIPPLE e deixa a tabela do nó a contar, por isso logo após um reinício os dois discordam e ambos têm razão."
+      "body": "O segundo livro sob o bloco da carga: `RQ`, `PTK` e `CTK` lidos do SQLite de cada nó (`GET /admin/api/usage?range=7d`, `?range=30d`), impressos ao lado do registo da RIPPLE e nunca somados a ele. Está ali para ser comparado, não fundido — a diferença é o tráfego que passou ao lado da RIPPLE — e é deliberadamente independente: `POST /admin/stats/reset` põe a zero o registo da RIPPLE e deixa a tabela do nó a contar, por isso logo após um reinício os dois discordam e ambos têm razão."
     },
     "Overlay": {
       "term": "Overlay",

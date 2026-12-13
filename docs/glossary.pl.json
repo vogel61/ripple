@@ -28,7 +28,7 @@
     },
     "Request": {
       "term": "Żądania",
-      "body": "Jedno wywołanie API — jeden prompt, jedna odpowiedź, jeden wiersz w tabeli historii. Trzy liczniki noszą to słowo i liczą różne rzeczy. `requests total` w pasku KPI rośnie na początku handlera, zanim zostanie wybrany jakikolwiek węzeł: liczy **przychodzące** żądania, każde raz — żądanie, które zawiedzie na jednym węźle i zostanie powtórzone na drugim, liczy się raz, a żądanie, które nigdy nie dotarło do węzła (503 bez dostępnego hosta), też się liczy. `6 requests` w stopce karty rośnie wewnątrz próby na węźle, więc to licznik **prób**: powtórzone żądanie liczy się dwa razy, raz na każdy węzeł, do którego je wysłano. `RQ` w rejestrze liczy wywołania, na które węzeł **odpowiedział**, dodawane w chwili zapisania odpowiedzi. To nie wątek: wątek to rozmowa, żądanie to jedna jej tura, jeden wątek niesie setki żądań, a żądanie jednorazowe nie niesie żadnego wątku. `RQ` i `inflight` nadal odpowiadają na różne pytania: co węzeł odpowiedział od początku swojego licznika i co właśnie się dzieje."
+      "body": "Jedno wywołanie API — jeden prompt, jedna odpowiedź, jeden wiersz w tabeli historii. Trzy liczniki noszą to słowo i liczą różne rzeczy. `requests total` w bloku floty rośnie na początku handlera, zanim zostanie wybrany jakikolwiek węzeł: liczy **przychodzące** żądania, każde raz — żądanie, które zawiedzie na jednym węźle i zostanie powtórzone na drugim, liczy się raz, a żądanie, które nigdy nie dotarło do węzła (503 bez dostępnego hosta), też się liczy. `6 requests` w stopce karty rośnie wewnątrz próby na węźle, więc to licznik **prób**: powtórzone żądanie liczy się dwa razy, raz na każdy węzeł, do którego je wysłano. `RQ` w rejestrze liczy wywołania, na które węzeł **odpowiedział**, dodawane w chwili zapisania odpowiedzi. To nie wątek: wątek to rozmowa, żądanie to jedna jej tura, jeden wątek niesie setki żądań, a żądanie jednorazowe nie niesie żadnego wątku. `RQ` i `inflight` nadal odpowiadają na różne pytania: co węzeł odpowiedział od początku swojego licznika i co właśnie się dzieje."
     },
     "Token": {
       "term": "Token",
@@ -44,11 +44,11 @@
     },
     "Thread": {
       "term": "Wątki",
-      "body": "Jedna rozmowa, jednostka rozmieszczania i pamięci podręcznej prefiksu. Wątek trzyma slot na dokładnie jednym węźle, dopóki nie zostanie przypisany ponownie, usunięty, dopóki nie wygaśnie jego TTL albo dopóki nie zostanie wyrugowany. Wyrugowanie to czwarte zakończenie i jedyne, o które nikt nie prosił: gdy przychodzi nowa rozmowa, a węzeł nie ma wolnego slotu, RIPPLE wyrzuca najdawniej użyty bezczynny wątek, by zrobić miejsce, liczone w pasku KPI pod `Threads new` jako wiersz `… evicted` — alternatywę zmierzono, zanim wyrugowanie istniało: 24 skończone wątki, `inflight 0`, i każda nowa rozmowa odrzucona z `503 no_slot`. Koszt to najwyżej jeden nowy prefill, jeśli ta rozmowa wróci. Rozpoznawany po `X-Session-Id` klienta (`sid:…`) albo po odcisku jego pierwszej wiadomości (`fp:…`)."
+      "body": "Jedna rozmowa, jednostka rozmieszczania i pamięci podręcznej prefiksu. Wątek trzyma slot na dokładnie jednym węźle, dopóki nie zostanie przypisany ponownie, usunięty, dopóki nie wygaśnie jego TTL albo dopóki nie zostanie wyrugowany. Wyrugowanie to czwarte zakończenie i jedyne, o które nikt nie prosił: gdy przychodzi nowa rozmowa, a węzeł nie ma wolnego slotu, RIPPLE wyrzuca najdawniej użyty bezczynny wątek, by zrobić miejsce, liczone w bloku floty pod `Threads new` jako wiersz `… evicted` — alternatywę zmierzono, zanim wyrugowanie istniało: 24 skończone wątki, `inflight 0`, i każda nowa rozmowa odrzucona z `503 no_slot`. Koszt to najwyżej jeden nowy prefill, jeśli ta rozmowa wróci. Rozpoznawany po `X-Session-Id` klienta (`sid:…`) albo po odcisku jego pierwszej wiadomości (`fp:…`)."
     },
     "Thread hit": {
       "term": "Trafienie wątku",
-      "body": "Żądanie, które przyszło z identyfikatorem sesji, który RIPPLE już zna, i znalazło swój wątek — `Thread hits` w pasku KPI, liczone w chwili znalezienia wątku. To nie trafienie pamięci podręcznej: nic nie sprawdza, czy prefiks jest jeszcze ciepły, a wątek, który właśnie przeniesiono na inny węzeł albo któremu węzeł wyrzucił pamięć podręczną, nadal liczy się jako trafienie. Wysoka liczba mówi, że rozmowy zostały razem, a nie że pominięto prefill."
+      "body": "Żądanie, które przyszło z identyfikatorem sesji, który RIPPLE już zna, i znalazło swój wątek — `Thread hits` w bloku floty, liczone w chwili znalezienia wątku. To nie trafienie pamięci podręcznej: nic nie sprawdza, czy prefiks jest jeszcze ciepły, a wątek, który właśnie przeniesiono na inny węzeł albo któremu węzeł wyrzucił pamięć podręczną, nadal liczy się jako trafienie. Wysoka liczba mówi, że rozmowy zostały razem, a nie że pominięto prefill."
     },
     "Slot": {
       "term": "Slot",
@@ -88,7 +88,7 @@
     },
     "Rebind": {
       "term": "Przypisz ponownie",
-      "body": "Wątek odebrany jednemu węzłowi i przypisany do innego, liczony w komórce `rebind` paska KPI (`threads_rebound`). Jeden licznik, dwa zdarzenia, i oba są przypisaniem ponownym: wyceniony ruch sweepu, który wyrównuje rozkład i loguje `rebind thread=… src=… dst=…`, oraz nadchodzące żądanie, które zostaje przeniesione przed wysłaniem, logowane jako `migrate thread=… from=… to=…` i zapisane w historii z powodem `moved`. Różni je to, kto płaci: sweep przenosi bezczynny wątek dla równowagi floty, nadchodząca tura przenosi się sama, bo jej prefill zwraca się w pozostałych turach. Licznik ich nie rozróżnia — powód w historii tak."
+      "body": "Wątek odebrany jednemu węzłowi i przypisany do innego, liczony w komórce `rebind` bloku floty (`threads_rebound`). Jeden licznik, dwa zdarzenia, i oba są przypisaniem ponownym: wyceniony ruch sweepu, który wyrównuje rozkład i loguje `rebind thread=… src=… dst=…`, oraz nadchodzące żądanie, które zostaje przeniesione przed wysłaniem, logowane jako `migrate thread=… from=… to=…` i zapisane w historii z powodem `moved`. Różni je to, kto płaci: sweep przenosi bezczynny wątek dla równowagi floty, nadchodząca tura przenosi się sama, bo jej prefill zwraca się w pozostałych turach. Licznik ich nie rozróżnia — powód w historii tak."
     },
     "Sweep": {
       "term": "Sweep",
@@ -134,13 +134,17 @@
       "term": "decode",
       "body": "Faza, w której węzeł produkuje tokeny jeden po drugim — liczba `tok/s` na kartach. Prefill i decode to dwie fazy, dla których miga kropka obok wczytanego modelu."
     },
+    "Period rate (⌀ tok/s)": {
+      "term": "Szybkość w okresie (⌀ tok/s)",
+      "body": "**Szybkość dekodowania w wybranym okresie** w tabeli według modeli bloku obciążenia: `Σ completion_tokens / Σ generation_seconds` dla jednego modelu — jak szybko dekoduje, dopóki dekoduje. Rywalizacja innych modeli na tym samym węźle mieści się w tych sekundach, bezczynność nie; model, który był szybki przez dziesięć minut, a potem bezczynny, nie jest wolnym modelem. Poniżej 30 s generowania komórka pokazuje `—` (dwa tokeny w 0,02 s to szum, nie szybkość), a wiersz sumy jest ilorazem sum, nie sumą szybkości wierszy. To nie jest **Node total** (przepustowość węzła w jednym interwale 5 s) ani szybkość, którą blok rozkładu drukuje dla każdego węzła: ta nosi `now`, bo to najnowszy interwał, podczas gdy ta jest średnią z okna."
+    },
     "Ledger": {
       "term": "Rejestr",
       "body": "Zapis na węzeł tego, co każda maszyna *zrobiła* od ostatniego zerowania: bezczynność, wczytywanie, prefill, mieszany i decode jako wyłączne sekundy, plus żądania i tokeny. Pięć stanów sumuje się do `sampled_seconds` — czasu, w którym węzeł był w tym oknie faktycznie obserwowany, przy czym każdy dziesięciosekundowy takt zalicza się do stanu widzianego na jego początku — i to jest mianownik każdego procentu w wierszach obciążenia: udział stanu to jego sekundy podzielone przez `sampled_seconds`, a nie przez zegar ścienny okna (zob. **Okno, od**). Żyje w `/stats → host_stats` i `/healthz → load`, jest zapisywany w `~/.ripple/host_stats.json` i to jest tabela *Obciążenie na host* — pierwsza z trzech w sekcji **Obciążenia (hosty, API, modele)**. Liczy pracę węzła, nie decyzje RIPPLE."
     },
     "Uptime": {
       "term": "Czas działania",
-      "body": "Czas działania procesu RIPPLE od ostatniego startu (`uptime_seconds`), wypisany w pasku KPI i zerowany tylko restartem — nie zerowaniem rejestru: **Okno, od** to odcinek, który rejestr obejmuje, a `POST /admin/stats/reset` przesuwa to okno, podczas gdy czas działania liczy dalej."
+      "body": "Czas działania procesu RIPPLE od ostatniego startu (`uptime_seconds`), wypisany w stopce i zerowany tylko restartem — nie zerowaniem rejestru: **Okno, od** to odcinek, który rejestr obejmuje, a `POST /admin/stats/reset` przesuwa to okno, podczas gdy czas działania liczy dalej."
     },
     "Window, since": {
       "term": "Okno, od",
@@ -156,7 +160,7 @@
     },
     "Cross-check": {
       "term": "Kontrola krzyżowa",
-      "body": "Druga księga pod blokiem Obciążenie: `RQ`, `PTK` i `CTK` czytane z własnego SQLite każdego węzła (`GET /admin/api/usage?range=today`), wypisane obok rejestru RIPPLE i nigdy do niego nie dodawane. Jest do porównania, nie do łączenia — różnica to ruch, który przeszedł obok RIPPLE — i jest celowo niezależna: `POST /admin/stats/reset` zeruje rejestr RIPPLE, a tabelę węzła zostawia liczącą, więc zaraz po zerowaniu te dwie się nie zgadzają i obie mają rację."
+      "body": "Druga księga pod blokiem Obciążenie: `RQ`, `PTK` i `CTK` czytane z własnego SQLite każdego węzła (`GET /admin/api/usage?range=7d`, `?range=30d`), wypisane obok rejestru RIPPLE i nigdy do niego nie dodawane. Jest do porównania, nie do łączenia — różnica to ruch, który przeszedł obok RIPPLE — i jest celowo niezależna: `POST /admin/stats/reset` zeruje rejestr RIPPLE, a tabelę węzła zostawia liczącą, więc zaraz po zerowaniu te dwie się nie zgadzają i obie mają rację."
     },
     "Overlay": {
       "term": "Overlay",

@@ -159,6 +159,13 @@ DEEPSEEK = "DeepSeek-V4.1-Flash-1017-oQ4e-mtp"
 # so the page starts with an offset of zero and a test can move one side alone.
 FROZEN = 1_763_000_000.0
 
+# The three requests of one tick, named once instead of in every test that
+# counts them. `/healthz` carries the load block's period since #259, but not
+# for its default: absent means `reset` (the ledger's own span), so the tick's
+# first path is still the plain one.
+HEALTH = "GET /healthz"
+TICK = [HEALTH, "GET /stats", "GET /config"]
+
 # A load in progress (issue #34): started 60 s ago, 202 s estimated, so 142 s
 # are left — the figure the issue prints as a deadline.
 LOADING = {
@@ -184,7 +191,13 @@ def _healthz() -> dict:
         # The per-host ledger (issue #33). The five states of each row add up to
         # that row's `sampled_seconds` — that is the property the block claims,
         # so the fixture has to satisfy it or the rendered shares would lie.
+        # Since #259 the block carries one period for all three tables: the
+        # server echoes the applied token in `load.period`, says since when any
+        # bucket can answer (`load.data_since`) and sums the per-model ledger in
+        # `load.models` / `load.models_total`. The base fixture is the ledger's
+        # own span — the default of the selector.
         "load": {
+            "period": "reset", "data_since": 1_763_290_000.0,
             "started_at": 1_763_250_000.0, "reset_at": 1_763_290_000.0,
             "since": 1_763_290_000.0, "window_seconds": 7200.0,
             "sampled_seconds": 7140.0,
@@ -235,17 +248,53 @@ def _healthz() -> dict:
                            "generation_seconds": 5802.3,
                            "client_seconds": 13000.7,
                            "requests_without_usage": 3},
+            # The ledger per model (#259): the same row shape as a key row,
+            # summed over the nodes by the server. The two nodes' token series
+            # (1 512 340 + 640 120, 197 519) is the same work, so the numbers
+            # the table showed before #259 stay the same — only the source and
+            # the span changed. `models_total` is the server's own sum, like
+            # `keys_total` above.
+            "models": [
+                {"name": DEEPSEEK, "requests": 151, "errors": 1,
+                 "prompt_tokens": 1_900_000, "completion_tokens": 252_460,
+                 "prefill_seconds": 2400.0, "generation_seconds": 5100.0,
+                 "client_seconds": 9000.0, "requests_without_usage": 2},
+                {"name": "Qwen3.5-9B-oQ4e-mtp", "requests": 56, "errors": 0,
+                 "prompt_tokens": 180_000, "completion_tokens": 17_519,
+                 "prefill_seconds": 600.0, "generation_seconds": 1200.0,
+                 "client_seconds": 3000.0, "requests_without_usage": 1},
+            ],
+            "models_total": {"requests": 207, "errors": 1,
+                             "prompt_tokens": 2_080_000,
+                             "completion_tokens": 269_979,
+                             "prefill_seconds": 3000.0,
+                             "generation_seconds": 6300.0,
+                             "client_seconds": 12000.0,
+                             "requests_without_usage": 3},
+            # The fleet's own counters (issue #265): the eight numbers of the
+            # fourth table, for the same span as `total`. `requests` and
+            # `errors` are the ledger's numbers, not a second count — the
+            # server copies them from `total`, and this fixture keeps the
+            # invariant so the block cannot show two sums for one thing.
+            # Since #271 the two refusals are a **part** of `errors`, so the
+            # two errors here are one 503 and one 507 — never more than the
+            # error count, or the picture would contradict the proxy.
+            "fleet": {"requests": 413, "errors": 2, "http_503": 1,
+                      "http_507": 1, "thread_hits": 351, "threads_new": 59,
+                      "threads_evicted": 4, "threads_rebind": 7},
+            # Die Gegenprobe (#268): der Knoten kennt nur `today`, `7d` und
+            # `30d`. Der Block steht hier auf `reset` — dafür hat der Knoten
+            # keine Spanne, also sagt `reason` das, statt eine Zahl zu liefern,
+            # die wie der Zähler des Blocks aussieht.
             "cross": {
-                "range": "today",
-                "hosts": [
-                    {"name": "alpha", "requests": 431, "prefill_seconds": 1400.0,
-                     "generation_seconds": 4700.0},
-                    {"name": "beta", "requests": 98, "prefill_seconds": 4500.0,
-                     "generation_seconds": 1200.0},
-                ],
-                "total": {"requests": 529, "prefill_seconds": 5900.0,
-                          "generation_seconds": 5900.0},
-                "at": 1_763_292_000.0, "error": None,
+                "period": "reset",
+                "range": None,
+                "comparable": False,
+                "reason": "no_node_range",
+                "hosts": [],
+                "total": {"requests": 0, "prefill_seconds": 0.0,
+                          "generation_seconds": 0.0},
+                "at": None, "error": None,
             },
         },
         "capabilities": {"availability": True, "residency": True, "capacity": True,
@@ -900,6 +949,22 @@ def test_the_page_cannot_reload_or_navigate_itself(page, js):
     assert "setInterval(tick, 2000)" in js
 
 
+def test_the_footer_does_not_show_the_requirement_number(page):
+    """#263: the footer carried `FA-22 · /healthz + /stats + /config`.
+
+    FA-22 is the id of a requirement in `docs/requirements.md`, not a word the
+    manual defines — the operator read a code the page never explains. The
+    three paths stay reachable by typing them; the badge is gone.
+    """
+    foot = page[page.index("<footer>"):page.index("</footer>")]
+    assert "FA-22" not in foot, foot
+    assert "/healthz" not in foot and "/stats" not in foot
+    # the spans the footer keeps — the build, the read-only promise, the socket
+    for attr in ('data-i18n="foot.source"', 'data-i18n="foot.readonly"',
+                 'id="conn"'):
+        assert attr in foot, attr
+
+
 def _numbered_headings(page: str) -> list[tuple[str, str]]:
     """(number, message id) of every numbered heading, in document order.
 
@@ -988,14 +1053,14 @@ def test_the_shell_holds_every_container_the_design_needs(page):
     """Every container the render functions write into exists, and each one sits
     in exactly one tab panel (#56): a container outside a panel would be visible
     on every tab, one in two panels would be rendered twice."""
-    for anchor in ('id="legend"', 'id="banners"', 'id="fleet"', 'id="kpis"',
+    for anchor in ('id="legend"', 'id="banners"', 'id="fleet"',
                    'id="models"', 'id="dist"', 'id="threads"', 'id="log"',
                    'id="params"', 'id="calibPanel"', 'id="maintPanel"',
                    'id="policyPanel"', 'id="replPanel"', 'id="restartPanel"',
                    'id="load"'):
         assert anchor in page, anchor
     panels = page.split('<section class="tab-panel"')[1:]
-    for cid in ("legend", "fleet", "kpis", "models", "dist", "threads", "load",
+    for cid in ("legend", "fleet", "models", "dist", "threads", "load",
                 "log", "params", "calibPanel", "maintPanel", "policyPanel",
                 "replPanel", "restartPanel"):
         hits = [i for i, chunk in enumerate(panels) if 'id="%s"' % cid in chunk]
@@ -1401,7 +1466,7 @@ def test_the_distribution_blocks_stand_side_by_side(css):
         css, "#dist > .dist-block:only-child:not(.dist-solo)")
     assert "grid-column:1/-1" in _rule(css, "#dist > .dist-solo")
     assert ".split" not in css
-    # the stacking breakpoint lives in the 900 px media query, with the KPIs
+    # the stacking breakpoint lives in the 900 px media query, with the cards
     narrow = css.split("@media (max-width:900px)")[1].split("@media")[0]
     assert "#dist{grid-template-columns:minmax(0,1fr)}" in narrow
     # the width override that `max-content` needed there is gone with it
@@ -1879,6 +1944,38 @@ def test_the_fleet_card_says_nothing_about_a_site_that_is_not_declared(rendered)
     """No `sites:` block, no hint: the old free string is not a claim (issue #67)."""
     fleet = rendered["parts"]["fleet"]
     assert 'class="site-warn"' not in fleet
+
+
+def _role_span(card: str) -> str | None:
+    """The text of the card's `role` span, or None when the card has none."""
+    found = re.search(r'<span class="role">(.*?)</span>', card, re.S)
+    return found.group(1) if found else None
+
+
+def test_a_host_with_a_site_reads_role_and_site(rendered):
+    """The separator is the promise of a second half: `entry · SA` (#263)."""
+    card = _card(rendered["parts"]["fleet"], "alpha")
+    assert _role_span(card) == "entry · SA"
+
+
+@pytest.mark.parametrize("empty", ["", None])
+def test_a_host_without_a_site_reads_only_the_role(tmp_path, empty):
+    """#263: a host with no `site:` in `config.yaml` (alpha) read `ENTRY · `.
+
+    The card still says what the host is, and the class stays for the style
+    sheet — only the dangling separator is gone. `""` is what the server sends
+    today; `None` is the other way an absent site arrives.
+    """
+    data = _stub_fixture()
+    for host in data["healthz"]["hosts"]:
+        if host["name"] == "alpha":
+            host["site"] = empty
+    out = _run_stub(tmp_path, data)
+
+    card = _card(out["parts"]["fleet"], "alpha")
+    span = _role_span(card)
+    assert span == "entry", card[:600]
+    assert "·" not in span
 
 
 def test_a_contradicted_site_is_a_hint_on_the_fleet_card(tmp_path):
@@ -2512,13 +2609,13 @@ def test_every_number_in_the_decision_log_has_a_source(rendered):
 
 
 def test_no_number_on_the_page_lacks_a_tooltip(rendered):
-    for part in ("fleet", "kpis", "models", "dist", "threads", "load", "log",
+    for part in ("fleet", "models", "dist", "threads", "load", "log",
                  "fleet_admin", "fleet_maintenance", "fleet_drained"):
         assert _bare_numbers(rendered["parts"][part]) == [], part
 
 
 def test_every_tooltip_names_its_source(rendered):
-    for part in ("fleet", "kpis", "models", "dist", "threads", "load", "log",
+    for part in ("fleet", "models", "dist", "threads", "load", "log",
                  "fleet_admin", "fleet_maintenance", "fleet_drained"):
         for tip in re.findall(r'data-tip="([^"]*)"', rendered["parts"][part]):
             assert "Source:" in tip, (part, tip[:80])
@@ -3909,7 +4006,7 @@ def test_a_rule_without_a_table_row_is_listed_with_the_same_control(policy_run):
 def test_the_rule_without_a_row_is_read_once_and_not_in_the_two_second_tick(policy_run):
     """Three requests per tick, as before. The admin view is read when it can be
     seen — one request per node — and a tick without a change adds nothing."""
-    tick = ["GET /healthz", "GET /stats", "GET /config"]
+    tick = TICK
     assert policy_run["load_requests"] == tick          # the page load
     assert policy_run["tick_requests"] == tick          # with a key
     assert policy_run["tick_after_read"] == tick
@@ -3931,14 +4028,14 @@ def test_in_betrieb_on_a_rule_without_a_row_sets_it_and_the_list_follows(policy_
     the pair is back in service."""
     assert policy_run["change_requests"] == [
         "POST /admin/nodes/alpha/models/" + GHOST + "?level=in_service",
-        "GET /healthz", "GET /stats", "GET /config",     # the tick that follows
+        HEALTH, "GET /stats", "GET /config",     # the tick that follows
         "GET /admin/nodes/alpha/models",                 # ... and its one re-read
         "GET /admin/nodes/beta/models",
     ]
     # the row is gone; the notice above it still names what was cleared
     assert 'data-model="%s"' % GHOST not in policy_run["panel_after_change"]
     assert "no rule without a row" in policy_run["panel_after_change"]
-    assert policy_run["tick_after_change"] == ["GET /healthz", "GET /stats", "GET /config"]
+    assert policy_run["tick_after_change"] == TICK
 
 
 def test_the_betrieb_block_says_where_the_rules_come_from(page, js):
@@ -4407,7 +4504,7 @@ def test_the_page_derives_no_phase_of_its_own(js):
     only source, and the 2 s tick still asks for the same three endpoints."""
     assert "phase.' + ph" in js                       # the phase text is a catalog id
     assert "setInterval(tick, 2000)" in js
-    assert js.count("fetch('/healthz')") == 1
+    assert js.count("fetch('/healthz'") == 1        # one pull, with or without ?period=
     assert js.count("fetch('/stats')") == 1
     assert js.count("fetch('/config')") == 1
 
@@ -5143,7 +5240,9 @@ def test_only_an_unapproved_row_is_the_quiet_grey(host_cell, css):
     """#257: amber is `cold`'s colour and means a load could still happen.
 
     "Not approved" is the opposite: nothing will happen. That row — and only
-    that one — takes the `off` class, the stylesheet dims it to `--fg-3`, and
+    that one — takes the `off` class, the stylesheet dims it to `--fg-4` (one step
+    below `--fg-3`, because the difference to an ordinary dimmed row was barely
+    visible on screen), and
     the rule stands after `tr.dim` so that a row which is both is the quieter of
     the two. `disabled` and `hidden` are decisions about an approved model, so
     they keep the ordinary dimming.
@@ -5163,11 +5262,17 @@ def test_only_an_unapproved_row_is_the_quiet_grey(host_cell, css):
     # a row that is only not loaded keeps its own dimming and no `off`
     assert _classes(COLD_FITS).split() == ["group-start", "dim"]
     rule = _rule(css, "tr.off td")
-    assert "color:var(--fg-3)" in rule
+    assert "color:var(--fg-4)" in rule
     assert "var(--warn" not in rule and "var(--maint" not in rule
     # the ordering: `tr.off` is written after `tr.dim`, and dims the model cell too
     assert css.index("tr.dim td{") < css.index("tr.off td{")
-    assert "color:var(--fg-3)" in _rule(css, "tr.off .model-cell")
+    assert "color:var(--fg-4)" in _rule(css, "tr.off .model-cell")
+    # the model name goes with the row: bold and dark is what sets the block apart
+    assert "color:var(--fg-4)" in _rule(css, "tr.off .model-name")
+    # and so does the node name — it carries its own colour further down the sheet
+    # (`.node-name{color:var(--fg)}`), which used to win over the row's dimming
+    assert "color:var(--fg-4)" in _rule(css, "tr.off .node-name")
+    assert "color:var(--fg-2)" in _rule(css, "tr.dim .node-name")
 
 
 def test_the_manual_names_the_four_states():
@@ -5385,7 +5490,7 @@ def test_the_lock_costs_the_tick_no_request(lock_run):
     """The padlock state comes from /healthz, so it is paid for already: a plain
     tick is still exactly `/healthz`, `/stats`, `/config` — with a key, with a
     lock set, and after a click."""
-    tick = ["GET /healthz", "GET /stats", "GET /config"]
+    tick = TICK
     assert lock_run["load_requests"] == tick
     assert lock_run["tick_requests"] == tick
     assert lock_run["models_locked_tick"] == lock_run["models_locked"]
@@ -5840,7 +5945,7 @@ def test_the_click_saves_the_lock_and_says_it_does_not_work(feasible_run):
 def test_the_warn_state_costs_the_tick_no_request(feasible_run):
     """The feasibility is read once at start and refreshed by a click's answer —
     the 2 s tick stays at its three endpoints."""
-    assert feasible_run["tick_requests"] == ["GET /healthz", "GET /stats", "GET /config"]
+    assert feasible_run["tick_requests"] == TICK
 
 
 def test_every_warn_word_comes_from_the_catalog(feasible_run, js):
@@ -6197,7 +6302,7 @@ def test_the_restart_control_costs_the_tick_no_request(restart_run):
     """The state is in `/healthz`, so the control is paid for already: a plain
     tick is still exactly `/healthz`, `/stats`, `/config`, and the page never
     asks `GET /admin/restart` — the harness throws if it does."""
-    tick = ["GET /healthz", "GET /stats", "GET /config"]
+    tick = TICK
     assert restart_run["boot_requests"] == tick
     assert restart_run["tick_requests"] == tick
     assert restart_run["tick_after"] == tick
@@ -6271,8 +6376,8 @@ def test_a_click_asks_first_and_costs_exactly_one_post(restart_run):
     assert restart_run["accept_requests"] == [
         "POST /admin/restart",
         # then the wait: probes only, then one ordinary tick
-        "GET /healthz", "GET /healthz", "GET /healthz",
-        "GET /healthz", "GET /stats", "GET /config",
+        HEALTH, HEALTH, HEALTH,
+        HEALTH, "GET /stats", "GET /config",
     ]
 
 
@@ -7436,27 +7541,56 @@ def test_every_node_gets_a_bar_and_the_total_a_third(rendered):
     assert [row["total"] for row in rows] == [False, False, True]
 
 
-def test_the_load_table_counts_the_tokens_of_every_request(tmp_path):
-    """#240: the `Tokens` column reads `tokens_by_model`, not `work_by_model`.
+def test_the_model_table_reads_the_ledger_per_model(tmp_path):
+    """#259: `RQ` and `Tokens` read `load.models[]`, not the node series.
 
-    The utility series holds only embedding and rerank answers — that is what the
-    work share weighs. The load table lists the chat models, so on the operator's
-    fleet every row stood at `—` while the requests beside it were counted. Here
-    the utility series is empty and the token series has a number: the cell must
-    show the number.
+    Before #259 the table summed `hosts[].requests_by_model` and
+    `hosts[].tokens_by_model` over the 900 s series while the two tables above
+    it showed the ledger since the last reset — two spans in one block. Here the
+    node series says one thing and the ledger another: the table must show the
+    ledger, and its cell must name that source.
     """
     data = _stub_fixture()
     for host in data["healthz"]["hosts"]:
-        host["work_by_model"] = {}                      # no utility work at all
-        host["tokens_by_model"] = {DEEPSEEK: 2_500_000}
+        host["requests_by_model"] = {DEEPSEEK: 999}       # the old, windowed count
+        host["tokens_by_model"] = {DEEPSEEK: 2_500_000}   # … and its tokens
+    data["healthz"]["load"]["models"] = [
+        {"name": DEEPSEEK, "requests": 12, "errors": 0,
+         "prompt_tokens": 700_000, "completion_tokens": 300_000,
+         "prefill_seconds": 1.0, "generation_seconds": 2.0,
+         "client_seconds": 3.0, "requests_without_usage": 0},
+    ]
+    data["healthz"]["load"]["models_total"] = {
+        "requests": 12, "errors": 0, "prompt_tokens": 700_000,
+        "completion_tokens": 300_000, "prefill_seconds": 1.0,
+        "generation_seconds": 2.0, "client_seconds": 3.0,
+        "requests_without_usage": 0}
     out = _run_stub(tmp_path, data)["parts"]["load"]
     table = out.split('class="load-work load-models"')[1]
     first = table.split("<tbody>")[1].split("</tr>")[0]
-    # 2 x 2 500 000 over the two nodes, in Mtok
-    assert "5.00" in first, first
-    # and the cell names the series it reads, not the utility one
-    assert "hosts[].tokens_by_model" in first
-    assert "hosts[].work_by_model" not in first
+    assert ">12<" in first, first                       # not 999 + 999
+    assert "1.00" in first, first                       # 1 000 000 tokens
+    # and the cell names the ledger, not the node series
+    assert "load.models[]" in first
+    assert "tokens_by_model" not in first
+
+
+def test_the_model_total_row_is_the_servers_own_sum(tmp_path):
+    """`load.models_total` is read, like `keys_total` — the page does not add up
+    what the server has already added. The rate column is the quotient of the
+    server's two column sums (completion / generation), so it agrees with the
+    rows without the page adding rates."""
+    data = _stub_fixture()
+    data["healthz"]["load"]["models_total"] = {
+        "requests": 208, "errors": 0, "prompt_tokens": 2_080_000,
+        "completion_tokens": 269_979, "prefill_seconds": 1.0,
+        "generation_seconds": 2.0, "client_seconds": 3.0,
+        "requests_without_usage": 0}
+    out = _run_stub(tmp_path, data)
+    total = _model_table(out["parts"]["load"]).body[-1]
+    assert total[0]["text"] == _en()["load.total"]
+    assert total[1]["text"] == "208"
+    assert "2.35" in total[2]["text"]
 
 
 def test_the_five_states_are_a_partition_of_the_window(rendered):
@@ -7602,7 +7736,7 @@ def test_the_load_block_says_since_when_and_how_long(rendered):
     above are unreadable — 4 h of idle means nothing without the window."""
     markup = rendered["parts"]["load"]
     assert _en()["load.since"].split("{")[0] in markup
-    assert "2.0 h" in markup          # window_seconds 7200
+    assert "2 h" in markup            # window_seconds 7200
 
 
 def test_without_the_admin_key_the_reset_control_is_off_and_says_why(rendered):
@@ -7622,18 +7756,107 @@ def test_requests_without_a_split_are_named_instead_of_dropped(rendered):
     assert _en()["load.no_usage"].replace("{n}", "3") in markup
 
 
-def test_the_cross_check_names_its_range_and_the_nodes_own_numbers(rendered):
-    """`range=today` is the node's own SQLite count, shown beside RIPPLE's ledger.
-    The gap between the two is the traffic that went past RIPPLE."""
+def test_the_cross_check_says_why_it_cannot_be_compared_in_this_period(rendered):
+    """#268: `reset` has no node span, so the row must not print a number.
+
+    The node answers `today`, `7d` and `30d` only; `today` begins at midnight
+    and is neither rolling nor the reset instant. For `15m`, `24h` and `reset`
+    there is nothing to compare — one sentence, and no figure that could be
+    read as the block's own counter.
+    """
     markup = rendered["parts"]["load"]
-    assert _en()["load.cross"].replace("{range}", "today") in markup
-    assert "431" in markup and "98" in markup        # per node, from the fixture
-    assert "529" in markup                            # the cross-check total
+    assert _en()["load.cross_no_range"] in markup
+    assert "529" not in markup and "431" not in markup
     for tip in re.findall(r'data-tip="([^"]*)"', markup):
         if "admin/api/usage" in tip:
             break
     else:
         raise AssertionError("the cross-check names no source")
+
+
+@pytest.fixture(scope="module")
+def rendered_cross_7d(tmp_path_factory) -> dict:
+    """The block on `7d`: the one state in which the two books are comparable."""
+    data = _stub_fixture()
+    load = data["healthz"]["load"]
+    load["period"] = "7d"
+    load["window_seconds"] = 7 * 24 * 3600.0
+    load["cross"] = {
+        "period": "7d", "range": "7d", "comparable": True, "reason": None,
+        "hosts": [
+            {"name": "alpha", "requests": 431, "prefill_seconds": 1400.0,
+             "generation_seconds": 4700.0},
+            {"name": "beta", "requests": 98, "prefill_seconds": 4500.0,
+             "generation_seconds": 1200.0},
+        ],
+        "total": {"requests": 529, "prefill_seconds": 5900.0,
+                  "generation_seconds": 5900.0},
+        "at": 1_763_292_000.0, "error": None,
+    }
+    return _run_stub(tmp_path_factory.mktemp("dashboard-cross-7d"), data)
+
+
+def test_a_comparable_cross_check_names_its_span_and_may_be_read_against_the_block(
+        rendered_cross_7d):
+    """#268: same span, two books — the row names both and shows the numbers."""
+    markup = rendered_cross_7d["parts"]["load"]
+    assert _en()["load.cross"].replace("{range}", "7d") in markup
+    assert _en()["load.cross_book"] in markup
+    assert _en()["load.cross_same_span"] in markup
+    assert "431" in markup and "98" in markup        # per node, from the fixture
+    assert "529" in markup                            # the cross-check total
+    assert _en()["load.cross_no_range"] not in markup
+
+
+@pytest.fixture(scope="module")
+def rendered_cross_shorter(tmp_path_factory) -> dict:
+    """The block on `7d` with a ledger that covers 4.2 h of the 168 h (#269)."""
+    data = _stub_fixture()
+    load = data["healthz"]["load"]
+    load["period"] = "7d"
+    load["window_seconds"] = 7 * 24 * 3600.0
+    load["since"] = 1_763_292_000.0 - 7 * 24 * 3600.0
+    load["data_since"] = 1_763_292_000.0 - 4.2 * 3600.0
+    load["cross"] = {
+        "period": "7d", "range": "7d", "comparable": False,
+        "reason": "ledger_shorter",
+        "hosts": [
+            {"name": "alpha", "requests": 14_102, "prefill_seconds": 35_360.0,
+             "generation_seconds": 110_432.0},
+            {"name": "beta", "requests": 6_361, "prefill_seconds": 49_568.0,
+             "generation_seconds": 65_760.0},
+        ],
+        "total": {"requests": 20_463, "prefill_seconds": 84_928.0,
+                  "generation_seconds": 176_192.0},
+        "at": 1_763_292_000.0, "error": None,
+        "coverage_seconds": 4.2 * 3600.0,
+        "window_seconds": 7 * 24 * 3600.0,
+    }
+    return _run_stub(tmp_path_factory.mktemp("dashboard-cross-shorter"), data)
+
+
+def test_a_short_ledger_names_both_spans_and_never_invites_a_comparison(
+        rendered_cross_shorter):
+    """#269: 4.2 h of 168 h — the difference is not traffic past RIPPLE.
+
+    The node's count is real for the whole week, the block's for 4.2 h. The row
+    says both, and neither `cross_book` nor `cross_same_span` — the two
+    sentences that invite reading one against the other — appears in it.
+    """
+    markup = rendered_cross_shorter["parts"]["load"]
+    since = datetime.fromtimestamp(1_763_292_000.0 - 4.2 * 3600.0)
+    assert "node's own count (7d)" in markup
+    assert "the block counts only since %02d.%02d. %02d:%02d" % (
+        since.day, since.month, since.hour, since.minute) in markup
+    assert "(4.2 h of 7 d)" in markup
+    assert "not traffic past RIPPLE" in markup
+    assert "20,463" in markup and "14,102" in markup   # the node's whole span
+    # The two sentences of the comparable state stay out of this row.
+    assert _en()["load.cross_book"] not in markup
+    assert _en()["load.cross_same_span"] not in markup
+    # …and so does the tooltip that calls the gap bypass traffic.
+    assert "went past RIPPLE" not in markup
+    assert _en()["load.cross_no_range"] not in markup
 
 
 # -- #208: the same work table per API token --------------------------------
@@ -7804,6 +8027,117 @@ def test_the_page_calls_the_reset_endpoint(js):
     assert "/admin/stats/reset" in js
 
 
+# -- #270: the reset asks first, and the question names what it would delete --
+def _since_and_span(markup: str, en: dict) -> tuple[str, str]:
+    """The start and the length the block's footer prints, read from the footer.
+
+    The question has to repeat what is on screen, so the test takes the two
+    values from the rendered line instead of formatting them a second time —
+    the same rule as for the sentence itself: one source, no second spelling.
+    """
+    head = en["load.since"].split("{")[0]
+    m = re.search(r">" + re.escape(head) + r"([^<]*)</span>", markup)
+    assert m, "the footer names no start"
+    since, span = m.group(1).split(" · ")
+    return since, span
+
+
+def _filled_question(cat: dict, since: str, span: str,
+                     numbers: tuple[str, str, str] = ("413", "1.47", "0.06")) -> str:
+    return (cat["load.reset_confirm"]
+            .replace("{requests}", numbers[0])
+            .replace("{prompt}", numbers[1])
+            .replace("{completion}", numbers[2])
+            .replace("{span}", span)
+            .replace("{since}", since))
+
+
+def test_the_reset_asks_first_and_the_question_names_the_loss(rendered, en):
+    """The click sits one row under the period selector, so it has to say what
+    it takes: the three counts of the total row, the span and its start, and the
+    buckets behind the four periods. Cancel leaves the page untouched."""
+    reset = rendered["reset"]
+    since, span = _since_and_span(rendered["parts"]["load_admin"], en)
+    want = _filled_question(en, since, span)
+    assert reset["cancel_message"] == want
+    assert reset["message"] == want
+    assert "413" in reset["message"] and "1.47" in reset["message"]
+    assert "0.06" in reset["message"] and span in reset["message"]
+    assert since in reset["message"]
+    assert "15m · 24h · 7d · 30d" in reset["message"]
+
+
+def test_a_cancelled_reset_writes_nothing(rendered):
+    """No request, no spinner, no re-read, no notice — the page is the page."""
+    reset = rendered["reset"]
+    assert reset["cancel_calls"] == []
+    assert reset["cancel_unchanged"] is True
+    assert reset["cancel_busy"] is False
+
+
+def test_a_confirmed_reset_sends_exactly_one_request(rendered):
+    reset = rendered["reset"]
+    assert reset["calls"][0] == "POST admin/stats/reset"
+    assert reset["resets"] == 1
+
+
+def test_an_empty_ledger_gets_the_other_question(rendered, en):
+    """Nothing to lose: the sentence names the window start instead of a loss."""
+    reset = rendered["reset"]
+    since, _ = _since_and_span(rendered["parts"]["load_admin"], en)
+    assert reset["empty_message"] == \
+        en["load.reset_confirm_empty"].replace("{since}", since)
+    assert reset["empty_message"] != reset["message"]
+    # a payload whose total row is missing counts as empty, not as a loss of 0
+    assert reset["empty_without_requests"] is True
+
+
+def test_the_question_is_the_catalogs_sentence_in_both_languages(rendered, en):
+    """The page builds no sentence of its own: English and German come out of
+    the catalog, filled with the same numbers."""
+    de = _de()
+    reset = rendered["reset"]
+    since, span = _since_and_span(rendered["parts"]["load_admin"], en)
+    # the German catalog writes the decimal comma, as the block's numbers do
+    assert reset["message_de"] == _filled_question(
+        de, since, span, ("413", "1,47", "0,06"))
+    assert reset["empty_message_de"] == \
+        de["load.reset_confirm_empty"].replace("{since}", since)
+
+
+def test_without_a_key_the_reset_asks_nothing(rendered):
+    """The order is key, question, call — a control that may not write without
+    a key does not ask a question it cannot answer."""
+    reset = rendered["reset"]
+    assert reset["no_key_asked"] == 0
+    assert reset["no_key_calls"] == 0
+
+
+def test_the_confirm_stands_between_the_key_check_and_the_call(js):
+    key = js.index("if (!adminKey()) { loadError = keyHelp(); repaintLoad(); return; }")
+    ask = js.index("if (!window.confirm(loadResetAsk(")
+    call = js.index("adminApi('POST', '/admin/stats/reset')")
+    assert key < ask < call
+
+
+def test_both_reset_questions_are_in_all_sixteen_catalogs():
+    """The dead-id check in `test_i18n` proves they are reachable; this one
+    proves each catalog carries them, with the numbers the sentence names."""
+    paths = sorted((STATIC / "i18n").glob("*.json"))
+    assert len(paths) == 16
+    for path in paths:
+        cat = json.loads(path.read_text(encoding="utf-8"))
+        loss, empty = cat["load.reset_confirm"], cat["load.reset_confirm_empty"]
+        for name in ("{requests}", "{prompt}", "{completion}", "{span}", "{since}"):
+            assert name in loss, (path.name, name)
+        assert "{since}" in empty, path.name
+        assert "{requests}" not in empty, path.name
+        assert loss != empty, path.name
+        # the tooltip promises the question, so nobody expects an instant wipe
+        assert ("asks first" in cat["load.reset_tip"]
+                or "Fragt vorher nach" in cat["load.reset_tip"]), path.name
+
+
 # -- #240: the section names its three tables and carries the load per model --
 # The operator's words: "Die Überschrift bei 2.1 'Load per host' stimmt nicht
 # für API token, ausserdem hätte ich gerne eine Load-Statistik je Modell."
@@ -7885,7 +8219,7 @@ def test_the_model_table_shows_one_token_column_and_no_ptk_ctk_split(rendered):
     assert len(head) == 4
     assert _en()["load.requests"] in head[1]
     assert _en()["load.tokens"] in head[2] and "Mtok" in head[2]
-    assert _en()["dist.th_rate"] in head[3]
+    assert _en()["load.th_rate"] in head[3]
     assert _en()["load.prompt_tokens"] not in head[2]
     assert _en()["load.completion_tokens"] not in head[2]
     for cell in table.head[1:]:
@@ -7910,100 +8244,124 @@ def test_the_model_table_has_no_bar(rendered):
     assert "loadrow" not in chunk
 
 
-def test_a_model_without_requests_in_the_window_gets_no_row(tmp_path):
+def test_a_model_without_requests_in_the_period_gets_no_row(tmp_path):
     """Absent, not `0` — the rule the distribution already follows.
 
-    A model that has tokens in `work_by_model` but no request in the window (a
-    payload from two windows, or a model that was only preloaded) would print a
-    row of zeros; a model with `requests: 0` explicitly is the same statement.
-    Neither gets a row.
+    The ledger carries a row for a model only when it answered something. A row
+    with `requests: 0` (a model that was only preloaded, or a payload from
+    another span) would print a column of zeros; it gets no row.
     """
     h = _healthz()
-    h["hosts"][0]["work_by_model"] = dict(h["hosts"][0]["work_by_model"],
-                                          **{"GLM-5.2-oQ4": 900_000})
-    h["hosts"][1]["requests_by_model"] = dict(h["hosts"][1]["requests_by_model"],
-                                              **{"GLM-5.2-oQ4": 0})
+    h["load"]["models"] = h["load"]["models"] + [
+        {"name": "GLM-5.2-oQ4", "requests": 0, "errors": 0,
+         "prompt_tokens": 900_000, "completion_tokens": 0,
+         "prefill_seconds": 0.0, "generation_seconds": 0.0,
+         "client_seconds": 0.0, "requests_without_usage": 0},
+    ]
     out = _run_stub(tmp_path, _stub_fixture(healthz=h))
     names = [row[0]["text"] for row in _model_table(out["parts"]["load"]).body]
     assert "GLM-5.2-oQ4" not in names
     assert names == [DEEPSEEK, "Qwen3.5-9B-oQ4e-mtp", _en()["load.total"]]
 
 
-def _load_series_healthz() -> dict:
-    """Three rate states on one page: measured, held, and none at all.
+def _rate_healthz(models: list[dict]) -> dict:
+    """`load.models[]` plus the server's own column sum, like `/healthz` sends it."""
+    h = _healthz()
+    fields = ("requests", "errors", "prompt_tokens", "completion_tokens",
+              "prefill_seconds", "generation_seconds", "client_seconds",
+              "requests_without_usage")
+    total = {key: sum(row[key] for row in models) for key in fields}
+    h["load"]["models"] = models
+    h["load"]["models_total"] = total
+    return h
 
-    `M5` carries a measured DeepSeek entry (92.5 in the newest bucket that has a
-    rate — the array's last index is empty, so the bucket is 5 s old) and a
-    measured Qwen entry; `M3` carries a **held** DeepSeek rate (a total, carried
-    over from the last completion). The rate of a model is the sum of one bucket
-    over the nodes: 92.5 + 61.0 for DeepSeek.
+
+def _model_row(name: str, *, requests: int, completion: int, generation: float,
+               prompt: int = 10_000) -> dict:
+    return {"name": name, "requests": requests, "errors": 0,
+            "prompt_tokens": prompt, "completion_tokens": completion,
+            "prefill_seconds": 20.0, "generation_seconds": generation,
+            "client_seconds": generation + 60.0, "requests_without_usage": 0}
+
+
+def test_the_model_rate_is_the_decode_rate_over_the_period(tmp_path):
+    """#264: 600 completion tokens over 120 s of generation are 5.0 tok/s.
+
+    The column no longer reads the newest 5 s bucket: it is Σ completion /
+    Σ generation over the selected period — how fast the model decodes *while*
+    it decodes. The series carries a different number on purpose; the cell must
+    ignore it, and the tooltip must name the definition and the sample.
+    """
+    data = _stub_fixture(healthz=_rate_healthz([
+        _model_row(DEEPSEEK, requests=40, completion=600, generation=120.0)]))
+    for host in data["healthz"]["hosts"]:
+        host["series"] = [{"model": DEEPSEEK, "bucket_s": 5, "window_s": 900,
+                           "n": [1, None], "total": [999.0, None],
+                           "per_thread": [999.0, None]}]
+    out = _run_stub(tmp_path, data)
+    table = _model_table(out["parts"]["load"])
+    row = [r for r in table.body if r[0]["text"] == DEEPSEEK][0]
+    assert row[3]["text"] == "5.0"            # 600 / 120, not the 999 in the series
+    assert table.body[-1][3]["text"] == "5.0"
+    tip = html.unescape(row[3]["attrs"]["data-tip"])
+    assert "from 40 requests" in tip and "2 min" in tip, tip
+    assert "load.models[]" in tip and _en()["common.source"] in tip, tip
+
+
+def test_a_model_under_thirty_seconds_of_generation_shows_no_rate(tmp_path):
+    """Two tokens in 0.02 s is noise, not a rate: below 30 s the cell reads `—`.
+
+    The floor belongs to the period, not to the row count: 600 tokens in 29.9 s
+    would print 20.1 and claim a measurement the sample cannot carry.
+    """
+    data = _stub_fixture(healthz=_rate_healthz([
+        _model_row(DEEPSEEK, requests=2, completion=600, generation=29.9)]))
+    out = _run_stub(tmp_path, data)
+    table = _model_table(out["parts"]["load"])
+    assert table.body[0][3]["text"] == "—"
+    assert table.body[-1][3]["text"] == "—"   # the total follows the same floor
+
+
+def test_the_total_rate_is_the_weighted_quotient_not_the_sum_of_the_rows(tmp_path):
+    """Σcompletion / Σgeneration over the rows — not the sum of the row rates.
+
+    600/120 = 5.0 and 600/480 = 1.3; the total is 1200/600 = 2.0. Adding the
+    rates would let a model that generated four times as long weigh the same.
+    """
+    data = _stub_fixture(healthz=_rate_healthz([
+        _model_row(DEEPSEEK, requests=40, completion=600, generation=120.0),
+        _model_row("Qwen3.5-9B-oQ4e-mtp", requests=10, completion=600,
+                   generation=480.0)]))
+    out = _run_stub(tmp_path, data)
+    table = _model_table(out["parts"]["load"])
+    deepseek = [r for r in table.body if r[0]["text"] == DEEPSEEK][0]
+    qwen = [r for r in table.body if r[0]["text"] == "Qwen3.5-9B-oQ4e-mtp"][0]
+    assert deepseek[3]["text"] == "5.0"
+    assert qwen[3]["text"] == "1.3"
+    assert table.body[-1][3]["text"] == "2.0"     # not 6.3
+
+
+def test_the_distribution_rate_is_the_instant_and_says_now(tmp_path):
+    """§2 keeps the newest 5 s bucket and labels it `now` (#264).
+
+    The two rates on one page are two quantities: the distribution prints the
+    bucket (92.5), the model table of the load block prints the period average
+    under `⌀ tok/s`. Without the label they read as the same number.
     """
     h = _healthz()
     h["hosts"][0]["series"] = [
         {"model": DEEPSEEK, "bucket_s": 5, "window_s": 900,
-         "n": [2, 2, None], "total": [61.0, 92.5, None],
-         "per_thread": [30.5, 30.8, None]},
-        {"model": "Qwen3.5-9B-oQ4e-mtp", "bucket_s": 5, "window_s": 900,
-         "n": [1, 1, None], "total": [12.0, 8.0, None],
-         "per_thread": [12.0, 8.0, None]},
+         "n": [2, None], "total": [92.5, None], "per_thread": [46.2, None]},
     ]
-    h["hosts"][1]["series"] = [
-        {"model": DEEPSEEK, "bucket_s": 5, "window_s": 900,
-         "n": [2, 2, None], "total": [40.0, 61.0, None],
-         "per_thread": [20.0, None, None], "held": [False, True, False]},
-    ]
-    return h
-
-
-@pytest.fixture(scope="module")
-def load_series(tmp_path_factory) -> dict:
-    return _run_stub(tmp_path_factory.mktemp("load-series"),
-                     _stub_fixture(healthz=_load_series_healthz()))
-
-
-def test_the_model_rate_is_one_bucket_summed_over_the_nodes(load_series):
-    """The same buckets the distribution reads, added up per model.
-
-    The buckets are cut on absolute time (`stats.bucket_index`), so index *i* is
-    the same 5 s window on every node — the sum of one index is one instant, not
-    a sum over different moments. `~` travels with the number (a rate carried
-    over from the last completion) and the caption states the age of the bucket.
-    """
-    markup = load_series["parts"]["load"]
-    table = _model_table(markup)
-    deepseek = [row for row in table.body if row[0]["text"] == DEEPSEEK][0]
-    qwen = [row for row in table.body if row[0]["text"] == "Qwen3.5-9B-oQ4e-mtp"][0]
-    assert deepseek[3]["text"] == "~153.5"          # 92.5 + 61.0, one of them held
-    assert qwen[3]["text"] == "8.0"
-    # the caption says how old the bucket behind that column is
-    assert _en()["load.bucket_age"].replace("{t}", "5 s") in markup
-    # … and where the three numbers come from
-    tip = re.search(r'<div class="dist-note tip" data-tip="([^"]*)">' +
-                    re.escape(_msg("load.by_model")), markup).group(1)
-    for source in ("hosts[].requests_by_model", "hosts[].work_by_model",
-                   "hosts[].series[].total"):
-        assert source in html.unescape(tip), source
-
-
-def test_the_total_rate_is_a_lower_bound_when_a_model_has_no_rate(tmp_path):
-    """A sum is only as complete as its parts — and says so with `≥`.
-
-    Qwen ran in the window and no rate was measured for it (every bucket
-    unrated). The row reads `—` (a rate that does not exist is not 0), and the
-    total of the column cannot be complete: it carries `≥`, the same kind of
-    mark as `~`, explained in the column's tooltip.
-    """
-    h = _load_series_healthz()
-    h["hosts"][0]["series"][1] = dict(h["hosts"][0]["series"][1],
-                                      total=[None, None, None],
-                                      per_thread=[None, None, None])
-    h["hosts"][1]["series"][0] = dict(h["hosts"][1]["series"][0],
-                                      held=[False, False, False])
     out = _run_stub(tmp_path, _stub_fixture(healthz=h))
-    table = _model_table(out["parts"]["load"])
-    qwen = [row for row in table.body if row[0]["text"] == "Qwen3.5-9B-oQ4e-mtp"][0]
-    assert qwen[3]["text"] == "—"
-    assert table.body[-1][3]["text"] == "≥153.5"
+    dist = out["parts"]["dist"]
+    assert _en()["dist.th_rate_now"] == "now"
+    assert ">now<" in dist
+    assert "92.5" in dist                      # the bucket, still instantaneous
+    head = [c["text"] for c in _model_table(out["parts"]["load"]).head]
+    assert _en()["load.th_rate"] in head[3]
+    assert _en()["dist.th_rate_now"] not in head[3]
+
 
 
 def test_the_mockup_payload_carries_the_table_per_model():
@@ -8026,6 +8384,274 @@ def test_the_mockup_payload_carries_the_table_per_model():
             per_model[model] = per_model.get(model, 0) + tokens
     assert per_model, "the mockup carries no work per model"
     assert set(per_model) <= {m["id"] for m in health["models"]}
+
+
+# -- #259: one period for all three tables ----------------------------------
+# Before #259 the block answered for two spans: the node and key tables read the
+# ledger since the last reset, the model table read the 900 s series — and the
+# tooltip said it was the same window. Now the block carries one selector, the
+# server echoes the token it applied, and every table names the span it covers.
+def _period_healthz(period: str, *, window: float, since: float,
+                    data_since: float) -> dict:
+    """The payload of another period: the server echoes the token it applied."""
+    h = _healthz()
+    h["load"].update(period=period, window_seconds=window, since=since,
+                     data_since=data_since)
+    return h
+
+
+def _period_run(tmp_path, period: str, *, window: float, since: float,
+                data_since: float) -> str:
+    work = tmp_path / period
+    work.mkdir(parents=True, exist_ok=True)
+    return _run_stub(work,
+                     _stub_fixture(healthz=_period_healthz(
+                         period, window=window, since=since,
+                         data_since=data_since)))["parts"]["load"]
+
+
+def _note_text(markup: str, caption: str) -> str:
+    """The caption of one table plus everything the page put after it."""
+    found = re.search(r'<div class="dist-note tip"[^>]*>' + re.escape(caption) +
+                      r'(?: · (.*?))?</div>', markup, re.S)
+    assert found, "no note for " + caption
+    return _plain(found.group(1) or "")
+
+
+def test_the_load_block_carries_a_period_selector(rendered):
+    """Five buttons, one pressed, and the block's own word for the choice."""
+    markup = rendered["parts"]["load"]
+    buttons = re.findall(
+        r'<button class="btn load-toggle" type="button" data-period="([^"]+)" '
+        r'aria-pressed="(true|false)" onclick="loadSetPeriod\(\'([^\']+)\'\)"',
+        markup)
+    assert [b[0] for b in buttons] == ["15m", "24h", "7d", "30d", "reset"]
+    assert [b[1] for b in buttons] == ["false", "false", "false", "false", "true"]
+    assert [b[2] for b in buttons] == [b[0] for b in buttons]
+    for label in ("load.period_15m", "load.period_24h", "load.period_7d",
+                  "load.period_30d", "load.period_reset"):
+        assert _en()[label] in markup, label
+    # the group is named, and its tooltip names the source of the span
+    group = re.search(r'<span class="load-tools" role="group" aria-label="([^"]+)" '
+                      r'data-tip="([^"]+)"', markup)
+    assert group and group[1] == _en()["load.period"]
+    assert _en()["common.source"] in html.unescape(group[2])
+
+
+def test_the_selector_stands_above_the_bars_it_answers_for(rendered):
+    """The choice belongs to the whole block, so it sits over the block — not in
+    the legend row, which belongs to the bar alone."""
+    markup = rendered["parts"]["load"]
+    assert markup.index("data-period=") < markup.index('class="load-split"')
+    assert markup.index("data-period=") < markup.index('class="loadbars"')
+
+
+@pytest.mark.parametrize("period,window,duration", [
+    ("15m", 900.0, "15 min"),
+    ("24h", 86400.0, "24 h"),
+    ("7d", 604800.0, "7 d"),
+    ("30d", 2592000.0, "30 d"),
+])
+def test_every_table_names_the_span_of_the_selected_period(tmp_path, period,
+                                                           window, duration):
+    """One span, three captions — the whole point of the selector.
+
+    The caption uses the selector's own word for the period (a translated label,
+    not a duration the page invents); the footer keeps the span's length.
+    """
+    out = _period_run(tmp_path, period, window=window, since=FROZEN - window,
+                      data_since=FROZEN - window)
+    span = _en()["load.period_" + period]
+    for caption in ("load.by_host", "load.by_token", "load.by_model"):
+        note = _note_text(out, _msg(caption))
+        assert note.startswith(span), (caption, note)
+    # … and the footer carries the same span, once for the block
+    assert duration in out.split('class="log-foot"')[1]
+
+
+def test_a_young_period_says_since_when_the_data_reaches_back(tmp_path):
+    """A 30-day view on a three-day-old installation is young, not broken.
+
+    `load.data_since` is the earliest instant any bucket can answer for; when it
+    is later than the start of the span, every caption says so — otherwise a
+    short 30-day view reads like a data loss.
+    """
+    since = FROZEN - 2592000.0
+    data_since = FROZEN - 3 * 86400.0
+    out = _period_run(tmp_path, "30d", window=2592000.0, since=since,
+                      data_since=data_since)
+    when = datetime.fromtimestamp(data_since).strftime("%d.%m. %H:%M")
+    want = _en()["load.data_since"].replace("{t}", when)
+    for caption in ("load.by_host", "load.by_token", "load.by_model"):
+        note = _note_text(out, _msg(caption))
+        assert "30 d" in note and want in note, (caption, note)
+
+
+def test_an_old_span_does_not_claim_a_young_one(tmp_path):
+    """The qualifier is a comparison, not a sentence: when the data starts with
+    the span (a long-running ledger), the note names the span alone."""
+    out = _period_run(tmp_path, "24h", window=86400.0, since=FROZEN - 86400.0,
+                      data_since=FROZEN - 30 * 86400.0)
+    for caption in ("load.by_host", "load.by_token", "load.by_model"):
+        note = _note_text(out, _msg(caption))
+        assert "24 h" in note
+        assert _en()["load.data_since"].split("{")[0].strip() not in note
+
+
+def test_the_reset_period_speaks_the_ledgers_own_words(rendered):
+    """`since reset` has no fixed length: its span is the ledger itself, and the
+    caption says since when — the wording the block used before #259."""
+    markup = rendered["parts"]["load"]
+    since = datetime.fromtimestamp(1_763_290_000.0).strftime("%H:%M")
+    for caption in ("load.by_host", "load.by_token", "load.by_model"):
+        note = _note_text(markup, _msg(caption))
+        assert note.startswith(_en()["load.since"].split("{")[0].strip()), note
+        assert since in note, note
+        assert _en()["load.data_since"].split("{")[0].strip() not in note
+
+
+def test_a_server_without_the_period_gets_the_block_from_before(tmp_path):
+    """#259 is additive: an instance that does not know `load.period` renders no
+    selector, no span in the captions, and the model table from the node series
+    — not three empty tables over a control it cannot answer."""
+    data = _stub_fixture()
+    load = data["healthz"]["load"]
+    for key in ("period", "data_since", "models", "models_total", "fleet"):
+        load.pop(key)
+    out = _run_stub(tmp_path, data)["parts"]["load"]
+    assert "data-period" not in out
+    assert _en()["load.period"] not in out
+    assert _en()["load.data_since"].split("{")[0].strip() not in out
+    # the three tables are still there, the model table from the node series
+    for caption in ("load.by_host", "load.by_token", "load.by_model"):
+        assert _en()[caption] in out, caption
+    table = _model_table(out)
+    assert [row[0]["text"] for row in table.body] == \
+           [DEEPSEEK, "Qwen3.5-9B-oQ4e-mtp", _en()["load.total"]]
+    assert table.body[0][1]["text"] == "151"          # 127 + 24, the windowed sum
+    assert "2.15" in table.body[0][2]["text"]
+
+
+def test_the_page_polls_with_the_period_and_remembers_the_choice(js):
+    """One request carries the token; the default needs none, because the server
+    reads `reset` when `period` is absent. The choice is a view, so it lives in
+    `localStorage` — and an unknown stored value falls back to the default."""
+    assert "'?period=' + loadPeriod" in js
+    assert "loadPeriod && loadPeriod !== 'reset'" in js
+    assert "localStorage.setItem(LOAD_PERIOD_KEY, period)" in js
+    assert "localStorage.getItem(LOAD_PERIOD_KEY)" in js
+    assert "loadPeriodTokens().indexOf(v) >= 0 ? v : null" in js
+    assert "let loadPeriod = storedLoadPeriod() || 'reset'" in js
+    # an unknown token is refused before it can reach the server (which would
+    # answer 400 on every tick)
+    assert "if (loadPeriodTokens().indexOf(period) < 0) return;" in js
+
+# -- #265: the fleet counters are the fourth table of block 2.1 ---------------
+# They were a seven-cell strip at the end of §1 and read `/stats`: process
+# counters beside cards whose numbers answer for a window, and two of the cells
+# said "since the start". The block that answers for a period owns them now —
+# `load.fleet`, the same span as `load.total`, with `requests` and `errors`
+# copied from the total so the page cannot show two sums for one thing.
+def _fleet_cells(markup: str) -> list:
+    """The eight cells of the fleet block, in order: label, value, tooltip."""
+    assert 'class="fleet-counters"' in markup, "the block has no fleet counters"
+    block = markup.split('class="fleet-counters"')[1].split('class="log-foot"')[0]
+    out = []
+    for chunk in block.split('<div class="fc tip"')[1:]:
+        label = re.search(r'<span class="fc-lbl">(.*?)</span>', chunk, re.S)
+        value = re.search(r'<span class="fc-val num">(.*?)</span>', chunk, re.S)
+        assert label and value, chunk[:120]
+        out.append({"label": _plain(label.group(1)), "value": _plain(value.group(1)),
+                    "tip": bool(re.search(r'data-tip="', chunk.split(">")[0]))})
+    return out
+
+
+def test_the_fleet_counters_are_the_fourth_block_of_the_load_block(rendered):
+    """Eight numbers, a label each, the same period as the three tables.
+
+    A band of eight cells rather than a nine-column table: measured, the widest
+    unbreakable header of the sixteen catalogs (Russian `Перепривязка`, 147 px)
+    needs 159 px with the cell's padding, and nine columns over 1327 px give 154
+    — the row would run into the next cell or scroll at 1440 px. A cell carries
+    its label above the number and may wrap; it is also the shape the strip had.
+    """
+    markup = rendered["parts"]["load"]
+    cells = _fleet_cells(markup)
+    assert [c["label"] for c in cells] == [
+        _msg("kpi.requests"), _msg("kpi.errors"), _msg("load.fleet_503"),
+        _msg("load.fleet_507"), _msg("kpi.hits"), _msg("kpi.threads_new"),
+        _msg("load.fleet_evicted"), _msg("kpi.rebind")]
+    assert [c["value"] for c in cells] == ["413", "2", "1", "1", "351", "59", "4", "7"]
+    assert all(c["tip"] for c in cells), "a counter without a tooltip"
+    # the fourth block: after the three tables, before the block's footer
+    assert markup.index('class="fleet-counters"') > \
+        markup.index('class="load-work load-models"')
+    assert markup.index('class="fleet-counters"') < markup.index('class="log-foot"')
+
+
+def test_the_fleet_rows_requests_is_the_blocks_own_total(rendered):
+    """`load.fleet.requests` is copied from `load.total`, not counted again.
+
+    The block already prints a total row over the nodes; a second sum of the
+    same requests beside it would be two numbers for one thing, and the two
+    would drift apart the first time a request reached no node.
+    """
+    markup = rendered["parts"]["load"]
+    fleet = _fleet_cells(markup)
+    host = _table(re.search(r'<table class="load-work">.*?</table>', markup, re.S).group(0))
+    assert host.body[-1][1]["text"] == fleet[0]["value"] == "413"
+
+
+def test_the_fleet_block_answers_the_selected_period(tmp_path):
+    """The numbers come from `load.fleet` for the span the selector names.
+
+    The 24 h payload carries other counters than the ledger's own span; the
+    block must print those — and its caption must name the same span as the
+    three tables above it, or the fourth block would be the strip again.
+    """
+    work = tmp_path / "24h"
+    work.mkdir(parents=True, exist_ok=True)
+    health = _period_healthz("24h", window=86400.0, since=FROZEN - 86400.0,
+                             data_since=FROZEN - 7200.0)
+    health["load"]["fleet"] = {"requests": 77, "errors": 3, "http_503": 2,
+                               "http_507": 0, "thread_hits": 60,
+                               "threads_new": 17, "threads_evicted": 2,
+                               "threads_rebind": 5}
+    out = _run_stub(work, _stub_fixture(healthz=health))["parts"]["load"]
+    assert [c["value"] for c in _fleet_cells(out)] == \
+        ["77", "3", "2", "0", "60", "17", "2", "5"]
+    assert _msg("load.period_24h") in _note_text(out, _msg("load.by_fleet"))
+
+
+def test_the_strip_under_the_cards_is_gone(js, page, rendered):
+    """#265: §1 loses the strip — markup, ids and the "since the start" cells.
+
+    The strip read `/stats` (process lifetime) under cards that answer for a
+    window, and its two sub-lines said "since the start". Leaving any of it in
+    place would keep the second, contradicting number on the page.
+    """
+    assert 'id="kpis"' not in page
+    assert "renderKpis" not in js
+    for dead in ("kpi.uptime", "kpi.since_start", "kpi.since_boot", "kpi.ok",
+                 "kpi.of_requests", "kpi.evicted", "kpi.rebound"):
+        assert dead not in js, dead
+    fleet = rendered["parts"]["fleet"]
+    assert 'class="kpi' not in fleet
+    # the two sub-lines that said "since the start" were cells of their own
+    assert "since the start</div>" not in fleet
+    assert "since the last start</div>" not in fleet
+
+
+def test_a_server_without_the_fleet_row_gets_no_fleet_table(tmp_path):
+    """#265 is additive: an instance that does not send `load.fleet` renders the
+    three tables it always had, and no empty fourth one under them."""
+    data = _stub_fixture()
+    data["healthz"]["load"].pop("fleet")
+    out = _run_stub(tmp_path, data)["parts"]["load"]
+    assert 'class="load-fleet' not in out
+    assert _msg("load.by_fleet") not in out
+    for caption in ("load.by_host", "load.by_token", "load.by_model"):
+        assert _msg(caption) in out, caption
 
 
 # -- #34: the two deadlines count down --------------------------------------

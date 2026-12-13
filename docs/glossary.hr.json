@@ -28,7 +28,7 @@
     },
     "Request": {
       "term": "Zahtjevi",
-      "body": "Jedan poziv API-ja — jedan prompt, jedan odgovor, jedan redak u tablici povijesti. Tri brojača nose tu riječ i broje različite stvari. `requests total` u traci KPI povećava se na početku handlera, prije nego je odabran ijedan čvor: broji **dolazne** zahtjeve, svaki jednom — zahtjev koji padne na jednom čvoru i ponovi se na drugom broji se jednom, a zahtjev koji nikad nije došao do čvora (503 bez dostupnog hosta) broji se također. `6 requests` u podnožju kartice povećava se unutar pokušaja po čvoru, pa je to broj **pokušaja**: ponovljeni zahtjev broji se dvaput, jednom po čvoru na koji je poslan. `RQ` u knjizi broji pozive koje je čvor **odgovorio**, pribrojane kad se odgovor zabilježi. To nije thread: thread je razgovor, zahtjev je jedan njegov potez, jedan thread nosi stotine zahtjeva, a jednokratni zahtjev ne nosi thread nikakav. `RQ` i `inflight` i dalje odgovaraju na različita pitanja: što je čvor odgovorio od početka svog brojača i što upravo sada radi."
+      "body": "Jedan poziv API-ja — jedan prompt, jedan odgovor, jedan redak u tablici povijesti. Tri brojača nose tu riječ i broje različite stvari. `requests total` u bloku flote povećava se na početku handlera, prije nego je odabran ijedan čvor: broji **dolazne** zahtjeve, svaki jednom — zahtjev koji padne na jednom čvoru i ponovi se na drugom broji se jednom, a zahtjev koji nikad nije došao do čvora (503 bez dostupnog hosta) broji se također. `6 requests` u podnožju kartice povećava se unutar pokušaja po čvoru, pa je to broj **pokušaja**: ponovljeni zahtjev broji se dvaput, jednom po čvoru na koji je poslan. `RQ` u knjizi broji pozive koje je čvor **odgovorio**, pribrojane kad se odgovor zabilježi. To nije thread: thread je razgovor, zahtjev je jedan njegov potez, jedan thread nosi stotine zahtjeva, a jednokratni zahtjev ne nosi thread nikakav. `RQ` i `inflight` i dalje odgovaraju na različita pitanja: što je čvor odgovorio od početka svog brojača i što upravo sada radi."
     },
     "Token": {
       "term": "Token",
@@ -44,11 +44,11 @@
     },
     "Thread": {
       "term": "Threadovi",
-      "body": "Jedan razgovor, jedinica smještanja i prefiks cachea. Thread drži slot na točno jednom čvoru dok se ne preveže, ne izbriše, dok mu TTL ne istekne ili dok ne bude izbačen. Izbačaj je četvrti završetak i jedini koji nitko nije tražio: kad dođe novi razgovor i čvor nema slobodan slot, RIPPLE izbaci neaktivni thread koji je najduže nekorišten da napravi mjesta, brojeno u traci KPI pod `Threads new` kao redak `… evicted` — alternativa je izmjerena prije nego je izbačaj postojao: 24 gotovih threadova, `inflight 0`, i svaki novi razgovor odbijen s `503 no_slot`. Cijena je najviše jedan novi prefill ako se taj razgovor vrati. Prepoznaje se po `X-Session-Id` klijenta (`sid:…`) ili po otisku njegove prve poruke (`fp:…`)."
+      "body": "Jedan razgovor, jedinica smještanja i prefiks cachea. Thread drži slot na točno jednom čvoru dok se ne preveže, ne izbriše, dok mu TTL ne istekne ili dok ne bude izbačen. Izbačaj je četvrti završetak i jedini koji nitko nije tražio: kad dođe novi razgovor i čvor nema slobodan slot, RIPPLE izbaci neaktivni thread koji je najduže nekorišten da napravi mjesta, brojeno u bloku flote pod `Threads new` kao redak `… evicted` — alternativa je izmjerena prije nego je izbačaj postojao: 24 gotovih threadova, `inflight 0`, i svaki novi razgovor odbijen s `503 no_slot`. Cijena je najviše jedan novi prefill ako se taj razgovor vrati. Prepoznaje se po `X-Session-Id` klijenta (`sid:…`) ili po otisku njegove prve poruke (`fp:…`)."
     },
     "Thread hit": {
       "term": "Pogodak threada",
-      "body": "Zahtjev koji je došao s ID-om sesije koji RIPPLE već zna i našao svoj thread — `Thread hits` u traci KPI, brojeno u trenutku kad se thread nađe. To nije pogodak cachea: ništa se ne provjerava je li prefiks još topao, a thread koji je upravo premješten na drugi čvor ili kojem je čvor odbacio cache i dalje se broji kao pogodak. Visok broj kaže da su razgovori ostali zajedno, ne da je prefill preskočen."
+      "body": "Zahtjev koji je došao s ID-om sesije koji RIPPLE već zna i našao svoj thread — `Thread hits` u bloku flote, brojeno u trenutku kad se thread nađe. To nije pogodak cachea: ništa se ne provjerava je li prefiks još topao, a thread koji je upravo premješten na drugi čvor ili kojem je čvor odbacio cache i dalje se broji kao pogodak. Visok broj kaže da su razgovori ostali zajedno, ne da je prefill preskočen."
     },
     "Slot": {
       "term": "Slot",
@@ -88,7 +88,7 @@
     },
     "Rebind": {
       "term": "Preveži",
-      "body": "Thread oduzet jednom čvoru i vezan na drugi, brojeno u ćeliji `rebind` trake KPI (`threads_rebound`). Jedan brojač, dva događaja, i oba su prevezivanje: procijenjeni premještaj sweepa, koji izravnava raspodjelu i logira `rebind thread=… src=… dst=…`, i dolazni zahtjev koji se preseli prije otpreme, logiran kao `migrate thread=… from=… to=…` i zabilježen u povijesti s razlogom `moved`. Razlikuje ih tko plaća: sweep premješta neaktivan thread za ravnotežu flote, dolazni potez premješta se sam jer se njegov prefill isplati kroz preostale poteze. Brojač ih ne razlikuje — razlog u povijesti razlikuje."
+      "body": "Thread oduzet jednom čvoru i vezan na drugi, brojeno u ćeliji `rebind` bloka flote (`threads_rebound`). Jedan brojač, dva događaja, i oba su prevezivanje: procijenjeni premještaj sweepa, koji izravnava raspodjelu i logira `rebind thread=… src=… dst=…`, i dolazni zahtjev koji se preseli prije otpreme, logiran kao `migrate thread=… from=… to=…` i zabilježen u povijesti s razlogom `moved`. Razlikuje ih tko plaća: sweep premješta neaktivan thread za ravnotežu flote, dolazni potez premješta se sam jer se njegov prefill isplati kroz preostale poteze. Brojač ih ne razlikuje — razlog u povijesti razlikuje."
     },
     "Sweep": {
       "term": "Sweep",
@@ -134,13 +134,17 @@
       "term": "decode",
       "body": "Faza u kojoj čvor proizvodi tokene jedan po jedan — broj `tok/s` na karticama. Prefill i decode dvije su faze za koje treperi točka uz učitani model."
     },
+    "Period rate (⌀ tok/s)": {
+      "term": "Brzina u razdoblju (⌀ tok/s)",
+      "body": "**Brzina dekodiranja u odabranom razdoblju** u tablici po modelima bloka opterećenja: `Σ completion_tokens / Σ generation_seconds` za jedan model — koliko brzo dekodira dok dekodira. Natjecanje drugih modela na istom čvoru nalazi se u tim sekundama, mirovanje ne; model koji je bio brz deset minuta i zatim mirovao nije spor model. Ispod 30 s generiranja ćelija pokazuje `—` (dva tokena u 0,02 s su šum, ne brzina), a redak zbroja je kvocijent zbrojeva, ne zbroj brzina redaka. Nije **Node total** (propusnost čvora u jednom 5-sekundnom intervalu) ni brzina koju blok raspodjele ispisuje po čvoru: ta nosi `now`, jer je to najnoviji interval, dok je ova prosjek preko okna."
+    },
     "Ledger": {
       "term": "Knjiga",
       "body": "Zapis po čvorovima o tome što je svaki stroj *radio* od zadnjeg reseta: neaktivno, učitavanje, prefill, miješano i decode kao isključive sekunde, plus zahtjevi i tokeni. Pet stanja zbraja se u `sampled_seconds` — vrijeme u kojem je čvor u tom prozoru stvarno promatran, pri čemu se svaki otkucaj od deset sekundi pripisuje stanju viđenom na njegovu početku —, i to je nazivnik svakog postotka u recima opterećenja: udio stanja su njegove sekunde podijeljene s `sampled_seconds`, a ne sa zidnim satom prozora (vidi **Prozor, od**). Živi u `/stats → host_stats` i `/healthz → load`, sprema se u `~/.ripple/host_stats.json` i to je tablica *Opterećenje po hostu* — prva od tri u odjeljku **Opterećenja (hostovi, API, modeli)**. Broji rad čvora, ne odluke RIPPLE-a."
     },
     "Uptime": {
       "term": "Vrijeme rada",
-      "body": "Vrijeme rada procesa RIPPLE od njegovog zadnjeg pokretanja (`uptime_seconds`), ispisano u traci KPI i poništeno samo ponovnim pokretanjem — ne resetom knjige: **Prozor, od** je razdoblje koje knjiga pokriva, a `POST /admin/stats/reset` pomiče taj prozor dok vrijeme rada nastavlja brojiti."
+      "body": "Vrijeme rada procesa RIPPLE od njegovog zadnjeg pokretanja (`uptime_seconds`), ispisano u podnožju i poništeno samo ponovnim pokretanjem — ne resetom knjige: **Prozor, od** je razdoblje koje knjiga pokriva, a `POST /admin/stats/reset` pomiče taj prozor dok vrijeme rada nastavlja brojiti."
     },
     "Window, since": {
       "term": "Prozor, od",
@@ -156,7 +160,7 @@
     },
     "Cross-check": {
       "term": "Unakrsna provjera",
-      "body": "Druga knjiga pod blokom Opterećenje: `RQ`, `PTK` i `CTK` pročitani iz vlastitog SQLite-a svakog čvora (`GET /admin/api/usage?range=today`), ispisani uz knjigu RIPPLE-a i nikad joj pribrojeni. Tu je za usporedbu, ne za spajanje — razlika je promet koji je prošao pored RIPPLE-a —, i namjerno je neovisna: `POST /admin/stats/reset` nulira knjigu RIPPLE-a, a tablicu čvora ostavlja da broji, pa se odmah nakon reseta njih dvije ne slažu i obje su u pravu."
+      "body": "Druga knjiga pod blokom Opterećenje: `RQ`, `PTK` i `CTK` pročitani iz vlastitog SQLite-a svakog čvora (`GET /admin/api/usage?range=7d`, `?range=30d`), ispisani uz knjigu RIPPLE-a i nikad joj pribrojeni. Tu je za usporedbu, ne za spajanje — razlika je promet koji je prošao pored RIPPLE-a —, i namjerno je neovisna: `POST /admin/stats/reset` nulira knjigu RIPPLE-a, a tablicu čvora ostavlja da broji, pa se odmah nakon reseta njih dvije ne slažu i obje su u pravu."
     },
     "Overlay": {
       "term": "Overlay",

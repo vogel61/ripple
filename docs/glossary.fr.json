@@ -28,7 +28,7 @@
     },
     "Request": {
       "term": "Requêtes",
-      "body": "Un appel à l'API — un prompt, une réponse, une ligne du tableau de l'Historique. Trois compteurs portent le mot et comptent des choses différentes. `requests total` dans la bande KPI est incrémenté en tête du handler, avant qu'un nœud ne soit choisi : il compte les requêtes **entrantes**, une fois chacune — une requête qui échoue sur un nœud et est réessayée sur un second compte une fois, et une requête qui n'a jamais atteint un nœud (un 503 faute d'hôte disponible) compte quand même. `6 requests` dans le pied d'une carte est incrémenté à l'intérieur de la tentative par nœud, c'est donc un compte de **tentatives** : une requête réessayée compte deux fois, une par nœud auquel elle a été envoyée. `RQ` dans le registre compte les appels qu'un nœud a **répondus**, ajoutés quand la réponse est enregistrée. Ce n'est pas un thread : un thread est la conversation, une requête en est un tour, un thread porte des centaines de requêtes, et une requête isolée ne porte aucun thread. `RQ` et `inflight` répondent encore à des questions différentes : ce que le nœud a répondu depuis le début de son compteur, et ce qui tourne en ce moment."
+      "body": "Un appel à l'API — un prompt, une réponse, une ligne du tableau de l'Historique. Trois compteurs portent le mot et comptent des choses différentes. `requests total` dans le bloc de la flotte est incrémenté en tête du handler, avant qu'un nœud ne soit choisi : il compte les requêtes **entrantes**, une fois chacune — une requête qui échoue sur un nœud et est réessayée sur un second compte une fois, et une requête qui n'a jamais atteint un nœud (un 503 faute d'hôte disponible) compte quand même. `6 requests` dans le pied d'une carte est incrémenté à l'intérieur de la tentative par nœud, c'est donc un compte de **tentatives** : une requête réessayée compte deux fois, une par nœud auquel elle a été envoyée. `RQ` dans le registre compte les appels qu'un nœud a **répondus**, ajoutés quand la réponse est enregistrée. Ce n'est pas un thread : un thread est la conversation, une requête en est un tour, un thread porte des centaines de requêtes, et une requête isolée ne porte aucun thread. `RQ` et `inflight` répondent encore à des questions différentes : ce que le nœud a répondu depuis le début de son compteur, et ce qui tourne en ce moment."
     },
     "Token": {
       "term": "Token",
@@ -44,11 +44,11 @@
     },
     "Thread": {
       "term": "Threads",
-      "body": "Une conversation, l'unité du placement et du cache de préfixe. Un thread tient un slot sur exactement un nœud jusqu'à ce qu'il soit rebindé, supprimé, que sa TTL expire ou qu'il soit évincé. L'éviction est la quatrième fin et la seule que personne n'a demandée : quand une nouvelle conversation arrive et que le nœud n'a pas de slot libre, RIPPLE retire le thread inactif le moins récemment utilisé pour faire de la place, compté dans la bande KPI sous `Threads new`, en ligne `… evicted` — l'alternative a été mesurée avant que l'éviction n'existe : 24 threads terminés, `inflight 0`, et chaque nouvelle conversation refusée avec `503 no_slot`. Le coût est au plus un nouveau préremplissage si cette conversation revient. Identifié par le `X-Session-Id` du client (`sid:…`) ou par une empreinte de son premier message (`fp:…`)."
+      "body": "Une conversation, l'unité du placement et du cache de préfixe. Un thread tient un slot sur exactement un nœud jusqu'à ce qu'il soit rebindé, supprimé, que sa TTL expire ou qu'il soit évincé. L'éviction est la quatrième fin et la seule que personne n'a demandée : quand une nouvelle conversation arrive et que le nœud n'a pas de slot libre, RIPPLE retire le thread inactif le moins récemment utilisé pour faire de la place, compté dans le bloc de la flotte sous `Threads new`, en ligne `… evicted` — l'alternative a été mesurée avant que l'éviction n'existe : 24 threads terminés, `inflight 0`, et chaque nouvelle conversation refusée avec `503 no_slot`. Le coût est au plus un nouveau préremplissage si cette conversation revient. Identifié par le `X-Session-Id` du client (`sid:…`) ou par une empreinte de son premier message (`fp:…`)."
     },
     "Thread hit": {
       "term": "Thread réutilisé",
-      "body": "Une requête arrivée avec un identifiant de session que RIPPLE connaît déjà et qui a trouvé son thread — les `Thread hits` de la bande KPI, comptés au moment où le thread est trouvé. Ce n'est pas un succès de cache : rien ne vérifie si le préfixe est encore chaud, et un thread qui vient d'être déplacé vers un autre nœud, ou dont le nœud a jeté le cache, compte toujours comme un succès. Un nombre élevé dit que les conversations sont restées ensemble, pas que le préremplissage a été évité."
+      "body": "Une requête arrivée avec un identifiant de session que RIPPLE connaît déjà et qui a trouvé son thread — les `Thread hits` du bloc de la flotte, comptés au moment où le thread est trouvé. Ce n'est pas un succès de cache : rien ne vérifie si le préfixe est encore chaud, et un thread qui vient d'être déplacé vers un autre nœud, ou dont le nœud a jeté le cache, compte toujours comme un succès. Un nombre élevé dit que les conversations sont restées ensemble, pas que le préremplissage a été évité."
     },
     "Slot": {
       "term": "Slot",
@@ -88,7 +88,7 @@
     },
     "Rebind": {
       "term": "Rebind",
-      "body": "Un thread pris à un nœud et lié à un autre, compté dans la cellule `rebind` de la bande KPI (`threads_rebound`). Un compteur, deux événements, et les deux sont des rebinds : le déplacement tarifé du sweep, qui égalise la distribution et journalise `rebind thread=… src=… dst=…`, et une requête qui arrive et est relogée avant sa distribution, journalisée `migrate thread=… from=… to=…` et consignée dans l'Historique avec la raison `moved`. Ce qui les sépare, c'est qui paie : le sweep déplace un thread inactif pour l'équilibre de la flotte, le tour qui arrive se déplace lui-même parce que le préremplissage se paie sur les tours restants. Le compteur ne distingue pas les deux — la raison dans l'Historique le fait."
+      "body": "Un thread pris à un nœud et lié à un autre, compté dans la cellule `rebind` du bloc de la flotte (`threads_rebound`). Un compteur, deux événements, et les deux sont des rebinds : le déplacement tarifé du sweep, qui égalise la distribution et journalise `rebind thread=… src=… dst=…`, et une requête qui arrive et est relogée avant sa distribution, journalisée `migrate thread=… from=… to=…` et consignée dans l'Historique avec la raison `moved`. Ce qui les sépare, c'est qui paie : le sweep déplace un thread inactif pour l'équilibre de la flotte, le tour qui arrive se déplace lui-même parce que le préremplissage se paie sur les tours restants. Le compteur ne distingue pas les deux — la raison dans l'Historique le fait."
     },
     "Sweep": {
       "term": "Sweep",
@@ -134,13 +134,17 @@
       "term": "decode",
       "body": "La phase où le nœud produit les tokens un par un — le nombre `tok/s` sur les cartes. Préremplissage et décodage sont les deux phases pour lesquelles le point à côté d'un modèle chargé clignote."
     },
+    "Period rate (⌀ tok/s)": {
+      "term": "Débit sur la période (⌀ tok/s)",
+      "body": "Le **débit de décodage sur la période sélectionnée** dans la table par modèle du bloc de charge : `Σ completion_tokens / Σ generation_seconds` pour un modèle — sa vitesse de décodage pendant qu'il décode. La concurrence d'autres modèles sur le même nœud est comprise dans ces secondes, le temps d'inactivité non ; un modèle rapide pendant dix minutes puis inactif n'est pas un modèle lent. En dessous de 30 s de génération, la cellule affiche `—` (deux jetons en 0,02 s sont du bruit, pas un débit), et la ligne de total est le quotient des sommes, non la somme des débits des lignes. Ce n'est ni le **Node total** (le débit d'un nœud dans un seul intervalle de 5 s) ni le débit que le bloc de distribution imprime par nœud : celui-là porte `now`, parce qu'il s'agit du plus récent intervalle, alors que celui-ci est une moyenne sur la fenêtre."
+    },
     "Ledger": {
       "term": "Registre",
       "body": "Le relevé par nœud de ce que chaque machine a *fait* depuis la dernière remise à zéro : inactif, chargement, préremplissage, mixte et décodage en secondes exclusives, plus les requêtes et les tokens. Les cinq états s'additionnent en `sampled_seconds` — le temps où le nœud a réellement été observé dans cette fenêtre, chaque tick de dix secondes étant imputé à l'état vu à son début —, et c'est le dénominateur de chaque pourcentage des lignes de charge : la part d'un état est ses secondes divisées par `sampled_seconds`, pas par l'horloge murale de la fenêtre (voir **Fenêtre, depuis**). Il vit dans `/stats → host_stats` et `/healthz → load`, est persisté dans `~/.ripple/host_stats.json`, et c'est la table *Charge par hôte* — la première des trois dans la section **Charges (hôtes, API, modèles)**. Il compte le travail du nœud, pas les décisions de RIPPLE."
     },
     "Uptime": {
       "term": "Durée de fonctionnement",
-      "body": "La durée de fonctionnement du processus RIPPLE depuis son dernier démarrage (`uptime_seconds`), affichée dans la bande KPI et remise à zéro uniquement par un redémarrage — pas par une remise à zéro du registre : **Fenêtre, depuis** est la période que le registre couvre, et `POST /admin/stats/reset` déplace cette fenêtre pendant que la durée de fonctionnement continue de compter."
+      "body": "La durée de fonctionnement du processus RIPPLE depuis son dernier démarrage (`uptime_seconds`), affichée dans le pied de page et remise à zéro uniquement par un redémarrage — pas par une remise à zéro du registre : **Fenêtre, depuis** est la période que le registre couvre, et `POST /admin/stats/reset` déplace cette fenêtre pendant que la durée de fonctionnement continue de compter."
     },
     "Window, since": {
       "term": "Fenêtre, depuis",
@@ -156,7 +160,7 @@
     },
     "Cross-check": {
       "term": "Contre-vérification",
-      "body": "Le second registre sous le bloc Charge : `RQ`, `PTK` et `CTK` lus dans la SQLite propre à chaque nœud (`GET /admin/api/usage?range=today`), affichés à côté du registre de RIPPLE et jamais additionnés à lui. Il est là pour être comparé, pas fusionné — l'écart est le trafic passé à côté de RIPPLE —, et il est délibérément indépendant : `POST /admin/stats/reset` remet à zéro le registre de RIPPLE et laisse la table du nœud compter, donc juste après une remise à zéro les deux sont en désaccord et tous deux ont raison."
+      "body": "Le second registre sous le bloc Charge : `RQ`, `PTK` et `CTK` lus dans la SQLite propre à chaque nœud (`GET /admin/api/usage?range=7d`, `?range=30d`), affichés à côté du registre de RIPPLE et jamais additionnés à lui. Il est là pour être comparé, pas fusionné — l'écart est le trafic passé à côté de RIPPLE —, et il est délibérément indépendant : `POST /admin/stats/reset` remet à zéro le registre de RIPPLE et laisse la table du nœud compter, donc juste après une remise à zéro les deux sont en désaccord et tous deux ont raison."
     },
     "Overlay": {
       "term": "Overlay",

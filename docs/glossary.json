@@ -48,7 +48,7 @@
   },
   {
     "term": "Request",
-    "body": "One call to the API — one prompt, one answer, one row in the History table. Three counters carry the word and they count different things. `requests total` in the KPI strip is incremented at the top of the handler, before any node is chosen: it counts **incoming** requests, once each — a request that fails on one node and is retried on a second counts once, and a request that never reached a node at all (a 503 with no host available) still counts. `6 requests` in a card's footer is incremented inside the per-node attempt, so it is an **attempt** count: a request retried counts twice, once per node it was sent to. `RQ` in the ledger counts the calls a node **answered**, added when the answer is recorded. It is not a thread: a thread is the conversation, a request is one turn of it, one thread carries hundreds of requests, and a one-off request carries no thread at all. `RQ` and `inflight` still answer different questions: what the node has answered since its counter began, and what is running right now.",
+    "body": "One call to the API — one prompt, one answer, one row in the History table. Three counters carry the word and they count different things. `requests total` is incremented at the top of the handler, before any node is chosen: it counts **incoming** requests, once each — a request that fails on one node and is retried on a second counts once, and a request that never reached a node at all (a 503 with no host available) still counts. `6 requests` in a card's footer is incremented inside the per-node attempt, so it is an **attempt** count: a request retried counts twice, once per node it was sent to. `RQ` in the ledger counts the calls a node **answered**, added when the answer is recorded. It is not a thread: a thread is the conversation, a request is one turn of it, one thread carries hundreds of requests, and a one-off request carries no thread at all. `RQ` and `inflight` still answer different questions: what the node has answered since its counter began, and what is running right now.",
     "see": [
       "Thread",
       "RQ, PTK, CTK, PP, TG",
@@ -83,7 +83,7 @@
   },
   {
     "term": "Thread",
-    "body": "One conversation, the unit of placement and of the prefix cache. A thread holds a slot on exactly one node until it is rebound, deleted, its TTL expires, or it is evicted. Eviction is the fourth ending and the only one nobody asked for: when a new conversation arrives and the node has no free slot, RIPPLE drops the least recently used idle thread to make room, counted in the KPI strip under `Threads new`, as the `… evicted` line — the alternative was measured before eviction existed: 24 finished threads, `inflight 0`, and every new conversation refused with `503 no_slot`. The cost is at most one re-prefill if that conversation comes back. Identified by the client's `X-Session-Id` (`sid:…`) or by a fingerprint of its first message (`fp:…`).",
+    "body": "One conversation, the unit of placement and of the prefix cache. A thread holds a slot on exactly one node until it is rebound, deleted, its TTL expires, or it is evicted. Eviction is the fourth ending and the only one nobody asked for: when a new conversation arrives and the node has no free slot, RIPPLE drops the least recently used idle thread to make room, counted in the fleet block in the `Threads new` column, beside `… evicted` — the alternative was measured before eviction existed: 24 finished threads, `inflight 0`, and every new conversation refused with `503 no_slot`. The cost is at most one re-prefill if that conversation comes back. Identified by the client's `X-Session-Id` (`sid:…`) or by a fingerprint of its first message (`fp:…`).",
     "see": [
       "Slot",
       "Request",
@@ -93,7 +93,7 @@
   },
   {
     "term": "Thread hit",
-    "body": "A request that arrived with a session id RIPPLE already knows and found its thread — the KPI strip's `Thread hits`, counted at the moment the thread is found. It is not a cache hit: nothing is checked about whether the prefix is still warm, and a thread that was just moved to another node, or whose cache the node dropped, still counts as a hit. A high number says the conversations stayed together, not that the prefill was skipped.",
+    "body": "A request that arrived with a session id RIPPLE already knows and found its thread — the fleet block's `Thread hits`, counted at the moment the thread is found. It is not a cache hit: nothing is checked about whether the prefix is still warm, and a thread that was just moved to another node, or whose cache the node dropped, still counts as a hit. A high number says the conversations stayed together, not that the prefill was skipped.",
     "see": [
       "Thread",
       "Prefix cache"
@@ -175,7 +175,7 @@
   },
   {
     "term": "Rebind",
-    "body": "A thread taken from one node and bound to another, counted in the KPI strip's `rebind` cell (`threads_rebound`). One counter, two events, and both are rebinds: the sweep's priced move, which evens out the distribution and logs `rebind thread=… src=… dst=…`, and an arriving request that is re-homed before its dispatch, logged `migrate thread=… from=… to=…` and recorded in the History with reason `moved`. What separates them is who pays: the sweep moves an idle thread for the fleet's balance, the arriving turn moves itself because the prefill pays for itself over the turns that remain. The counter does not tell the two apart — the reason in the History does.",
+    "body": "A thread taken from one node and bound to another, counted in the fleet block's `rebind` cell (`threads_rebound`). One counter, two events, and both are rebinds: the sweep's priced move, which evens out the distribution and logs `rebind thread=… src=… dst=…`, and an arriving request that is re-homed before its dispatch, logged `migrate thread=… from=… to=…` and recorded in the History with reason `moved`. What separates them is who pays: the sweep moves an idle thread for the fleet's balance, the arriving turn moves itself because the prefill pays for itself over the turns that remain. The counter does not tell the two apart — the reason in the History does.",
     "see": [
       "Share, target share",
       "Curve"
@@ -274,6 +274,15 @@
     ]
   },
   {
+    "term": "Period rate (⌀ tok/s)",
+    "body": "The **decode rate over the selected period** in the load block's model table: `Σ completion_tokens / Σ generation_seconds` for one model — how fast it decodes while it decodes. Contention from other models on the same node is inside those seconds, idle time is not; a model that was fast for ten minutes and idle afterwards is not a slow model. Below 30 s of generation the cell reads `—` (two tokens in 0.02 s is noise, not a rate), and the total row is the quotient of the sums, not the sum of the row rates. It is not the **Node total** (a node's throughput in one 5 s bucket) and not the rate the distribution block prints per node: that one carries `now`, because it is the newest bucket, while this one is an average over the window.",
+    "see": [
+      "Decode",
+      "Node total",
+      "Window, since"
+    ]
+  },
+  {
     "term": "Ledger",
     "body": "The per-node record of what each machine *did* since the last reset: idle, loading, prefill, mixed and decode as exclusive seconds, plus requests and tokens. The five states add up to `sampled_seconds` — the time the node was actually observed in that window, each ten-second tick charged to the state seen at its start — and that is the denominator of every percentage in the load rows: a state's share is its seconds divided by `sampled_seconds`, not by the window's wall clock (see **Window, since**). It lives in `/stats → host_stats` and `/healthz → load`, is persisted in `~/.ripple/host_stats.json`, and is the table *Load per host* — the first of the three in the **Loads (hosts, API, models)** section. It counts the node's work, not RIPPLE's decisions.",
     "see": [
@@ -285,7 +294,7 @@
   },
   {
     "term": "Uptime",
-    "body": "The runtime of the RIPPLE process since its last start (`uptime_seconds`), printed in the KPI strip and cleared only by a restart — not by a ledger reset: **Window, since** is the stretch the ledger covers, and `POST /admin/stats/reset` moves that window while the uptime keeps counting.",
+    "body": "The runtime of the RIPPLE process since its last start (`uptime_seconds`), printed in the footer and cleared only by a restart — not by a ledger reset: **Window, since** is the stretch the ledger covers, and `POST /admin/stats/reset` moves that window while the uptime keeps counting.",
     "see": [
       "Window, since",
       "Ledger"
@@ -318,7 +327,7 @@
   },
   {
     "term": "Cross-check",
-    "body": "The second book under the Load block: `RQ`, `PTK` and `CTK` read from each node's own SQLite (`GET /admin/api/usage?range=today`), printed beside RIPPLE's ledger and never added to it. It is there to be compared, not merged — the gap is the traffic that went past RIPPLE — and it is deliberately independent: `POST /admin/stats/reset` zeroes RIPPLE's ledger and leaves the node's table counting, so right after a reset the two disagree and both are right.",
+    "body": "The second book under the Load block: `RQ`, `PTK` and `CTK` read from each node's own SQLite (`GET /admin/api/usage?range=7d`, `?range=30d`), printed beside RIPPLE's ledger and never added to it. It is comparable only for those two periods: the node knows today, 7 days and 30 days, and today begins at midnight rather than at the block's window. It is there to be compared, not merged — the gap is the traffic that went past RIPPLE — and it is deliberately independent: `POST /admin/stats/reset` zeroes RIPPLE's ledger and leaves the node's table counting, so right after a reset the two disagree and both are right.",
     "see": [
       "Ledger",
       "RQ, PTK, CTK, PP, TG",

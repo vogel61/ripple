@@ -26,6 +26,11 @@
     --fg:#e8ecf1;
     --fg-2:#a8b2c0;
     --fg-3:#7b8694;
+    /* Eine Stufe dunkler als `--fg-3` (Kontrast 5,26 auf `--bg` → 3,71): die
+       Zeile eines Modells, das niemand zugelassen hat. Der Abstand zu `--fg-3`
+       war am Schirm kaum zu sehen, und eine Absage, die man nicht sieht, ist
+       keine. Lesbar bleibt sie: 3,71 auf `--bg`, 3,46 auf `--surface`. */
+    --fg-4:#646d79;
     --accent:#6f9dff;
     --accent-dim:rgba(111,157,255,.22);
 
@@ -579,17 +584,6 @@
   .spark-line{fill:none;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
   .spark-line.total{stroke:var(--load)}
 
-  /* ── Kennzahlenleiste ───────────────────────────────────────────────────── */
-  .kpis{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:1px;
-        background:var(--line);border:1px solid var(--line);border-radius:var(--radius);
-        overflow:hidden;margin-top:var(--s5)}
-  .kpi{background:var(--surface);padding:var(--s3) var(--s4)}
-  .kpi-lbl{font-size:var(--t-xs);color:var(--fg-3);letter-spacing:.02em;white-space:nowrap}
-  .kpi-val{font-size:var(--t-xl);font-weight:600;letter-spacing:-.015em;line-height:1.3}
-  .kpi-val .den{font-size:var(--t-s);font-weight:500;color:var(--fg-3)}
-  .kpi-sub{font-size:var(--t-xs);color:var(--fg-3);white-space:nowrap;overflow:hidden;
-           text-overflow:ellipsis}
-
   /* ── 2 Verteilung: ein Block je Modell, nebeneinander ───────────────────── */
   /* Seit #73 teilt sich `2` die Zeile nicht mehr mit der Thread-Registry (die
      hat einen eigenen Tab): was bleibt, ist der Vergleich der Modelle
@@ -754,9 +748,22 @@
      zugelassen" heißt, dass nichts passiert — das ist Grau. Die Regel steht
      **nach** `tr.dim`, damit sie gewinnt, wenn beide gelten: nicht zugelassen
      ist die leisere der zwei Dimmungen, auch in der Modellzelle (die bei `dim`
-     noch `--fg-2` trägt). */
-  tr.off td{color:var(--fg-3)}
-  tr.off .model-cell{color:var(--fg-3)}
+     noch `--fg-2` trägt). Sie nimmt `--fg-4`, eine Stufe unter `--fg-3`: der
+     Unterschied zu einer geladenen, aber gesperrten Zeile war am Schirm kaum
+     wahrnehmbar, und der Modellname steht mit — fett und dunkel setzt er den
+     unteren Block der Liste gegen die zugelassenen Modelle ab. */
+  tr.off td{color:var(--fg-4)}
+  tr.off .model-cell{color:var(--fg-4)}
+  tr.off .model-name{color:var(--fg-4)}
+  /* Der Knotenname trägt seine Farbe selbst (`.node-name{color:var(--fg)}`,
+     weiter unten), und eine eigene Farbe schlägt die Dimmung der Zeile: eine
+     Zeile ohne Zulassung behielt einen schneeweißen, fetten Knotennamen
+     mitten in einer dunklen Zeile (#272). Er geht jetzt mit — `--fg-2` bei
+     `dim`, `--fg-4` bei `off`, dieselben zwei Stufen wie Zelle und Modellname.
+     Nur die Modelltabelle: die Knoten-Seite baut ihre Zeilen aus `.node-row`,
+     nicht aus `tr`. */
+  tr.dim .node-name{color:var(--fg-2)}
+  tr.off .node-name{color:var(--fg-4)}
   .dot{display:inline-block;width:9px;height:9px;border-radius:50%;vertical-align:middle}
   .dot.on{background:var(--ok);box-shadow:0 0 0 3px rgba(87,166,57,.14)}
   .dot.off{box-shadow:inset 0 0 0 1.5px var(--line-3);background:transparent}
@@ -887,6 +894,25 @@
   #load .load-toggle:hover{color:var(--fg);border-color:var(--line-3)}
   #load .load-toggle[aria-pressed="true"]{color:var(--fg);background:var(--surface-3);
                                           border-color:var(--line-3)}
+  /* Der vierte Block (#265): die acht Zähler der Flotte unter den drei
+     Tabellen, als Band aus Kacheln. `minmax(280px,1fr)` ist gemessen: acht
+     Spalten einer Tabelle bräuchten 159 px je Zahl (das russische
+     `Перепривязка` ist 147 px breit und bricht nicht um), bei 1440 px hat die
+     Seite 1327 px für neun Zellen — 154. Eine Kachel mit 280 px Untergrenze
+     gibt bei 1440 px vier je Reihe (332 px), bei 900 px zwei, auf dem Telefon
+     eine, und in jeder Sprache bleibt das Label in seiner Kachel. Das Band
+     selbst ist die 1-px-Linienteilung des alten Streifens: eine Fläche,
+     acht Fächer. */
+  #load .load-fleet-block{padding:var(--s4) var(--s4) 0}
+  #load .fleet-counters{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));
+                        gap:1px;background:var(--line);border:1px solid var(--line);
+                        border-radius:var(--radius);overflow:hidden;margin-top:10px}
+  #load .fc{background:var(--surface);padding:var(--s3) var(--s4);display:flex;
+            flex-direction:column;gap:1px}
+  #load .fc-lbl{font-size:var(--t-xs);font-weight:600;text-transform:uppercase;
+                letter-spacing:.06em;color:var(--fg-2);line-height:1.35}
+  #load .fc-val{font-size:var(--t-l);font-weight:600;letter-spacing:-.01em;
+                font-variant-numeric:tabular-nums;font-feature-settings:"tnum" 1}
   /* Das untere Padding ist um den Absatz der Summenzeile gekürzt (#102/#106):
      die Summe steht 8 px tiefer als ihre Teile, und der Block wächst deshalb
      nicht — 12 + 4 + 8 ist dasselbe wie 12 + 12. */
@@ -1103,14 +1129,20 @@
      gestreckt werden nur Textfelder, deren `.tip` innen sitzt. */
   .th-meta > .chip{align-self:center}
   .th-meta{font-size:var(--t-xs);color:var(--fg-3);margin-top:5px;display:flex;flex-wrap:wrap;
-           gap:0 10px}
+           gap:0 10px;align-items:center}
   /* Die Felder der Metazeile werden auf die Hoehe des Loeschknopfs gestreckt
      (25 px statt 17 px). Ein `.tip` zeichnet seine punktierte Unterkante am
      Rand seines Kastens: als direktes Kind der Flex-Zeile also 9 px unter dem
      Text, waehrend die Werte daneben (deren `.tip` innen sitzt) die Linie am
      Text tragen (#55, #57). Deshalb steckt der Tipp jedes Feldes in einem
      eigenen `<span>` — der wird gestreckt, die Linie bleibt am Text. Die
-     Unterkante gehoert nie auf das Flex-Kind. */
+     Unterkante gehoert nie auf das Flex-Kind.
+     `align-items:center` (gemessen): ohne die Zeile stand der Text der Felder
+     am oberen Rand ihres gestreckten Kastens, waehrend der Knopf seine
+     Beschriftung in seinem 25-px-Kasten mittig setzt — „löschen" sass 4 px
+     tiefer als „alpha · 44 Züge · …" daneben. Zentriert liegen die
+     Textoberkanten auf derselben Pixelzeile (359,7 = 359,7), und der Kasten
+     eines Feldes schrumpft dabei auf seine Texthöhe. */
 
   /* ── Entscheidungsstrom ─────────────────────────────────────────────────── */
   /* Seit #56 im eigenen Tab `Verlauf`: kein eigenes Scrollfenster mehr, die
@@ -1202,8 +1234,8 @@
   .tip:hover{border-bottom-color:var(--fg-3)}
   /* Zelle als Ganzes ist der Hover-Zielbereich; nur die Zahl wird markiert. */
   .tip.cell{border-bottom:0;cursor:help}
-  .tip.cell .metric-val,.tip.cell .kpi-val{border-bottom:1px dotted var(--line-3)}
-  .tip.cell:hover .metric-val,.tip.cell:hover .kpi-val{border-bottom-color:var(--fg-3)}
+  .tip.cell .metric-val{border-bottom:1px dotted var(--line-3)}
+  .tip.cell:hover .metric-val{border-bottom-color:var(--fg-3)}
   #tip-layer{
     position:fixed;left:0;top:0;z-index:200;
     width:max-content;max-width:320px;
@@ -1483,9 +1515,6 @@
      kürzen drei von vier Schlüsseln. Vorher stand hier 1200, und ein iPad
      10,9"/11" im Querformat meldet 1180–1194 CSS px: es bekam eine Spalte,
      obwohl zwei getragen hätten. */
-  @media (max-width:1180px){
-    .kpis{grid-template-columns:repeat(4,minmax(0,1fr))}
-  }
   @media (max-width:1100px){
     .fleet{grid-template-columns:minmax(0,1fr)}
     .legend-body{grid-template-columns:repeat(4,minmax(0,1fr))}
@@ -1501,7 +1530,6 @@
        diese Zeile mit `width:auto` überschrieb. Seit #127 ist der Container
        ohnehin 100 % breit. */
     #dist{grid-template-columns:minmax(0,1fr)}
-    .kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
     .legend-body{grid-template-columns:repeat(2,minmax(0,1fr))}
     .metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--s3) var(--s4)}
     .masthead{flex-direction:column;gap:var(--s3)}

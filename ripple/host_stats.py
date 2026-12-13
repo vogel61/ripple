@@ -26,6 +26,32 @@ key. Only the name of the key is kept — never its value — and only the work
 half: the five states are states of a *node*, and a node's idle time has no
 author to charge it to.
 
+Issue #259 adds the third dimension — per model — and the period the whole
+block reads over. The three tables used to answer for different spans: per node
+and per key read the cumulative counters, per model read a 900 s in-memory
+series, and the operator compared 1 180 103 501 tokens per key with 213 777 per
+model in the same block. So every row now carries two sparse bucket maps beside
+its counters (per minute for 24 h, per hour for 30 d), and one `period` chooses
+the span for all three tables: 15m, 24h, 7d, 30d, or `reset` (the cumulative
+counters, the behaviour the block had). The buckets are persisted with the
+counters, pruned on flush, and zeroed by a reset like everything else. A file
+written before they existed still loads: both sections are optional and the
+version stays 1.
+
+Issue #265 adds the fleet row. `/stats` reported six counters that belong to the
+process rather than to a node — the 503s and 507s the proxy answered itself, the
+thread cache's hits, new threads, evictions and rebinds — and the page printed
+them under the node cards, beside a block that answers for a period. They now
+have a row of their own with the same two bucket maps, fed by a **delta sampler**
+on the probe tick: the counters in `Stats` are monotonic, so each tick stores
+`value - last_seen` into the bucket that contains it. The first tick after a
+start records nothing (as the state sampler does), a counter below its last seen
+value means the process restarted under a persisted ledger and is recorded as 0
+and re-baselined — never as a negative. The baseline itself stays in memory: a
+persisted one would charge the previous process's work to this one. `requests`
+and `errors` in the fleet row are taken from the host total, so the row and
+`load.total` cannot disagree about a number the ledger already counts.
+
 The ledger is persisted (`stats.file`, atomic write: `.tmp` + `rename`) and can
 be zeroed from the dashboard (`POST /admin/stats/reset`). It survives a restart;
 `reset_at` says when it was last zeroed, `started_at` when this process started.
@@ -41,7 +67,7 @@ import json
 import logging
 import os
 import time
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any, cast
 
@@ -65,8 +91,119 @@ WORK = ("requests", "errors", "prompt_tokens", "completion_tokens",
 COUNTED_WORK = ("requests", "errors", "prompt_tokens", "completion_tokens",
                 "requests_without_usage")
 
+# The fleet counters (issue #265): the row's key in the payload, and the
+# attribute of `Stats` it is read from on the probe tick. Two names because the
+# payload answers "http_503 in this period" while `Stats` has always called the
+# process-lifetime number `http_503_total` — renaming that would break `/stats`,
+# and serving `_total` here would claim a span the number does not have.
+FLEET_COUNTERS = (
+    ("http_503", "http_503_total"),
+    ("http_507", "http_507_total"),
+    ("thread_hits", "thread_hits"),
+    ("threads_new", "threads_new"),
+    ("threads_evicted", "threads_evicted"),
+    ("threads_rebind", "threads_rebound"),
+)
+FLEET_FIELDS = tuple(key for key, _ in FLEET_COUNTERS)
+# The row the snapshot serves: the six above, plus the two the ledger already
+# counts per host and that the fleet row therefore only *reads* from `total`.
+FLEET_ROW = ("requests", "errors") + FLEET_FIELDS
+
 # The three fields of the node's own count that are comparable with the ledger.
 CROSS_FIELDS = ("requests", "prefill_seconds", "generation_seconds")
+
+# The bucket maps (issue #259). Every row keeps the work fields per minute and
+# per hour beside its cumulative counters, so the same ledger can answer for a
+# 15-minute span. A minute map holds 24 h, an hour map 30 d; a window ≤ 24 h
+# sums minutes, a longer one hours. Nothing is written for a slot where no work
+# happened — 1440 + 720 empty dicts per row would be most of the file.
+MINUTE = 60
+HOUR = 3600
+MINUTE_SLOTS = 24 * 60           # 1440 minute buckets = 24 h
+HOUR_SLOTS = 30 * 24             # 720 hour buckets = 30 d
+MINUTE_RETENTION = MINUTE_SLOTS * MINUTE
+HOUR_RETENTION = HOUR_SLOTS * HOUR
+BUCKET_MAPS = ("buckets_m", "buckets_h")
+
+# The period tokens `/healthz?period=` accepts, and the span each one names.
+# `reset` is the cumulative counters, which is what the block showed before
+# issue #259 — and the default, so an old page keeps its old numbers.
+PERIODS = {"15m": 15 * MINUTE, "24h": 24 * HOUR, "7d": 7 * 24 * HOUR,
+           "30d": 30 * 24 * HOUR}
+PERIOD_RESET = "reset"
+DEFAULT_PERIOD = PERIOD_RESET
+
+# What a bucket may carry: the work fields on every row, the five states and
+# `sampled_seconds` on a host row only, the six fleet counters on the fleet row
+# only. Validated on load so a damaged file cannot inject a column the payload
+# never reads.
+BUCKET_FIELD_NAMES = frozenset(WORK) | frozenset(STATES) | {"sampled_seconds"}
+
+# Every bucket value that is a whole count, in either kind of row: written as an
+# int and read back with `_count`, so `3.0` never enters the file.
+COUNTED_BUCKET_FIELDS = frozenset(COUNTED_WORK) | frozenset(FLEET_FIELDS)
+
+
+def period_seconds(period: str) -> float:
+    """The nominal span of a period token; `reset` has none (0.0).
+
+    Raises `ValueError` for anything else — the endpoint turns that into the
+    400 the page needs, and a caller that guessed a token gets told which ones
+    exist instead of silently reading zeros.
+    """
+    if period == PERIOD_RESET:
+        return 0.0
+    try:
+        return float(PERIODS[period])
+    except (KeyError, TypeError):
+        known = ", ".join(list(PERIODS) + [PERIOD_RESET])
+        raise ValueError(f"unknown period {period!r} — one of {known}") from None
+
+
+# The node's own `GET /admin/api/usage` knows three spans — `today`, `7d`,
+# `30d` — and answers 422 for `1h` and `24h` (issue #268). Only a period the
+# node can answer for the *same* span may be read against the block: `today`
+# begins at midnight, is neither rolling nor the reset instant, and therefore
+# compares to none of the five. One table, no chain of ifs: the value is the
+# `?range=` the node must be asked for; `None` means "there is nothing to ask".
+NODE_RANGES = {"15m": None, "24h": None, "7d": "7d", "30d": "30d",
+               "reset": None}
+
+# Why a `cross` block cannot be read against the block: one token per state.
+# A token, not a sentence — the page owns the words (issue #268).
+#
+# `no_node_range`: the node has no span for this period (`15m`, `24h`, `reset`).
+# `ledger_shorter`: the node's span is real, but the ledger's own history begins
+# inside the window (issue #269). The bucket maps started when the feature
+# landed, and a reset moves `data_since` without touching the node's database —
+# so the node counts 168 h while the block counts 4.2 h. Same spans, different
+# books: the difference is missing history, not traffic that went past RIPPLE.
+CROSS_REASON_NO_RANGE = "no_node_range"
+CROSS_REASON_LEDGER_SHORTER = "ledger_shorter"
+
+
+def node_range(period: str) -> str | None:
+    """The `?range=` the node must be asked for `period`, or `None`.
+
+    `None` is an answer, not a failure: the node has no span for this period,
+    so there is nothing to compare it with. An unknown token raises `KeyError`
+    — the endpoint has already validated it, and a silent `None` would turn a
+    typo into "the node cannot answer this", which is a different statement
+    (issue #268).
+    """
+    return NODE_RANGES[period]
+
+
+def cross_tolerance(period: str) -> float:
+    """One bucket of the grid `period` reads — the slack on the coverage check.
+
+    `data_since` is the *start* of a bucket, so it can lie up to one bucket
+    before the first second the ledger really holds. Without the slack the
+    boundary bucket would flip `comparable` on and off twice a minute for a
+    reason that is not a change in the data (issue #269). Same grid as
+    `snapshot`: minutes up to 24 h, hours beyond.
+    """
+    return MINUTE if period_seconds(period) <= MINUTE_RETENTION else HOUR
 
 
 def _number(value: Any) -> float | None:
@@ -146,14 +283,180 @@ def cross_from_usage(payload: Any) -> dict[str, int | float] | None:
     return out
 
 
+def work_delta(*, usage: dict[str, Any] | None, client_seconds: float,
+               ok: bool = True) -> dict[str, float]:
+    """What one answered request adds, before it is added anywhere.
+
+    One function, so the cumulative counters and the two bucket maps cannot
+    disagree about what a request *is*: the same dict is applied to both.
+    `requests` counts answers the node gave RIPPLE (a failed connect is an
+    `errors` entry and no request: the node never saw it).
+    """
+    delta: dict[str, float] = {"requests": 1}
+    if not ok:
+        delta["errors"] = 1
+    waited = _number(client_seconds)
+    if waited is not None:
+        delta["client_seconds"] = waited
+    usage = usage if isinstance(usage, dict) else None
+    prompt = _count(usage.get("prompt_tokens")) if usage else None
+    completion = _count(usage.get("completion_tokens")) if usage else None
+    if prompt is not None:
+        delta["prompt_tokens"] = prompt
+    if completion is not None:
+        delta["completion_tokens"] = completion
+    prefill = _number(usage.get("prompt_eval_duration")) if usage else None
+    generation = _number(usage.get("generation_duration")) if usage else None
+    if prefill is None or generation is None:
+        # The tokens may be known, the split is not: an OpenAI-compatible
+        # backend answers plain usage, a client abort answers nothing. Count it
+        # and leave the split alone — the point of the number is that the ledger
+        # does not shrink silently.
+        delta["requests_without_usage"] = 1
+        return delta
+    delta["prefill_seconds"] = prefill
+    delta["generation_seconds"] = generation
+    return delta
+
+
+def _drop_before(buckets: dict[int, dict[str, float]], oldest_kept: int) -> None:
+    """Delete every slot below `oldest_kept`; the map keeps its last N slots."""
+    for slot in [s for s in buckets if s < oldest_kept]:
+        del buckets[slot]
+
+
+def _buckets_out(buckets: dict[int, dict[str, float]]) -> dict[str, dict[str, Any]]:
+    """One bucket map as the file holds it: string slots, rounded seconds.
+
+    JSON object keys are strings anyway; writing them as such keeps the file
+    readable without a decoder in between. Counts stay whole, the three second
+    sums keep three decimals like the cumulative row they sit beside.
+    """
+    out: dict[str, dict[str, Any]] = {}
+    for slot in sorted(buckets):
+        out[str(slot)] = {
+            key: (int(value) if key in COUNTED_BUCKET_FIELDS
+                  else round(float(value), 3))
+            for key, value in sorted(buckets[slot].items())
+        }
+    return out
+
+
+def _buckets_in(row: Any, raw: Any, allowed: frozenset[str]) -> None:
+    """Read both bucket maps of `raw` into `row`, skipping whatever is damaged.
+
+    Shared by every row that carries the maps, so a file written by one version
+    and read by the next cannot be accepted by one row class and rejected by the
+    other. A field name the row's payload never reads is dropped here rather
+    than carried into the snapshot.
+    """
+    if not isinstance(raw, dict):
+        return
+    for attr in BUCKET_MAPS:
+        raw_map = raw.get(attr)
+        if not isinstance(raw_map, dict):
+            continue
+        buckets = getattr(row, attr)
+        for slot, entry in raw_map.items():
+            try:
+                key = int(slot)
+            except (TypeError, ValueError):
+                continue
+            if key < 0 or not isinstance(entry, dict):
+                continue
+            bucket = buckets.setdefault(key, {})
+            for field_name, value in entry.items():
+                if field_name not in allowed:
+                    continue
+                number = (_count(value) if field_name in COUNTED_BUCKET_FIELDS
+                          else _number(value))
+                if number is not None:
+                    bucket[field_name] = bucket.get(field_name, 0) + number
+
+
+class _BucketMaps:
+    """The two sparse bucket maps and the arithmetic over them (issue #259).
+
+    Deliberately **not** a dataclass: every row declares its own counters and
+    its own two maps, so the field order of `WorkCounters` — which the file,
+    `as_dict` and `from_dict` all read — cannot be changed by a shared base
+    class. What is shared is the arithmetic: a slot is a minute or an hour, and
+    one `add_to_buckets` serves every row that has something to charge.
+    """
+
+    buckets_m: dict[int, dict[str, float]]
+    buckets_h: dict[int, dict[str, float]]
+
+    # -- buckets (issue #259) ----------------------------------------------
+    def add_to_buckets(self, values: dict[str, float], *,
+                       at: float | None = None) -> None:
+        """Charge `values` to the minute and the hour that contain `at`.
+
+        One request is exactly one slot in each map: the same instant picks
+        both, so the minute sum and the hour sum of a day cannot drift apart.
+        """
+        moment = time.time() if at is None else float(at)
+        for buckets, slot in ((self.buckets_m, int(moment) // MINUTE),
+                              (self.buckets_h, int(moment) // HOUR)):
+            row = buckets.get(slot)
+            if row is None:
+                row = buckets[slot] = {}
+            for key, value in values.items():
+                row[key] = row.get(key, 0) + value
+
+    def bucket_totals(self, *, start: float, end: float,
+                      minutes: bool) -> dict[str, float]:
+        """Sum the slots that overlap `[start, end]`, from one map.
+
+        `minutes` chooses the map the caller's span is served from — minutes up
+        to 24 h, hours beyond it. A slot is included whole even when the span
+        starts inside it; that is the resolution the map offers, and
+        `data_since`/`since` say where the reading begins.
+        """
+        buckets = self.buckets_m if minutes else self.buckets_h
+        width = MINUTE if minutes else HOUR
+        first, last = int(start) // width, int(end) // width
+        out: dict[str, float] = {}
+        for slot, row in buckets.items():
+            if slot < first or slot > last:
+                continue
+            for key, value in row.items():
+                out[key] = out.get(key, 0) + value
+        return out
+
+    def oldest_bucket(self, *, minutes: bool) -> float | None:
+        """The start of the oldest slot in the map, or None when it is empty."""
+        buckets = self.buckets_m if minutes else self.buckets_h
+        if not buckets:
+            return None
+        return min(buckets) * (MINUTE if minutes else HOUR)
+
+    def prune(self, *, now: float) -> None:
+        """Drop slots outside the retention of each map; never a counter.
+
+        The cumulative counters are the `reset` answer and outlive every
+        window, so pruning touches the two maps only. Called from `flush()`:
+        the file and the maps age together.
+        """
+        moment = int(now)
+        _drop_before(self.buckets_m, moment // MINUTE - MINUTE_SLOTS + 1)
+        _drop_before(self.buckets_h, moment // HOUR - HOUR_SLOTS + 1)
+
+
 @dataclass
-class WorkCounters:
+class WorkCounters(_BucketMaps):
     """What a row answered and what it cost — the half every row shares.
 
     The same measurement, taken at the same place, is asked for per node
-    (issue #33) and per client key (issue #208). One class and one `add_work()`
-    for both: two copies would let the node table and the token table disagree
-    about what a request *is*, and the operator reads them side by side.
+    (issue #33), per client key (issue #208) and per model (issue #259). One
+    class and one `add_work()` for all three: copies would let the tables
+    disagree about what a request *is*, and the operator reads them side by side.
+
+    Beside the cumulative counters sit two sparse bucket maps (issue #259): the
+    same work fields per minute (`buckets_m`, 24 h) and per hour (`buckets_h`,
+    30 d). The counters answer `period=reset`; the maps answer the four windows.
+    Both are fed from the same `work_delta`, so the two can never disagree about
+    a request — only about the span they describe.
 
     `requests` counts answers the node gave RIPPLE (a failed connect is an
     `errors` entry and no request: the node never saw it).
@@ -167,47 +470,45 @@ class WorkCounters:
     generation_seconds: float = 0.0
     client_seconds: float = 0.0
     requests_without_usage: int = 0
+    buckets_m: dict[int, dict[str, float]] = field(default_factory=dict)
+    buckets_h: dict[int, dict[str, float]] = field(default_factory=dict)
 
     def zero(self) -> None:
+        """Every counter to zero and both bucket maps emptied (a reset)."""
         for f in fields(self):
-            setattr(self, f.name, 0 if f.type in (int, "int") else 0.0)
+            if f.name in BUCKET_MAPS:
+                getattr(self, f.name).clear()
+                continue
+            setattr(self, f.name, 0 if f.name in COUNTED_WORK else 0.0)
 
     def add_work(self, *, usage: dict[str, Any] | None, client_seconds: float,
-                 ok: bool = True) -> None:
-        """One answered request. The split is summed only when the node gave it."""
-        self.requests += 1
-        if not ok:
-            self.errors += 1
-        waited = _number(client_seconds)
-        if waited is not None:
-            self.client_seconds += waited
-        usage = usage if isinstance(usage, dict) else None
-        prompt = _count(usage.get("prompt_tokens")) if usage else None
-        completion = _count(usage.get("completion_tokens")) if usage else None
-        if prompt is not None:
-            self.prompt_tokens += prompt
-        if completion is not None:
-            self.completion_tokens += completion
-        prefill = _number(usage.get("prompt_eval_duration")) if usage else None
-        generation = _number(usage.get("generation_duration")) if usage else None
-        if prefill is None or generation is None:
-            # The tokens may be known, the split is not: an OpenAI-compatible
-            # backend answers plain usage, a client abort answers nothing. Count
-            # it and leave the split alone — the point of the number is that the
-            # ledger does not shrink silently.
-            self.requests_without_usage += 1
-            return
-        self.prefill_seconds += prefill
-        self.generation_seconds += generation
+                 ok: bool = True, at: float | None = None) -> None:
+        """One answered request, cumulative and bucketed by the same delta."""
+        delta = work_delta(usage=usage, client_seconds=client_seconds, ok=ok)
+        for key, value in delta.items():
+            setattr(self, key, getattr(self, key) + value)
+        self.add_to_buckets(delta, at=at)
 
     def as_dict(self, name: str | None = None) -> dict[str, Any]:
-        """The work fields; `name` only when the caller has one to give."""
+        """The work fields; `name` only when the caller has one to give.
+
+        The read shape of every payload row. The bucket maps are deliberately
+        absent: they are the file's business, and a payload carrying 2 160
+        slots per row would be unreadable for the operator it is for.
+        """
         row: dict[str, Any] = {}
         if name is not None:
             row["name"] = name
         for key in WORK:
             value = getattr(self, key)
             row[key] = value if key in COUNTED_WORK else round(value, 3)
+        return row
+
+    def as_stored(self, name: str | None = None) -> dict[str, Any]:
+        """The file's shape: the read row plus both bucket maps."""
+        row = self.as_dict(name)
+        row["buckets_m"] = _buckets_out(self.buckets_m)
+        row["buckets_h"] = _buckets_out(self.buckets_h)
         return row
 
     @classmethod
@@ -220,6 +521,7 @@ class WorkCounters:
             number = _count(value) if key in COUNTED_WORK else _number(value)
             if number is not None:
                 setattr(out, key, number)
+        _buckets_in(out, raw, BUCKET_FIELD_NAMES)
         return out
 
 
@@ -237,11 +539,20 @@ class HostCounters(WorkCounters):
     # did not answer is in no state, so the row's window can be smaller.
     sampled_seconds: float = 0.0
 
-    def add_state(self, state: str, seconds: float) -> None:
+    def add_state(self, state: str, seconds: float, *,
+                  at: float | None = None) -> None:
+        """Charge `seconds` to one state, cumulatively and in both maps.
+
+        The bucket gets the state and `sampled_seconds` together, so the claim
+        that the five states add up to the window holds per bucket too — the
+        per-node table in a 15-minute period would otherwise print a request
+        count for 15 minutes beside a state time since the last reset.
+        """
         if state not in STATES or seconds <= 0:
             return
         setattr(self, state, getattr(self, state) + seconds)
         self.sampled_seconds += seconds
+        self.add_to_buckets({state: seconds, "sampled_seconds": seconds}, at=at)
 
     def as_dict(self, name: str | None = None) -> dict[str, Any]:
         row = super().as_dict(name)
@@ -285,13 +596,111 @@ class KeyCounters(WorkCounters):
         return {"name": name, **super().as_dict()}
 
 
-class HostStats:
-    """The ledger: one row per host, one row per client key, plus a `total`.
+@dataclass
+class ModelCounters(WorkCounters):
+    """One row of the per-model table (issue #259): work, and no state.
 
-    The two tables answer the two halves of the operator's question (issue
-    #208). Per host: what the node did with its time, states included. Per key:
-    what that caller's traffic cost, states deliberately left out. Both are
-    persisted, both are zeroed by `reset()`.
+    The third dimension of the same counters, beside node (#33) and key
+    (#208). Only an answered request is attributed to a model: a failed
+    connect (`HostStats.error`) never reached one, exactly as it never reaches
+    a key row, so the three tables can still be compared line by line.
+    """
+
+    def as_dict(self, name: str | None = None) -> dict[str, Any]:
+        return {"name": name, **super().as_dict()}
+
+
+@dataclass
+class FleetCounters(_BucketMaps):
+    """The fleet's own counters, bucketed like every other row (issue #265).
+
+    Six numbers that belong to the process, not to a node: the 503s and 507s
+    the proxy answered itself, the thread cache's hits, new threads, evictions
+    and rebinds. `/stats` printed them under the node cards, beside a block that
+    answers for a period — so they read as that period's numbers. This row
+    gives them the same two sparse maps, and `snapshot()` serves it as
+    `load.fleet` for the selected span.
+
+    It is fed by a delta sampler on the probe tick (`HostStats.sample_fleet`),
+    never from the request path: the counters in `Stats` are already
+    process-lifetime, and a second increment at each call site would be a second
+    place to forget one.
+
+    `requests` and `errors` are deliberately **not** fields here. The snapshot
+    takes them from the host total, so the fleet row and `load.total` cannot
+    disagree about a number the ledger already counts per node, per key and per
+    model.
+    """
+
+    http_503: int = 0
+    http_507: int = 0
+    thread_hits: int = 0
+    threads_new: int = 0
+    threads_evicted: int = 0
+    threads_rebind: int = 0
+    buckets_m: dict[int, dict[str, float]] = field(default_factory=dict)
+    buckets_h: dict[int, dict[str, float]] = field(default_factory=dict)
+
+    def zero(self) -> None:
+        """Every counter to zero and both maps emptied (a reset)."""
+        for key in FLEET_FIELDS:
+            setattr(self, key, 0)
+        self.buckets_m.clear()
+        self.buckets_h.clear()
+
+    def add(self, values: dict[str, float], *, at: float | None = None) -> None:
+        """Charge one tick's deltas to the counters and to both maps.
+
+        A value of 0 is charged like any other: the tick after a restart writes
+        the 0 the sampler decided on, so the file says "nothing was added here"
+        instead of leaving the slot looking unmeasured. Fields the row does not
+        have are ignored — the sampler owns the mapping, and a stray key must
+        not invent a column.
+        """
+        clean = {key: value for key, value in values.items() if key in FLEET_FIELDS}
+        for key, value in clean.items():
+            setattr(self, key, getattr(self, key) + value)
+        if clean:
+            self.add_to_buckets(clean, at=at)
+
+    def as_dict(self) -> dict[str, Any]:
+        """The six counters, whole numbers, no `name`: the fleet is one row."""
+        return {key: int(getattr(self, key)) for key in FLEET_FIELDS}
+
+    def as_stored(self) -> dict[str, Any]:
+        """The file's shape: the counters plus both bucket maps."""
+        row = self.as_dict()
+        row["buckets_m"] = _buckets_out(self.buckets_m)
+        row["buckets_h"] = _buckets_out(self.buckets_h)
+        return row
+
+    @classmethod
+    def from_dict(cls, raw: Any) -> "FleetCounters":
+        out = cls()
+        if not isinstance(raw, dict):
+            return out
+        for key in FLEET_FIELDS:
+            number = _count(raw.get(key))
+            if number is not None:
+                setattr(out, key, number)
+        _buckets_in(out, raw, frozenset(FLEET_FIELDS))
+        return out
+
+
+class HostStats:
+    """The ledger: one row per host, per client key, per model, plus a `total`.
+
+    The three tables answer three halves of the operator's question (issues
+    #208, #259). Per host: what the node did with its time, states included.
+    Per key: what that caller's traffic cost, states deliberately left out.
+    Per model: what the model answered, the same work fields again. All are
+    persisted, all are zeroed by `reset()`, and all answer for the one `period`
+    the snapshot is asked for.
+
+    Beside them sits the fleet row (issue #265): the six process counters
+    `/stats` reports, with the same two bucket maps and the same `period`. It is
+    the one row nobody increments per request — `Stats` already counts them, and
+    `sample_fleet()` turns the difference between two probe ticks into a bucket.
     """
 
     def __init__(self, names: list[str] | tuple[str, ...] = (), *,
@@ -308,6 +717,18 @@ class HostStats:
         # value never enters this process's ledger, and `None` is a row of its
         # own for requests that came without one (loopback).
         self.keys: dict[str | None, KeyCounters] = {}
+        # The per-model table (issue #259): the same work counters, keyed by
+        # the model id the request named. Rows stay after a reset, like the
+        # key rows — a zeroed row says "this model has done nothing since".
+        self.models: dict[str, ModelCounters] = {}
+        # The fleet row (issue #265): the six process counters of `/stats`,
+        # bucketed like every other row. One row, no name.
+        self.fleet = FleetCounters()
+        # The counters as the previous tick saw them, and nothing on disk:
+        # a persisted baseline would charge the work of the *previous* process
+        # to this one after a restart. `None` means "no tick yet" — the first
+        # tick records nothing, like the state sampler's first tick.
+        self._fleet_seen: dict[str, int] | None = None
         # The fleet the ledger was built for. A host that the file still knows
         # but the configuration no longer has keeps its numbers on disk and is
         # not shown: the page shows the fleet, not the history of a rename.
@@ -320,13 +741,11 @@ class HostStats:
         self._last_tick: float | None = None
         self._last_flush: float = 0.0
         self.dirty = False
-        self.cross: dict[str, Any] = {
-            "range": "today",
-            "hosts": [],
-            "total": {key: 0 for key in CROSS_FIELDS},
-            "at": None,
-            "error": None,
-        }
+        self.cross: dict[str, dict[str, Any]] = {}
+        # ^ one blob per node range (`7d`, `30d`), written by `set_cross` and
+        #   chosen by `cross_view(period)`: a look at 30 d must not discard the
+        #   7 d read, and a period the node cannot answer for has no blob at
+        #   all (issue #268).
 
     # -- rows --------------------------------------------------------------
     def host(self, name: str) -> HostCounters:
@@ -383,18 +802,32 @@ class HostStats:
         """
         return sorted(self.keys.items(), key=lambda kv: (kv[0] is None, kv[0] or ""))
 
+    def model(self, name: str) -> ModelCounters:
+        """The row for a model id, created on first use (issue #259)."""
+        if name not in self.models:
+            self.models[name] = ModelCounters()
+        return self.models[name]
+
     def record(self, name: str, *, usage: dict[str, Any] | None,
                client_seconds: float, ok: bool = True,
-               key_name: str | None = None) -> None:
+               key_name: str | None = None, model: str | None = None,
+               at: float | None = None) -> None:
         """One request the node answered (streamed or not).
 
-        Counted twice on purpose (issue #208): once on the node that did the
-        work, once on the key that asked for it. The caller resolves the key
-        once per request, so one answered request is exactly one row in each
-        table and the two can be compared.
+        Counted three times on purpose (issues #208, #259): once on the node
+        that did the work, once on the key that asked for it, once on the model
+        it named. The caller resolves key and model once per request, so one
+        answered request is exactly one row in each table and the three can be
+        compared. `at` is the instant the buckets are charged to; production
+        leaves it out and the ledger reads the clock.
         """
-        self.host(name).add_work(usage=usage, client_seconds=client_seconds, ok=ok)
-        self.key(key_name).add_work(usage=usage, client_seconds=client_seconds, ok=ok)
+        self.host(name).add_work(usage=usage, client_seconds=client_seconds,
+                                 ok=ok, at=at)
+        self.key(key_name).add_work(usage=usage, client_seconds=client_seconds,
+                                    ok=ok, at=at)
+        if model:
+            self.model(model).add_work(usage=usage, client_seconds=client_seconds,
+                                       ok=ok, at=at)
         self.dirty = True
 
     def error(self, name: str) -> None:
@@ -425,22 +858,78 @@ class HostStats:
             if delta > 0:
                 self.sampled_seconds += delta
                 for name, state in self._observed.items():
-                    self.host(name).add_state(state, delta)
+                    self.host(name).add_state(state, delta, at=now)
                 self.dirty = True
         for name, state in states.items():
             if state in STATES:
                 self._observed[name] = state
 
     def forget_tick(self) -> None:
-        """Drop the sampling clock (after a reset: nothing before it counts)."""
+        """Drop the sampling clocks (after a reset: nothing before it counts).
+
+        Both clocks: the state sampler's and the fleet sampler's. A reset
+        zeroes the fleet row, so the baseline that fed it describes work that
+        has just been declared gone — the next tick re-baselines and charges
+        nothing, exactly as the first tick after a start does.
+        """
         self._observed = {}
         self._last_tick = None
+        self._fleet_seen = None
+
+    # -- fleet counters (issue #265) ---------------------------------------
+    def sample_fleet(self, counters: Any, *, now: float | None = None) -> None:
+        """One probe tick's worth of the fleet counters of `Stats`.
+
+        `counters` is anything carrying the six attributes named in
+        `FLEET_COUNTERS` (`Stats` does). They are process-lifetime and monotonic,
+        so the tick stores what changed since the previous one into the minute
+        and the hour that contain this tick — the same instant the states are
+        charged to. Two rules make that honest:
+
+        * the first tick after a start records nothing: there is no interval to
+          charge, and the counters are already where the process began;
+        * a counter **below** its last seen value means the process restarted
+          under a persisted ledger. That tick records 0 and re-baselines; the
+          lost tail is not a negative delta, and it must not shrink a period
+          the operator is reading.
+
+        The baseline is `_fleet_seen`, in memory only. Nothing about it is
+        written to `host_stats.json`: after a restart the sampler must begin
+        from "no tick yet", not from the previous process's numbers.
+        """
+        moment = time.time() if now is None else float(now)
+        current: dict[str, int] = {}
+        for key, attr in FLEET_COUNTERS:
+            value = getattr(counters, attr, None)
+            if isinstance(value, bool) or not isinstance(value, int):
+                continue
+            current[key] = value
+        previous, self._fleet_seen = self._fleet_seen, current
+        if previous is None:
+            return
+        delta: dict[str, float] = {}
+        for key, value in current.items():
+            last = previous.get(key)
+            if last is None:
+                continue
+            if value < last:
+                delta[key] = 0.0        # restarted: 0, never a negative
+            elif value > last:
+                delta[key] = float(value - last)
+        if not delta:
+            return
+        self.fleet.add(delta, at=moment)
+        self.dirty = True
 
     # -- cross-check -------------------------------------------------------
     def set_cross(self, rows: list[dict[str, Any]], *,
-                  range_name: str = "today", at: float | None = None,
+                  range_name: str, at: float | None = None,
                   error: str | None = None) -> None:
-        """Store the nodes' own count beside the ledger — never inside it."""
+        """Store the nodes' own count for one node range — never inside the ledger.
+
+        One blob per range (issue #268): the page may look at 7 d and then at
+        30 d, and the second read must not throw the first away.
+        """
         total: dict[str, Any] = {key: 0 for key in CROSS_FIELDS}
         clean: list[dict[str, Any]] = []
         for row in rows:
@@ -451,9 +940,87 @@ class HostStats:
                 entry[key] = number if number is not None else 0
                 total[key] += entry[key]
             clean.append(entry)
-        self.cross = {"range": range_name, "hosts": clean, "total": total,
-                      "at": round(time.time() if at is None else at, 3),
-                      "error": error}
+        self.cross[range_name] = {
+            "hosts": clean, "total": total,
+            "at": round(time.time() if at is None else at, 3),
+            "error": error,
+        }
+
+    def cross_view(self, period: str, *, now: float | None = None,
+                   data_since: float | None = None,
+                   window_seconds: float | None = None) -> dict[str, Any]:
+        """`/healthz → load.cross` for `period`, in one of three states.
+
+        **Comparable** (`7d`, `30d`, ledger at least as old as the window):
+        `range` names the `?range=` the node was asked, `hosts` and `total` are
+        its answer, and the page may read the row against the block — same
+        span, two books.
+
+        **Ledger shorter** (`7d`, `30d`, `data_since` inside the window): the
+        node's span is the whole window, the ledger's is not (issue #269).
+        `reason` is `ledger_shorter`, `coverage_seconds` is what the ledger
+        really covers and `window_seconds` the nominal span; `hosts` and
+        `total` still carry the node's answer for the whole span, because that
+        answer is real — it is the *reading against the block* that is not.
+
+        **Not comparable** (`15m`, `24h`, `reset`): `range` is `None` and
+        `reason` says why. `hosts` stays an empty list and `total` zeros, so
+        no reader can mistake a zero for a count; `error` stays `None`,
+        because an unavailable span is not a failed read. A comparable range
+        that has not been read yet has `at: None` and no rows — "not read",
+        which is again not an error (issue #268).
+
+        `comparable` is the conjunction of the two questions: does the node
+        have this span, *and* does the ledger cover it? `now`, `data_since`
+        and `window_seconds` come from `snapshot` when it has them, so the
+        cross-check and the block answer from one clock and one `data_since`;
+        called on its own it derives them the same way `snapshot` does.
+        """
+        at = time.time() if now is None else float(now)
+        if window_seconds is None:
+            window_seconds = (max(0.0, at - (self.reset_at or self.started_at))
+                              if period == PERIOD_RESET else period_seconds(period))
+        window = max(0.0, float(window_seconds))
+        if data_since is None:
+            if period == PERIOD_RESET:
+                data_since = self.reset_at or self.started_at
+            else:
+                data_since = (self._oldest_bucket(minutes=window <= MINUTE_RETENTION)
+                              or self.started_at)
+        since = min(float(data_since), at)
+        coverage = round(max(0.0, min(at - since, window)), 3)
+        spans = {"coverage_seconds": coverage, "window_seconds": round(window, 3)}
+
+        rng = node_range(period)
+        if rng is None:
+            return {
+                "period": period,
+                "range": None,
+                "comparable": False,
+                "reason": CROSS_REASON_NO_RANGE,
+                "hosts": [],
+                "total": {key: 0 for key in CROSS_FIELDS},
+                "at": None,
+                "error": None,
+                **spans,
+            }
+        blob = self.cross.get(rng)
+        # The ledger covers the span when its oldest bucket reaches back to the
+        # window's start — one bucket of slack, because `data_since` is a bucket
+        # start and the boundary slot must not decide the answer twice a minute.
+        shorter = since > at - window + cross_tolerance(period)
+        return {
+            "period": period,
+            "range": rng,
+            "comparable": not shorter,
+            "reason": CROSS_REASON_LEDGER_SHORTER if shorter else None,
+            "hosts": [dict(row) for row in (blob or {}).get("hosts", [])],
+            "total": dict((blob or {}).get("total")
+                          or {key: 0 for key in CROSS_FIELDS}),
+            "at": (blob or {}).get("at"),
+            "error": (blob or {}).get("error"),
+            **spans,
+        }
 
     # -- reset -------------------------------------------------------------
     def reset(self, *, now: float | None = None) -> float:
@@ -472,6 +1039,12 @@ class HostStats:
         # make the table forget which keys the fleet has seen.
         for row in self.keys.values():
             row.zero()
+        # …and the model rows (issue #259), which stay for the same reason.
+        for row in self.models.values():
+            row.zero()
+        # …and the fleet row (issue #265). It stays too: a zeroed fleet row is
+        # what every period has to answer from until the next tick charges it.
+        self.fleet.zero()
         self.sampled_seconds = 0.0
         self.reset_at = at
         self.forget_tick()
@@ -536,6 +1109,25 @@ class HostStats:
                 if name is not None and not isinstance(name, str):
                     continue
                 self.keys[name] = cast("KeyCounters", KeyCounters.from_dict(row))
+        # The per-model table (issue #259), optional for the same reason: a
+        # file written before it existed keeps its counters and starts
+        # bucketing; no version bump, no migration.
+        models = raw.get("models")
+        if isinstance(models, list):
+            for row in models:
+                if not isinstance(row, dict):
+                    continue
+                name = row.get("name")
+                if not isinstance(name, str) or not name:
+                    continue
+                self.models[name] = cast("ModelCounters", ModelCounters.from_dict(row))
+        # The fleet row (issue #265), optional like the two sections above: a
+        # file written before it existed loads with an empty fleet row, and the
+        # next tick starts bucketing. The delta baseline is *not* read from the
+        # file even when the row is there — it belongs to the process.
+        fleet = raw.get("fleet")
+        if isinstance(fleet, dict):
+            self.fleet = FleetCounters.from_dict(fleet)
         self.dirty = False
 
     def flush(self, *, force: bool = False, now: float | None = None) -> None:
@@ -547,17 +1139,28 @@ class HostStats:
             return
         if not force and at - self._last_flush < self.flush_seconds:
             return
+        # Age the bucket maps before they are written: a slot past 24 h (minute)
+        # or 30 d (hour) is gone from the file, and the cumulative counters are
+        # never touched (issue #259).
+        for row in (list(self.hosts.values()) + list(self.keys.values())
+                    + list(self.models.values()) + [self.fleet]):
+            row.prune(now=at)
         payload = {
             "version": 1,
             "started_at": round(self.started_at, 3),
             "reset_at": round(self.reset_at, 3) if self.reset_at else None,
             "sampled_seconds": round(self.sampled_seconds, 3),
-            "hosts": [row.as_dict(name) for name, row in
-                      ((n, self.hosts[n]) for n in self._order)],
+            "hosts": [self.hosts[n].as_stored(n) for n in self._order],
             # The per-token table (issue #208) beside the nodes, never inside a
             # row: it is a second dimension of the same work counters, and a
             # file the next start reads has to give both back unchanged.
-            "keys": [row.as_dict(name) for name, row in self._keys_by_name()],
+            "keys": [row.as_stored(name) for name, row in self._keys_by_name()],
+            # The per-model table (issue #259): the third dimension, written
+            # the same way so one restart keeps all three tables.
+            "models": [row.as_stored(name) for name, row in sorted(self.models.items())],
+            # The fleet row (issue #265): one object, not a list — the fleet is
+            # a single row. The delta baseline is deliberately absent.
+            "fleet": self.fleet.as_stored(),
         }
         tmp = self.path.with_name(self.path.name + ".tmp")
         try:
@@ -573,47 +1176,160 @@ class HostStats:
         self.dirty = False
 
     # -- view --------------------------------------------------------------
-    def snapshot(self, *, now: float | None = None) -> dict[str, Any]:
+    @staticmethod
+    def _column_sum(rows: list[dict[str, Any]],
+                    names: tuple[str, ...]) -> dict[str, Any]:
+        """The total row: one column sum, no name to carry."""
+        out = {key: 0 for key in names}
+        for row in rows:
+            for key in names:
+                out[key] += row.get(key, 0)
+        return {key: (out[key] if key in COUNTED_WORK else round(float(out[key]), 3))
+                for key in names}
+
+    @staticmethod
+    def _bucket_row(row: WorkCounters, name: str | None, names: tuple[str, ...], *,
+                    start: float, end: float, minutes: bool) -> dict[str, Any]:
+        """One row's fields summed over the slots the span covers.
+
+        Always carries `name`: every row of every table has one, and the key
+        row for unkeyed traffic is `None` like in the cumulative read.
+        """
+        totals = row.bucket_totals(start=start, end=end, minutes=minutes)
+        out: dict[str, Any] = {"name": name}
+        for key in names:
+            value = totals.get(key, 0)
+            out[key] = int(value) if key in COUNTED_WORK else round(float(value), 3)
+        return out
+
+    @staticmethod
+    def _fleet_row(total: dict[str, Any],
+                   counters: dict[str, Any]) -> dict[str, Any]:
+        """The fleet row: `requests`/`errors` from the total, the rest bucketed.
+
+        `requests` and `errors` are the two numbers the ledger already counts
+        per node, per key and per model. Copying them from `total` — instead of
+        keeping a seventh counter that is incremented on the request path —
+        makes it impossible for `load.fleet.requests` to disagree with
+        `load.total.requests`, whatever period is asked for.
+
+        The six fleet counters are the row's own; a field it does not have is 0,
+        never missing, so the page reads one fixed shape in every period.
+        """
+        row: dict[str, Any] = {
+            "requests": int(total.get("requests", 0)),
+            "errors": int(total.get("errors", 0)),
+        }
+        for key in FLEET_FIELDS:
+            row[key] = int(counters.get(key, 0))
+        return row
+
+    def _oldest_bucket(self, *, minutes: bool) -> float | None:
+        """The earliest instant any row's bucket map can answer for."""
+        oldest: float | None = None
+        for row in (list(self.hosts.values()) + list(self.keys.values())
+                    + list(self.models.values()) + [self.fleet]):
+            moment = row.oldest_bucket(minutes=minutes)
+            if moment is not None and (oldest is None or moment < oldest):
+                oldest = moment
+        return oldest
+
+    def snapshot(self, *, now: float | None = None,
+                 period: str = DEFAULT_PERIOD) -> dict[str, Any]:
         """The read shape of `/stats → host_stats` and `/healthz → load`.
 
-        `window_seconds` is the wall clock since the last reset, `sampled_seconds`
-        the time the states were actually sampled over — they differ when a node
-        did not answer a tick, and the page shows both instead of pretending the
-        five states cover a window they do not.
+        `period` chooses the span for all three tables (issue #259): `reset`
+        reads the cumulative counters (the block's behaviour before the
+        periods, and still the default), the four windows sum the bucket maps —
+        minutes up to 24 h, hours beyond that. `window_seconds` is the nominal
+        length of the selected period (900, 86400, 604800, 2592000; for
+        `reset`, the seconds since it) and `since` its start. `data_since` is
+        the earliest instant any bucket holds, so a fresh install can be read
+        as "24 h selected, data since 10:04" instead of claiming a day of
+        history it does not have.
 
-        `keys` is the same work counters per client key (issue #208), sorted by
-        `requests` descending — the operator reads it as a ranking, and the row
-        without a key takes its place in that order like any other. `keys_total`
-        is the column sum, no name, so the page can print a total row without
-        adding floats itself.
+        `sampled_seconds` is the time the states were actually sampled over —
+        they differ from the window when a node did not answer a tick, and the
+        page shows both instead of pretending the five states cover a window
+        they do not.
+
+        `keys` (issue #208) and `models` (issue #259) are the same work
+        counters per client key and per model, sorted by `requests` descending
+        — the operator reads them as rankings. `keys_total` and `models_total`
+        are the column sums, no name, so the page can print a total row without
+        adding floats itself. The three tables answer the same span, which is
+        the whole point: they are read side by side.
+
+        `fleet` (issue #265) is the one row that is not a table: the six process
+        counters `/stats` reports, for the same span. Its `requests` and
+        `errors` are copied from `total` — not summed again from a second
+        source — so a page that prints both cannot show two numbers for one
+        thing. The other six come from the fleet row, cumulative under `reset`
+        and summed from its buckets in a window.
         """
         at = time.time() if now is None else float(now)
-        since = self.reset_at or self.started_at
+        span = period_seconds(period)      # ValueError for an unknown token
         shown = self._fleet or self._order
-        rows = [self.hosts[name].as_dict(name) for name in shown if name in self.hosts]
-        total = HostCounters()
-        for name in shown:
-            row = self.hosts.get(name)
-            if row is None:
-                continue
-            for key in WORK + STATES + ("sampled_seconds",):
-                setattr(total, key, getattr(total, key) + getattr(row, key))
-        keys = sorted(self.keys.items(), key=lambda kv: -kv[1].requests)
-        # The column sum. A `WorkCounters`, not a `KeyCounters`: the total row
-        # has no name to carry, and `KeyCounters.as_dict` would write one.
-        keys_total = WorkCounters()
-        for _, row in keys:
-            for key in WORK:
-                setattr(keys_total, key, getattr(keys_total, key) + getattr(row, key))
+        host_fields = WORK + STATES + ("sampled_seconds",)
+        if period == PERIOD_RESET:
+            since = self.reset_at or self.started_at
+            data_since = since
+            host_rows = [self.hosts[name].as_dict(name)
+                         for name in shown if name in self.hosts]
+            total = self._column_sum(host_rows, host_fields)
+            keys = sorted(self.keys.items(), key=lambda kv: -kv[1].requests)
+            key_rows = [row.as_dict(name) for name, row in keys]
+            model_items = sorted(self.models.items(),
+                                 key=lambda kv: (-kv[1].requests, kv[0]))
+            model_rows = [row.as_dict(name) for name, row in model_items]
+            sampled = self.sampled_seconds
+            fleet = self._fleet_row(total, self.fleet.as_dict())
+        else:
+            minutes = span <= MINUTE_RETENTION
+            # The selected span is the nominal one; `data_since` says how far
+            # back the buckets actually reach, so a fresh install can be read
+            # as "24 h selected, data since 10:04" instead of pretending the
+            # window was covered.
+            since = at - span
+            data_since = self._oldest_bucket(minutes=minutes) or self.started_at
+            host_rows = [self._bucket_row(self.hosts[name], name, host_fields,
+                                          start=since, end=at, minutes=minutes)
+                         for name in shown if name in self.hosts]
+            total = self._column_sum(host_rows, host_fields)
+            # One clock, not one per node: every observed host is charged the
+            # same interval, so the largest row is the wall clock the sampler
+            # actually covered. The `total` row keeps the sum of the rows.
+            sampled = max((row["sampled_seconds"] for row in host_rows), default=0.0)
+            key_rows = [self._bucket_row(row, name, WORK, start=since, end=at,
+                                         minutes=minutes)
+                        for name, row in self.keys.items()]
+            key_rows.sort(key=lambda r: (-r["requests"], r["name"] or ""))
+            model_rows = [self._bucket_row(row, name, WORK, start=since, end=at,
+                                           minutes=minutes)
+                          for name, row in self.models.items()]
+            model_rows.sort(key=lambda r: (-r["requests"], r["name"] or ""))
+            fleet = self._fleet_row(
+                total, {key: int(value) for key, value in self.fleet.bucket_totals(
+                    start=since, end=at, minutes=minutes).items()})
+        window = round(max(0.0, at - since), 3)
         return {
+            "period": period,
             "started_at": round(self.started_at, 3),
             "reset_at": round(self.reset_at, 3) if self.reset_at else None,
             "since": round(since, 3),
-            "window_seconds": round(max(0.0, at - since), 3),
-            "sampled_seconds": round(self.sampled_seconds, 3),
-            "hosts": rows,
-            "total": total.as_dict(),
-            "keys": [row.as_dict(name) for name, row in keys],
-            "keys_total": keys_total.as_dict(),
-            "cross": dict(self.cross),
+            "data_since": round(data_since, 3),
+            "window_seconds": window,
+            "sampled_seconds": round(sampled, 3),
+            "hosts": host_rows,
+            "total": total,
+            # The fleet counters (issue #265), the same span as `total`: the
+            # page prints them beside the node cards and must not mix a period
+            # with a process-lifetime number.
+            "fleet": fleet,
+            "keys": key_rows,
+            "keys_total": self._column_sum(key_rows, WORK),
+            "models": model_rows,
+            "models_total": self._column_sum(model_rows, WORK),
+            "cross": self.cross_view(period, now=at, data_since=data_since,
+                                     window_seconds=window),
         }

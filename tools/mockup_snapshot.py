@@ -189,7 +189,7 @@ def header_comment(*, commit: str, command: str, width: int, height: int,
      here.
 
      The numbering is the page's own, and it is the reading order inside the tabs:
-     1 fleet with the KPIs, 2 distribution, 2.1 load per host, 3 models, 4 thread
+     1 fleet, 2 distribution, 2.1 load per host, 3 models, 4 thread
      registry, 5 last interaction round, 6 operations with 6.1 ... 6.6, 7 nodes
      with 7.1 ... 7.3. The tab bar counts 1 ... 6 and that is a position, not a
      block number — tab 2 (Models) carries block 3.
@@ -765,9 +765,19 @@ CROPS: tuple[Crop, ...] = (
     Crop("manual-tabs", "fleet", "the tab bar, six numbered tabs",
          selector="nav.tabs", pad=10),
 
-    # The whole Fleet tab at 1440 x 1000: legend, both cards, KPI strip.
-    Crop("manual-fleet", "fleet", "the Fleet tab: legend, two cards, KPI strip",
+    # The whole Fleet tab at 1440 x 1000: legend, both cards, the load block
+    # below them. The strip that stood between the cards and block 2 went with
+    # #265; the counters it carried are the fourth table of 2.1.
+    Crop("manual-fleet", "fleet", "the Fleet tab: legend, two cards, the load block",
          mode="full"),
+
+    # Block 2.1 alone, at 2x: the period selector with one button pressed, the
+    # node table with its bar and the model table with its total row. The whole
+    # `<section>` — heading included — because the selector is the premise of
+    # all three tables: a cut that starts under it would show three tables
+    # answering a period the reader cannot see chosen.
+    Crop("manual-load", "fleet", "the load block: period selector, three tables and the fleet counters",
+         selector="section:has(> #load)", pad=14),
 
     # One node card, clipped: the two memory numbers, the bar with the 95 %
     # marker, the four metrics and the maintenance row are the §5.1 argument,

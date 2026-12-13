@@ -784,8 +784,10 @@ class Harness:
         assert resp.status_code == 200, f"{resp.status_code}: {resp.text}"
         return resp
 
-    async def healthz(self) -> dict[str, Any]:
-        resp = await self.client.get("/healthz")
+    async def healthz(self, period: str | None = None) -> dict[str, Any]:
+        """`/healthz`, optionally for one period token (issue #268)."""
+        resp = await self.client.get("/healthz", params={"period": period}
+                                     if period else None)
         assert resp.status_code == 200, resp.text
         return resp.json()
 

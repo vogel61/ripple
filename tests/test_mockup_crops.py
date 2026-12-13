@@ -33,6 +33,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from ripple.config import EDITABLE_PATHS, HostConfig, host_block  # noqa: E402
+from ripple.host_stats import WORK, period_seconds  # noqa: E402
 from tools import mockup_fleet as fleet  # noqa: E402
 from tools import mockup_snapshot as ms  # noqa: E402
 
@@ -85,11 +86,12 @@ def test_every_picture_the_install_guides_show_is_a_crop():
         assert not missing, "%s shows pictures no crop produces: %s" % (name, missing)
 
 
-def test_the_sixteen_manual_crops_are_the_ones_the_manual_names():
+def test_the_seventeen_manual_crops_are_the_ones_the_manual_names():
     # The issue named fifteen; #131 added the parameter table and #210 the
-    # migration banner, which #218 removed again — so it is sixteen. The tool
-    # must produce exactly those plus the four install views. A crop nobody
-    # shows is as much a drift as a picture nobody produces.
+    # migration banner, which #218 removed again — so it was sixteen, and #262
+    # added the load block. The tool must produce exactly those plus the four
+    # install views. A crop nobody shows is as much a drift as a picture nobody
+    # produces.
     manual = ROOT / "docs" / "manual-en.md"
     if not manual.is_file():
         pytest.skip("the manual is not in this tree")
@@ -254,6 +256,113 @@ def test_the_memory_bar_adds_up_to_the_models_it_sits_above():
             host["used_bytes_measured"], host["name"]
         assert sum(row["estimated_size"] or 0 for row in loaded) == \
             host["used_bytes"], host["name"]
+
+
+def test_the_load_block_answers_one_period_and_its_rows_add_up():
+    """#261: the picture shows the period selector, and its numbers are derived.
+
+    The model table reads `load.models[]` since #259, so the mock fleet has to
+    carry it or the picture shows the block from before the change. All three
+    tables answer for `load.period`, and their total rows are the service's own
+    column sums: `models_total` and `keys_total` must equal `total` field by
+    field. A typed total beside rows that add up to something else is the lie
+    this test exists for.
+    """
+    load = fleet.healthz(1_763_000_000.0)["load"]
+    assert load["period"], "the picture has no period selector"
+    assert load["window_seconds"] == period_seconds(load["period"])
+    # The state the manual describes: the window begins before the data does,
+    # so every caption carries `data since …` instead of claiming the span.
+    assert load["data_since"] > load["since"], "no `data since` note in the picture"
+    assert load["data_since"] <= load["started_at"] + 60, \
+        "data cannot begin after the process that writes it"
+    for row in load["models"]:
+        assert set(row) == {"name"} | set(WORK), \
+            "a model row is not the ledger row `/healthz` sends: %s" % sorted(row)
+    total = load["total"]
+    for key in WORK:
+        assert load["models_total"][key] == total[key], key
+        assert load["keys_total"][key] == total[key], key
+    for rows, summed in ((load["hosts"], total), (load["keys"], load["keys_total"]),
+                         (load["models"], load["models_total"])):
+        for key in WORK:
+            assert sum(row[key] for row in rows) == pytest.approx(summed[key], abs=1e-3), \
+                "the rows do not add up to their total in %s" % key
+    # The fourth table (#265): the fleet's own counters, and its two ledger
+    # numbers copied from the total — a typed second sum is the lie this test
+    # exists for. The picture would otherwise show the block without its
+    # fourth table, or with two different request counts on one page.
+    fleet_row = load["fleet"]
+    assert set(fleet_row) == {"requests", "errors", "http_503", "http_507",
+                              "thread_hits", "threads_new", "threads_evicted",
+                              "threads_rebind"}, sorted(fleet_row)
+    assert fleet_row["requests"] == total["requests"]
+    assert fleet_row["errors"] == total["errors"]
+    # A request with a session id either hits a thread or makes one; the ones
+    # without an id are neither, so the two can never exceed the requests.
+    assert fleet_row["thread_hits"] + fleet_row["threads_new"] <= fleet_row["requests"]
+    assert fleet_row["threads_evicted"] <= fleet_row["threads_new"]
+
+
+def test_the_refusals_are_inside_the_errors():
+    """#271: 503 and 507 are a subset of `errors`, not a sum beside it.
+
+    `proxy.py` increments `errors_total` for every answer with status >= 400 —
+    a node's own 503 and RIPPLE's own refusal included — so the picture must
+    never show ten refusals under three errors. Both places the mock publishes
+    the pair are held to it: the load block's fleet row (the page's fourth
+    table) and the process snapshot (`/stats`, the ledger's own counters).
+    """
+    load = fleet.healthz(1_763_000_000.0)["load"]
+    row = load["fleet"]
+    assert row["http_503"] + row["http_507"] <= row["errors"], row
+    assert row["errors"] == load["total"]["errors"]
+    ledger = fleet.stats(1_763_000_000.0)
+    assert ledger["http_503_total"] + ledger["http_507_total"] <= ledger["errors_total"], \
+        "the ledger snapshot counts more refusals than errors"
+
+
+def test_the_cross_check_shows_the_third_state_and_the_picture_shows_it():
+    """#269: the node's week against a ledger that covers 2.9 h of it.
+
+    The picture's block stands on `7 d`; the mock fleet's ledger is ~2.9 h old,
+    so the node's span is real while the block's is not. The payload carries
+    `ledger_shorter` with both numbers (`coverage_seconds`, `window_seconds`)
+    and the node's answer for the whole span — and the row says the difference
+    is missing history, not traffic past RIPPLE. `24 h` stays the state with no
+    node range at all. Every key of the older payload stays in both states.
+    """
+    load = fleet.healthz(1_763_000_000.0)["load"]
+    assert load["period"] == "7d"
+    cross = load["cross"]
+    assert set(cross) == {"period", "range", "comparable", "reason",
+                          "hosts", "total", "at", "error",
+                          "coverage_seconds", "window_seconds"}, sorted(cross)
+    assert cross["comparable"] is False and cross["range"] == "7d"
+    assert cross["reason"] == "ledger_shorter"
+    assert cross["coverage_seconds"] == fleet.SAMPLED_S
+    assert cross["window_seconds"] == 7 * 24 * 3600.0
+    assert cross["total"]["requests"] == 20_463
+    assert load["total"]["requests"] == 1_284, \
+        "the block no longer shows the ledger's own, shorter sum"
+    assert cross["error"] is None, "a short ledger is not a failed read"
+    # `24 h`: the node has no span for it — the second state, unchanged.
+    day = fleet._cross_block(1_763_000_000.0, "24h")
+    assert day["comparable"] is False and day["reason"] == "no_node_range"
+    assert day["hosts"] == [] and day["total"]["requests"] == 0
+    assert day["coverage_seconds"] == fleet.SAMPLED_S
+    # The page's row: the new sentence, the no-range sentence, and the two
+    # sentences that invite a comparison only in the comparable branch.
+    js = (ROOT / "ripple" / "static" / "dashboard.js").read_text(encoding="utf-8")
+    label = re.search(r"const crossLine = .*?: '';", js, re.S)
+    assert label, "the cross-check line is gone from the page"
+    assert "t('load.cross_ledger_shorter'" in label[0], \
+        "the third state has no sentence"
+    assert "t('load.cross_no_range')" in label[0], \
+        "the not-comparable state has no sentence"
+    assert "t('load.cross_same_span')" in label[0], \
+        "the comparable state lost its sentence"
+    assert "crossBook =" not in js, "an English sentence is still hardcoded"
 
 
 def test_the_history_carries_several_threads_including_an_fp8_one():

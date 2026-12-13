@@ -41,7 +41,8 @@ from .curve import seed_report
 from .dashboard import render_dashboard
 from .discover import scan_network_detailed
 from .glossary_page import pick_language, render_glossary_page
-from .host_stats import HostStats, cross_from_usage, state_from_activity
+from .host_stats import (DEFAULT_PERIOD, PERIOD_RESET, PERIODS, HostStats,
+                         cross_from_usage, node_range, state_from_activity)
 from .hosts import PHASE_PP, PHASE_TG, Fleet, HostRuntime, HostUnresolved
 from .keys import KINDS, AdminRateLimiter, ClientKey, KeyStore, KeyStoreError
 from .keys_page import render_keys_page
@@ -850,10 +851,15 @@ class Ripple:
         # gone. See `stats.UsageLedger`.
         self.usage = UsageLedger()
         # The sampler task (one activity call per host per probe tick) and the
-        # cross-check clock. `_activity_warned` keeps a missing oMLX admin key
-        # from writing a warning every ten seconds.
+        # cross-check clocks, one per node range (issue #268): a range is read
+        # at most once per `_cross_interval()`, and only when a period asked
+        # for it — a look at 30 d must not refetch 7 d, and no page may make
+        # RIPPLE read a range nobody is looking at. `_activity_warned` keeps a
+        # missing oMLX admin key from writing a warning every ten seconds.
         self._host_stats_task: asyncio.Task | None = None
-        self._cross_at: float = 0.0
+        self._cross_at: dict[str, float] = {}
+        self._cross_wanted: set[str] = set()
+        self._cross_tasks: set[asyncio.Task] = set()
         self._activity_warned = False
         self._lock = asyncio.Lock()
         self.proxy_client = httpx.AsyncClient(
@@ -1722,12 +1728,29 @@ class Ripple:
                                 headers={"Cache-Control": "no-store"})
 
         @app.get("/healthz")
-        async def healthz(window: Optional[int] = None) -> JSONResponse:
+        async def healthz(window: Optional[int] = None,
+                          period: Optional[str] = None) -> JSONResponse:
             # `?window=` is the served series window in seconds (issue #83):
             # 900 by default, clamped to the ring. `Optional[int]`, not
             # `int | None` — FastAPI evaluates this annotation on 3.9
             # (test_py39.py).
-            return JSONResponse(self.healthz(window_s=window))
+            #
+            # `?period=` is the span the whole load block answers for (issue
+            # #259): 15m, 24h, 7d, 30d, or reset (the default). An unknown token
+            # is a 400 with the tokens in the message — a page that sends a typo
+            # must not be served zeros that look like an idle fleet.
+            if period is not None and period != PERIOD_RESET and period not in PERIODS:
+                known = ", ".join(list(PERIODS) + [PERIOD_RESET])
+                return JSONResponse(
+                    {"error": {"message": f"unknown period {period!r} — one of {known}",
+                               "type": "ripple_error", "code": 400,
+                               "reason": "period"}},
+                    status_code=400)
+            # The period's node range is read in the background (issue #268):
+            # the page polls every 2 s, so the block fills in on the next poll
+            # instead of holding this answer for a database read.
+            self._kick_cross(period)
+            return JSONResponse(self.healthz(window_s=window, period=period))
 
         @app.get("/stats")
         async def stats() -> JSONResponse:
@@ -3194,13 +3217,17 @@ class Ripple:
                 return
 
     async def _sample_hosts(self) -> None:
-        """One tick: the state of every host, then the cross-check, then a flush.
+        """One tick: every host's state, the fleet counters, the cross-check, a flush.
 
         A host that does not answer contributes no *new* observation — the
         interval is charged to the state it was last seen in, and a host that
         never answered stays out of the ledger entirely. The tick is never turned
         into `idle` for a node whose answer was missing, for the same reason a
         request without usage is not split by estimate.
+
+        The fleet counters ride the same tick (issue #265): their deltas since
+        the previous one land in the bucket of this instant, so they answer for
+        a period without a second increment anywhere on the request path.
         """
         states: dict[str, str] = {}
         for host in self.fleet.hosts:
@@ -3208,15 +3235,26 @@ class Ripple:
             if state is not None:
                 states[host.cfg.name] = state
         self.host_stats.sample(states)
-        if time.time() - self._cross_at >= self._cross_interval():
-            await self._refresh_cross()
+        # The fleet counters of `/stats` are process-lifetime numbers; the same
+        # tick turns the difference since the last one into a bucket, so the
+        # page can answer for the selected period (issue #265). Not from the
+        # request path: one tick, one write per counter.
+        self.host_stats.sample_fleet(self.stats)
+        # Only the ranges a period actually asked for (issue #268): the block
+        # has five periods and the node has three spans, so two of the five
+        # have nothing to ask and the other three share the two. `_cross_at`
+        # is per range, so a 30 d look does not refetch 7 d and vice versa.
+        for range_name in sorted(self._cross_wanted):
+            await self._refresh_cross(range_name)
         self.host_stats.flush()
 
     def _cross_interval(self) -> float:
-        """How often the nodes' own SQLite count is re-read.
+        """How often one node range's own SQLite count is re-read.
 
         Not on every tick: `GET /admin/api/usage` reads a database, and the
         cross-check is a sanity figure for a window of hours, not a live value.
+        The interval is per range (issue #268) — 7 d and 30 d do not age each
+        other.
         """
         return max(60.0, float(self.cfg.discovery.interval_seconds))
 
@@ -3251,12 +3289,57 @@ class Ripple:
             return None
         return state_from_activity(payload)
 
-    async def _refresh_cross(self) -> None:
-        """Read the nodes' own count (`?range=today`) as the cross-check.
+    def _want_cross(self, period: str | None) -> str | None:
+        """Note that `period` was asked for; return the node range it needs.
+
+        The demand set is what keeps `GET /admin/api/usage` off the wire for
+        ranges nobody looks at: a page on `reset` or `24 h` asks the node
+        nothing at all (issue #268).
+        """
+        rng = node_range(DEFAULT_PERIOD if period is None else period)
+        if rng is not None:
+            self._cross_wanted.add(rng)
+        return rng
+
+    def _kick_cross(self, period: str | None) -> None:
+        """Read this period's range now if it is stale — off the answer.
+
+        `/healthz` is polled every two seconds; awaiting a node read here would
+        hold the payload for up to the node's timeout. The next poll sees the
+        result. The interval gate inside `_refresh_cross` is what keeps two
+        callers (this one and the sampler tick) from asking twice.
+        """
+        rng = self._want_cross(period)
+        if rng is None or not self._cross_stale(rng):
+            return
+        try:
+            task = asyncio.get_running_loop().create_task(self._refresh_cross(rng))
+        except RuntimeError:      # no loop: a direct call from a test or the CLI
+            return
+        self._cross_tasks.add(task)
+        task.add_done_callback(self._cross_done)
+
+    def _cross_done(self, task: asyncio.Task) -> None:
+        self._cross_tasks.discard(task)
+        if not task.cancelled() and task.exception() is not None:
+            log.debug("cross-check refresh failed: %s", task.exception())
+
+    def _cross_stale(self, range_name: str) -> bool:
+        return (time.time() - self._cross_at.get(range_name, 0.0)
+                >= self._cross_interval())
+
+    async def _refresh_cross(self, range_name: str) -> bool:
+        """Read one node range as the cross-check; `False` when it was fresh.
 
         It is shown *beside* the ledger, never added to it: the gap between the
-        two is the traffic that went past RIPPLE, and that is the point.
+        two is the traffic that went past RIPPLE, and that is the point. The
+        clock is stamped *before* the read so a second caller within the
+        interval — the sampler tick beside a page's kick — cannot ask the node
+        twice (issue #268).
         """
+        if not self._cross_stale(range_name):
+            return False
+        self._cross_at[range_name] = time.time()
         rows: list[dict[str, Any]] = []
         error: str | None = None
         for host in self.fleet.hosts:
@@ -3271,7 +3354,7 @@ class Ripple:
             try:
                 resp = await self.proxy_client.get(
                     endpoint.api_base.rstrip("/") + "/admin/api/usage",
-                    params={"range": "today"},
+                    params={"range": range_name},
                     headers={"authorization": f"Bearer {endpoint.api_key}"},
                     timeout=max(5.0, self.cfg.discovery.timeout_seconds))
                 payload = resp.json()
@@ -3288,11 +3371,11 @@ class Ripple:
                           "generation_seconds": 0.0}
             entry.update(totals)
             rows.append(entry)
-        self._cross_at = time.time()
-        self.host_stats.set_cross(rows, range_name="today", at=self._cross_at,
-                                  error=error)
+        self.host_stats.set_cross(rows, range_name=range_name,
+                                  at=self._cross_at[range_name], error=error)
         if error:
-            log.debug("host_stats cross-check incomplete: %s", error)
+            log.debug("host_stats cross-check %s incomplete: %s", range_name, error)
+        return True
 
     # -- request handling --------------------------------------------------
     async def handle(self, request: Request, path: str) -> Response:
@@ -4386,7 +4469,7 @@ class Ripple:
         # key (or the other way round) because two places had to agree.
         self.host_stats.record(host.cfg.name, usage=usage,
                                client_seconds=max(0.0, duration_ms) / 1000.0,
-                               ok=status < 400, key_name=key_name)
+                               ok=status < 400, key_name=key_name, model=model)
         # oMLX reports what it measured itself; use that and stop guessing.
         # One SSE delta carries ~7.5 tokens on this oMLX (measured 14.11.2026), so
         # counting deltas underestimates the rate by that factor — a last resort,
@@ -4764,7 +4847,18 @@ class Ripple:
             loadable_anywhere = False
         return resident, eligible, loadable_anywhere
 
-    def healthz(self, window_s: float | None = None) -> dict[str, Any]:
+    def healthz(self, window_s: float | None = None,
+                period: str | None = None) -> dict[str, Any]:
+        """The whole payload; `period` is the span `load` answers for (#259).
+
+        `None` means the default — `reset`, the cumulative counters the block
+        showed before the periods existed. An unknown token raises `ValueError`
+        and the endpoint turns it into a 400 rather than serving zeros.
+        """
+        # Which node range this period needs (issue #268) — registered here so
+        # the sampler tick knows what to keep warm, whether the caller is the
+        # HTTP endpoint or a direct call from a test.
+        self._want_cross(period)
         targets = self._thread_targets()
         active = self.registry.active_total()
         # Requests per (host, model) inside the same window the series serves
@@ -5082,9 +5176,11 @@ class Ripple:
             "restart": self.restart_state(),
             # The per-host ledger (issue #33): idle/loading/prefill/decode/mixed
             # per node, the work counters behind them, and the nodes' own count
-            # as a cross-check. Here rather than behind /admin because it is the
+            # as a cross-check for the two periods the node can answer for
+            # (#268). Here rather than behind /admin because it is the
             # overview, not an action.
-            "load": self.host_stats.snapshot(),
+            "load": self.host_stats.snapshot(
+                period=DEFAULT_PERIOD if period is None else period),
         }
 
     def stats_payload(self) -> dict[str, Any]:

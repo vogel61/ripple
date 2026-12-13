@@ -376,11 +376,16 @@ const consoleStub = {
 /* Die Handler, die die Seite an `window` hängt: `hashchange` ist der Weg vom
    Zurück-Knopf in die Seite und wird unten von Hand ausgelöst. */
 const winHandlers = {};
+/* Was die Seite vor einer Rückfrage gefragt hat (#270): `window.confirm` ist
+   keine Anzeige, die man im Markup nachlesen könnte — der Text ist nur hier zu
+   fassen, im Moment des Aufrufs. */
+const confirmMessages = [];
 const windowStub = {
   /* The node tab asks before it writes (#71). A fixture that wants the
      confirmation answered sets `confirm: true`; the default stays "no", so no
      existing test can start writing by accident. */
-  confirm: () => !!fixture.confirm, location,
+  confirm: (msg) => { confirmMessages.push(String(msg)); return !!fixture.confirm; },
+  location,
   addEventListener(type, fn) { (winHandlers[type] = winHandlers[type] || []).push(fn); },
   removeEventListener() {},
 };
@@ -435,7 +440,6 @@ function rendered() {
 
   const parts = {
     fleet: api.renderFleet(fixture.healthz),
-    kpis: api.renderKpis(fixture.healthz, fixture.stats),
     models: api.renderModels(fixture.healthz),
     dist: api.renderDist(fixture.healthz, fixture.stats),
     dist_empty: api.renderDist(idle, idleStats),
@@ -587,7 +591,6 @@ function rendered() {
     .replace(/\s(?:title|data-tip|aria-label|placeholder|value)="[^"]*"/g, '');
   const draw = () => ({
     fleet: api.renderFleet(fixture.healthz),
-    kpis: api.renderKpis(fixture.healthz, fixture.stats),
     models: api.renderModels(fixture.healthz),
     dist: api.renderDist(fixture.healthz, idleStats),
     threads: api.renderThreads(fixture.healthz),
@@ -1113,6 +1116,69 @@ function rendered() {
      darunter/darüber nichts verschiebt. */
   api.adminSignOut();
 
+  /* Die Rückfrage vor dem Reset (#270): derselbe Klick zweimal — einmal
+     abgelehnt, einmal bestätigt. Gemessen wird der Satz, den `window.confirm`
+     zu sehen bekam, und was die Seite danach schickte. Ein „nein" darf nichts
+     schreiben: kein Request, kein neues Markup, kein Spinner. Die Messung
+     steht am Ende, weil ein bestätigter Reset den Block zweimal neu zeichnet
+     und der Tick darunter „nichts geschrieben" messen muss. */
+  const reset = {};
+  const confirmDefault = fixture.confirm;
+  adminKey = 'test-admin-key';
+  const loadEl = document.getElementById('load');
+  const loadBefore = loadEl.__html;
+  const resetTemplates = templates;
+  let resetMark = calls.length;
+  let askMark = confirmMessages.length;
+  fixture.confirm = false;
+  await api.loadReset();
+  reset.cancel_message = confirmMessages[askMark] || null;
+  reset.cancel_calls = calls.slice(resetMark).map(c => c.method + ' ' + c.path);
+  reset.cancel_unchanged = loadEl.__html === loadBefore && templates === resetTemplates;
+  reset.cancel_busy = api.renderLoad(fixture.healthz).indexOf('load-reset" disabled') !== -1;
+
+  resetMark = calls.length;
+  askMark = confirmMessages.length;
+  fixture.confirm = true;
+  await api.loadReset();
+  reset.message = confirmMessages[askMark] || null;
+  reset.calls = calls.slice(resetMark).map(c => c.method + ' ' + c.path);
+  reset.resets = calls.slice(resetMark)
+    .filter(c => c.method === 'POST' && c.path === 'admin/stats/reset').length;
+  fixture.confirm = confirmDefault;
+
+  /* Derselbe Satz für ein leeres Ledger: die Zahlen stehen auf null, also
+     nennt die Rückfrage keinen Verlust, sondern den Beginn des Fensters. */
+  reset.empty_message = api.loadResetAsk({
+    since: fixture.healthz.load.since, window_seconds: fixture.healthz.load.window_seconds,
+    total: {requests: 0, prompt_tokens: 0, completion_tokens: 0},
+  });
+  reset.empty_without_requests = api.loadResetAsk({
+    since: fixture.healthz.load.since, window_seconds: fixture.healthz.load.window_seconds,
+    total: {},
+  }) === reset.empty_message;
+
+  /* Der deutsche Satz (#270): derselbe Bau, nur der Katalog wechselt — die
+     Rückfrage ist ein Satz aus dem Katalog, kein zweiter im Skript. */
+  const resetLang = api.lang;
+  api.chooseLang('de');
+  reset.message_de = api.loadResetAsk(fixture.healthz.load);
+  reset.empty_message_de = api.loadResetAsk({
+    since: fixture.healthz.load.since, window_seconds: fixture.healthz.load.window_seconds,
+    total: {requests: 0, prompt_tokens: 0, completion_tokens: 0},
+  });
+  api.chooseLang(resetLang);
+
+  /* Ohne Schlüssel wird nicht gefragt: die Reihenfolge ist Schlüssel, Rückfrage,
+     Aufruf — ein Knopf, der ohne Schlüssel ohnehin nichts darf, stellt keine
+     Frage, die er nicht beantworten kann. Die Ablehnung schreibt ihren Satz in
+     den Block; das ist die letzte Messung, weil sie den Zustand setzt. */
+  adminKey = null;
+  const noKeyMark = calls.length, noKeyAsk = confirmMessages.length;
+  await api.loadReset();
+  reset.no_key_calls = calls.slice(noKeyMark).length;
+  reset.no_key_asked = confirmMessages.length - noKeyAsk;
+
   process.stdout.write(JSON.stringify({
     containers: first,
     unchanged_templates: unchangedTemplates,
@@ -1134,6 +1200,7 @@ function rendered() {
     skew: {now: skewNow, text: skewText, deadline: skewDeadline},
     nodes,
     params,
+    reset,
     admin,
     parts,
   }));

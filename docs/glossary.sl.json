@@ -28,7 +28,7 @@
     },
     "Request": {
       "term": "Zahteve",
-      "body": "En klic API — en poziv, en odgovor, ena vrstica v tabeli zgodovine. Besedo nosijo tri števci in štejejo različne stvari. `requests total` v pasu KPI se poveča na začetku obravnave, preden je izbrano katero koli vozlišče: šteje **prihajajoče** zahteve, vsako enkrat — zahteva, ki spodleti na enem vozlišču in se ponovi na drugem, se šteje enkrat, zahteva, ki ni nikoli dosegla vozlišča (503 brez razpoložljivega hosta), pa se šteje vseeno. `6 requests` v nogi kartice se poveča znotraj poskusa na vozlišče, torej je števec **poskusov**: ponovljena zahteva se šteje dvakrat, enkrat za vsako vozlišče, kamor je bila poslana. `RQ` v knjigi šteje klice, na katere je vozlišče **odgovorilo**, dodane takrat, ko je odgovor zabeležen. To ni thread: thread je pogovor, zahteva je en njegov krog, en thread nosi stotine zahtev, enkratna zahteva pa ne nosi nobenega threada. `RQ` in `inflight` še vedno odgovarjata na različni vprašanji: kaj je vozlišče odgovorilo od začetka svojega števca in kaj teče prav zdaj."
+      "body": "En klic API — en poziv, en odgovor, ena vrstica v tabeli zgodovine. Besedo nosijo tri števci in štejejo različne stvari. `requests total` v bloku gruče se poveča na začetku obravnave, preden je izbrano katero koli vozlišče: šteje **prihajajoče** zahteve, vsako enkrat — zahteva, ki spodleti na enem vozlišču in se ponovi na drugem, se šteje enkrat, zahteva, ki ni nikoli dosegla vozlišča (503 brez razpoložljivega hosta), pa se šteje vseeno. `6 requests` v nogi kartice se poveča znotraj poskusa na vozlišče, torej je števec **poskusov**: ponovljena zahteva se šteje dvakrat, enkrat za vsako vozlišče, kamor je bila poslana. `RQ` v knjigi šteje klice, na katere je vozlišče **odgovorilo**, dodane takrat, ko je odgovor zabeležen. To ni thread: thread je pogovor, zahteva je en njegov krog, en thread nosi stotine zahtev, enkratna zahteva pa ne nosi nobenega threada. `RQ` in `inflight` še vedno odgovarjata na različni vprašanji: kaj je vozlišče odgovorilo od začetka svojega števca in kaj teče prav zdaj."
     },
     "Token": {
       "term": "Žeton",
@@ -44,11 +44,11 @@
     },
     "Thread": {
       "term": "Threadi",
-      "body": "En pogovor, enota umeščanja in predpomnilnika predpone. Thread drži sloto natanko na enem vozlišču, dokler se ne preveže, izbriše, dokler mu ne poteče TTL ali dokler ni izrinjen. Izrinjanje je četrti konec in edini, ki ga nihče ni zahteval: ko pride nov pogovor in vozlišče nima proste slote, RIPPLE vrže ven nedejaven thread, ki je bil najdlje neuporabljen, da naredi prostor — šteje se v pasu KPI pod `Threads new` kot vrstica `… evicted`. Alternativa je bila izmerjena, preden je izrinjanje obstajalo: 24 dokončanih threadov, `inflight 0`, in vsak nov pogovor zavrnjen s `503 no_slot`. Cena je največ en nov prefill, če se ta pogovor vrne. Prepozna se po `X-Session-Id` odjemalca (`sid:…`) ali po odtisu njegovega prvega sporočila (`fp:…`)."
+      "body": "En pogovor, enota umeščanja in predpomnilnika predpone. Thread drži sloto natanko na enem vozlišču, dokler se ne preveže, izbriše, dokler mu ne poteče TTL ali dokler ni izrinjen. Izrinjanje je četrti konec in edini, ki ga nihče ni zahteval: ko pride nov pogovor in vozlišče nima proste slote, RIPPLE vrže ven nedejaven thread, ki je bil najdlje neuporabljen, da naredi prostor — šteje se v bloku gruče pod `Threads new` kot vrstica `… evicted`. Alternativa je bila izmerjena, preden je izrinjanje obstajalo: 24 dokončanih threadov, `inflight 0`, in vsak nov pogovor zavrnjen s `503 no_slot`. Cena je največ en nov prefill, če se ta pogovor vrne. Prepozna se po `X-Session-Id` odjemalca (`sid:…`) ali po odtisu njegovega prvega sporočila (`fp:…`)."
     },
     "Thread hit": {
       "term": "Zadetki threadov",
-      "body": "Zahteva, ki je prišla z id seje, ki ga RIPPLE že pozna, in našla svoj thread — `Thread hits` pasu KPI, šteje se v trenutku, ko je thread najden. To ni zadetek v predpomnilniku: nič se ne preverja, ali je predpona še topla, in thread, ki se je pravkar preselil na drugo vozlišče ali katerega predpomnilnik je vozlišče zavrglo, se še vedno šteje kot zadetek. Visoka številka pove, da so pogovori ostali skupaj, ne da je bil prefill preskočen."
+      "body": "Zahteva, ki je prišla z id seje, ki ga RIPPLE že pozna, in našla svoj thread — `Thread hits` bloka gruče, šteje se v trenutku, ko je thread najden. To ni zadetek v predpomnilniku: nič se ne preverja, ali je predpona še topla, in thread, ki se je pravkar preselil na drugo vozlišče ali katerega predpomnilnik je vozlišče zavrglo, se še vedno šteje kot zadetek. Visoka številka pove, da so pogovori ostali skupaj, ne da je bil prefill preskočen."
     },
     "Slot": {
       "term": "Slot",
@@ -88,7 +88,7 @@
     },
     "Rebind": {
       "term": "Preveži",
-      "body": "Thread, vzet enemu vozlišču in vezan na drugega, šteje se v celici `rebind` pasu KPI (`threads_rebound`). En števec, dva dogodka in oba sta prevezava: ocenjena selitev sweepa, ki izravnava porazdelitev in v dnevnik zapiše `rebind thread=… src=… dst=…`, in prihajajoča zahteva, ki dobi nov dom pred odpošiljanjem, zabeležena kot `migrate thread=… from=… to=…` in v zgodovini sestavljena z razlogom `moved`. Loči ju, kdo plača: sweep premakne nedejaven thread za ravnovesje gruče, prihajajoči krog se premakne sam, ker se njegov prefill poplača iz preostalih krogov. Števec ju ne loči — razlog v zgodovini ju loči."
+      "body": "Thread, vzet enemu vozlišču in vezan na drugega, šteje se v celici `rebind` bloka gruče (`threads_rebound`). En števec, dva dogodka in oba sta prevezava: ocenjena selitev sweepa, ki izravnava porazdelitev in v dnevnik zapiše `rebind thread=… src=… dst=…`, in prihajajoča zahteva, ki dobi nov dom pred odpošiljanjem, zabeležena kot `migrate thread=… from=… to=…` in v zgodovini sestavljena z razlogom `moved`. Loči ju, kdo plača: sweep premakne nedejaven thread za ravnovesje gruče, prihajajoči krog se premakne sam, ker se njegov prefill poplača iz preostalih krogov. Števec ju ne loči — razlog v zgodovini ju loči."
     },
     "Sweep": {
       "term": "Sweep",
@@ -134,13 +134,17 @@
       "term": "decode",
       "body": "Faza, v kateri vozlišče ustvarja žetone enega za drugim — številka `tok/s` na karticah. Prefill in decode sta fazi, za kateri utripa pika ob naloženem modelu."
     },
+    "Period rate (⌀ tok/s)": {
+      "term": "Hitrost v obdobju (⌀ tok/s)",
+      "body": "**Hitrost dekodiranja v izbranem obdobju** v tabeli po modelih bloka obremenitve: `Σ completion_tokens / Σ generation_seconds` za en model — kako hitro dekodira, dokler dekodira. Tekmovanje drugih modelov na istem vozlišču je v teh sekundah, mirovanje ne; model, ki je bil deset minut hiter in nato v mirovanju, ni počasen model. Pod 30 s generiranja celica pokaže `—` (dva žetona v 0,02 s sta šum, ne hitrost), vrstica vsote pa je količnik vsot, ne vsota hitrosti vrstic. Ni **Node total** (pretok vozlišča v enem 5-sekundnem intervalu) niti hitrost, ki jo blok porazdelitve izpiše za vsako vozlišče: tista nosi `now`, ker je najnovejši interval, medtem ko je ta povprečje čez okno."
+    },
     "Ledger": {
       "term": "Knjiga",
       "body": "Zapis po vozliščih o tem, kaj je vsak stroj *naredil* od zadnje ponastavitve: prosto, nalaganje, prefill, mešano in decode kot izključne sekunde, plus zahteve in žetoni. Pet stanj se sešteje v `sampled_seconds` — čas, v katerem je bilo vozlišče v tem oknu dejansko opazovano, pri čemer se vsak desetsekundni takt pripiše stanju, videnem na njegovem začetku —, in to je imenovalec vsakega odstotka v vrsticah obremenitve: delež stanja so njegove sekunde, deljene s `sampled_seconds`, ne s stensko uro okna (glej **Window, since**). Živi v `/stats → host_stats` in `/healthz → load`, shranjuje se v `~/.ripple/host_stats.json` in je tabela *Obremenitev po hostu* — prva od treh v razdelku **Obremenitve (hosti, API, modeli)**. Šteje delo vozlišča, ne odločitve RIPPLE."
     },
     "Uptime": {
       "term": "Čas delovanja",
-      "body": "Čas delovanja procesa RIPPLE od zadnjega zagona (`uptime_seconds`), natisnjen v pasu KPI in ponastavljen le s ponovnim zagonom — ne s ponastavitvijo knjige: **Window, since** je odsek, ki ga knjiga pokriva, in `POST /admin/stats/reset` premakne to okno, medtem ko se čas delovanja šteje naprej."
+      "body": "Čas delovanja procesa RIPPLE od zadnjega zagona (`uptime_seconds`), natisnjen v nogi in ponastavljen le s ponovnim zagonom — ne s ponastavitvijo knjige: **Window, since** je odsek, ki ga knjiga pokriva, in `POST /admin/stats/reset` premakne to okno, medtem ko se čas delovanja šteje naprej."
     },
     "Window, since": {
       "term": "Okno, od",
@@ -156,7 +160,7 @@
     },
     "Cross-check": {
       "term": "Navzkrižno preverjanje",
-      "body": "Druga knjiga pod blokom obremenitve: `RQ`, `PTK` in `CTK`, prebrani iz lastne SQLite vsakega vozlišča (`GET /admin/api/usage?range=today`), natisnjeni ob knjigi RIPPLE in nikoli prišteti k njej. Tu je za primerjavo, ne za združevanje — vrzel je promet, ki je šel mimo RIPPLE —, in je namenoma neodvisna: `POST /admin/stats/reset` izniči knjigo RIPPLE in pusti tabelo vozlišča, da šteje naprej, zato se takoj po ponastavitvi dve ne strinjata in imata obe prav."
+      "body": "Druga knjiga pod blokom obremenitve: `RQ`, `PTK` in `CTK`, prebrani iz lastne SQLite vsakega vozlišča (`GET /admin/api/usage?range=7d`, `?range=30d`), natisnjeni ob knjigi RIPPLE in nikoli prišteti k njej. Tu je za primerjavo, ne za združevanje — vrzel je promet, ki je šel mimo RIPPLE —, in je namenoma neodvisna: `POST /admin/stats/reset` izniči knjigo RIPPLE in pusti tabelo vozlišča, da šteje naprej, zato se takoj po ponastavitvi dve ne strinjata in imata obe prav."
     },
     "Overlay": {
       "term": "Overlay",

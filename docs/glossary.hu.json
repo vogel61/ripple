@@ -28,7 +28,7 @@
     },
     "Request": {
       "term": "Kérések",
-      "body": "Egy API-hívás — egy prompt, egy válasz, egy sor a history táblában. Három számláló viseli a szót, és különböző dolgokat számol. A `requests total` a KPI-sávban a handler elején nő, mielőtt bármelyik csomópont kiválasztódna: a **beérkező** kéréseket számolja, mindegyiket egyszer — egy kérés, amely egy csomóponton elbukik és egy másikon újrapróbálódik, egyszer számít, és egy kérés, amely soha nem ért el csomópontot (503 elérhető host nélkül), szintén számít. A `6 requests` egy kártya láblécében a csomópontonkénti kísérleten belül nő, tehát **kísérlet**-számláló: egy újrapróbált kérés kétszer számít, egyszer minden csomóponton, ahová elküldték. A `RQ` a főkönyvben azokat a hívásokat számolja, amelyeket egy csomópont **megválaszolt**, akkor hozzáadva, amikor a válasz rögzítődik. Nem thread: a thread a beszélgetés, a kérés annak egy fordulója, egy thread több száz kérést hordoz, és egy egyszeri kérés egyáltalán nem hordoz threadet. A `RQ` és az `inflight` továbbra is különböző kérdésekre válaszol: mit válaszolt a csomópont a számlálója kezdete óta, és mi fut éppen most."
+      "body": "Egy API-hívás — egy prompt, egy válasz, egy sor a history táblában. Három számláló viseli a szót, és különböző dolgokat számol. A `requests total` a flottablokkban a handler elején nő, mielőtt bármelyik csomópont kiválasztódna: a **beérkező** kéréseket számolja, mindegyiket egyszer — egy kérés, amely egy csomóponton elbukik és egy másikon újrapróbálódik, egyszer számít, és egy kérés, amely soha nem ért el csomópontot (503 elérhető host nélkül), szintén számít. A `6 requests` egy kártya láblécében a csomópontonkénti kísérleten belül nő, tehát **kísérlet**-számláló: egy újrapróbált kérés kétszer számít, egyszer minden csomóponton, ahová elküldték. A `RQ` a főkönyvben azokat a hívásokat számolja, amelyeket egy csomópont **megválaszolt**, akkor hozzáadva, amikor a válasz rögzítődik. Nem thread: a thread a beszélgetés, a kérés annak egy fordulója, egy thread több száz kérést hordoz, és egy egyszeri kérés egyáltalán nem hordoz threadet. A `RQ` és az `inflight` továbbra is különböző kérdésekre válaszol: mit válaszolt a csomópont a számlálója kezdete óta, és mi fut éppen most."
     },
     "Token": {
       "term": "Token",
@@ -44,11 +44,11 @@
     },
     "Thread": {
       "term": "Threadek",
-      "body": "Egy beszélgetés, az elhelyezés és a prefix-gyorsítótár egysége. Egy thread pontosan egy csomóponton tart slotot, amíg át nem kötik, törlik, le nem jár a TTL-je, vagy ki nem lakoltatják. A kilakoltatás a negyedik vég és az egyetlen, amelyet senki nem kért: amikor új beszélgetés érkezik, és a csomópontnak nincs szabad slotja, a RIPPLE kidobja a legrégebben használt tétlen threadet, hogy helyet csináljon, a KPI-sávban a `Threads new` alatt `… evicted` sorként számolva — az alternatívát a kilakoltatás előtt mérték meg: 24 befejezett thread, `inflight 0`, és minden új beszélgetés `503 no_slot` válasszal elutasítva. Az ára legfeljebb egy újabb prefill, ha az a beszélgetés visszatér. A kliens `X-Session-Id` fejléce (`sid:…`) vagy az első üzenetének lenyomata (`fp:…`) azonosítja."
+      "body": "Egy beszélgetés, az elhelyezés és a prefix-gyorsítótár egysége. Egy thread pontosan egy csomóponton tart slotot, amíg át nem kötik, törlik, le nem jár a TTL-je, vagy ki nem lakoltatják. A kilakoltatás a negyedik vég és az egyetlen, amelyet senki nem kért: amikor új beszélgetés érkezik, és a csomópontnak nincs szabad slotja, a RIPPLE kidobja a legrégebben használt tétlen threadet, hogy helyet csináljon, a flottablokkban a `Threads new` alatt `… evicted` sorként számolva — az alternatívát a kilakoltatás előtt mérték meg: 24 befejezett thread, `inflight 0`, és minden új beszélgetés `503 no_slot` válasszal elutasítva. Az ára legfeljebb egy újabb prefill, ha az a beszélgetés visszatér. A kliens `X-Session-Id` fejléce (`sid:…`) vagy az első üzenetének lenyomata (`fp:…`) azonosítja."
     },
     "Thread hit": {
       "term": "Thread-találat",
-      "body": "Egy kérés, amely olyan munkamenet-azonosítóval érkezett, amelyet a RIPPLE már ismer, és megtalálta a threadjét — a KPI-sáv `Thread hits` értéke, abban a pillanatban számolva, amikor a thread megkerül. Ez nem gyorsítótár-találat: semmi nem ellenőrzi, hogy a prefix még meleg-e, és egy thread, amelyet épp másik csomópontra helyeztek át, vagy amelynek a gyorsítótárát a csomópont eldobta, továbbra is találatnak számít. A magas szám azt mondja, hogy a beszélgetések együtt maradtak, nem azt, hogy a prefill kimaradt."
+      "body": "Egy kérés, amely olyan munkamenet-azonosítóval érkezett, amelyet a RIPPLE már ismer, és megtalálta a threadjét — a flottablokk `Thread hits` értéke, abban a pillanatban számolva, amikor a thread megkerül. Ez nem gyorsítótár-találat: semmi nem ellenőrzi, hogy a prefix még meleg-e, és egy thread, amelyet épp másik csomópontra helyeztek át, vagy amelynek a gyorsítótárát a csomópont eldobta, továbbra is találatnak számít. A magas szám azt mondja, hogy a beszélgetések együtt maradtak, nem azt, hogy a prefill kimaradt."
     },
     "Slot": {
       "term": "Slot",
@@ -88,7 +88,7 @@
     },
     "Rebind": {
       "term": "Átkötés",
-      "body": "Egy thread, amelyet az egyik csomóponttól elvesznek és egy másikhoz kötnek, a KPI-sáv `rebind` cellájában számolva (`threads_rebound`). Egy számláló, két esemény, és mindkettő átkötés: a sweep árazott áthelyezése, amely kiegyenlíti az eloszlást és `rebind thread=… src=… dst=…` sort ír a naplóba, és egy érkező kérés, amelyet szétosztása előtt új helyre tesznek, `migrate thread=… from=… to=…` alakban naplózva és a historyban `moved` okkal rögzítve. Az választja el őket, hogy ki fizet: a sweep egy tétlen threadet mozgat a flotta egyensúlyáért, az érkező forduló magát mozgatja, mert a prefillje a hátralévő fordulók alatt megtérül. A számláló nem különbözteti meg őket — a historyban szereplő ok igen."
+      "body": "Egy thread, amelyet az egyik csomóponttól elvesznek és egy másikhoz kötnek, a flottablokk `rebind` cellájában számolva (`threads_rebound`). Egy számláló, két esemény, és mindkettő átkötés: a sweep árazott áthelyezése, amely kiegyenlíti az eloszlást és `rebind thread=… src=… dst=…` sort ír a naplóba, és egy érkező kérés, amelyet szétosztása előtt új helyre tesznek, `migrate thread=… from=… to=…` alakban naplózva és a historyban `moved` okkal rögzítve. Az választja el őket, hogy ki fizet: a sweep egy tétlen threadet mozgat a flotta egyensúlyáért, az érkező forduló magát mozgatja, mert a prefillje a hátralévő fordulók alatt megtérül. A számláló nem különbözteti meg őket — a historyban szereplő ok igen."
     },
     "Sweep": {
       "term": "Sweep",
@@ -134,13 +134,17 @@
       "term": "decode",
       "body": "Az a fázis, amelyben a csomópont tokenenként állítja elő a kimenetet — a `tok/s` szám a kártyákon. A prefill és a decode az a két fázis, amelyért egy betöltött modell melletti pont villog."
     },
+    "Period rate (⌀ tok/s)": {
+      "term": "Időszaki sebesség (⌀ tok/s)",
+      "body": "**A dekódolási sebesség a kiválasztott időszakban** a terhelésblokk modellenkénti táblázatában: `Σ completion_tokens / Σ generation_seconds` egy modellre — milyen gyorsan dekódol, miközben dekódol. A többi modell versengése ugyanazon a csomóponton ezekben a másodpercekben van benne, a tétlenség nem; egy modell, amely tíz percig gyors volt, majd tétlen, nem lassú modell. 30 s generálás alatt a cella `—` jelet mutat (két token 0,02 s alatt zaj, nem sebesség), az összesítő sor pedig az összegek hányadosa, nem a sorok sebességeinek összege. Nem a **Node total** (egy csomópont átbocsátóképessége egyetlen 5 s-os intervallumban) és nem az a sebesség, amelyet az eloszlásblokk csomópontonként kiír: az `now` jelölést viseli, mert az a legfrissebb intervallum, míg ez az ablak átlaga."
+    },
     "Ledger": {
       "term": "Főkönyv",
       "body": "A csomópontonkénti feljegyzés arról, hogy mit *tett* az egyes gép az utolsó nullázás óta: tétlen, betöltés, prefill, vegyes és decode kizárólagos másodpercként, valamint kérések és tokenek. Az öt állapot `sampled_seconds` értékké adódik össze — az az idő, amelyet a csomópont abban az ablakban valóban megfigyeltek, minden tíz másodperces ütem a kezdetén látott állapothoz számítva —, és ez a nevezője a terhelési sorok minden százalékának: egy állapot részesedése a másodpercei osztva `sampled_seconds` értékkel, nem az ablak faliórájával (lásd **Ablak, kezdete**). A `/stats → host_stats` és a `/healthz → load` alatt él, a `~/.ripple/host_stats.json` fájlba perzisztálódik, és a *Terhelés hostonként* táblázat — az első a három közül a **Terhelés (hostok, API, modellek)** szakaszban. A csomópont munkáját számolja, nem a RIPPLE döntéseit."
     },
     "Uptime": {
       "term": "Üzemidő",
-      "body": "A RIPPLE-folyamat futásideje az utolsó indítása óta (`uptime_seconds`), a KPI-sávban kiírva és csak újraindítással nullázva — főkönyv-nullázással nem: **Ablak, kezdete** az a szakasz, amelyet a főkönyv lefed, és a `POST /admin/stats/reset` eltolja azt az ablakot, miközben az üzemidő tovább számol."
+      "body": "A RIPPLE-folyamat futásideje az utolsó indítása óta (`uptime_seconds`), a láblécben kiírva és csak újraindítással nullázva — főkönyv-nullázással nem: **Ablak, kezdete** az a szakasz, amelyet a főkönyv lefed, és a `POST /admin/stats/reset` eltolja azt az ablakot, miközben az üzemidő tovább számol."
     },
     "Window, since": {
       "term": "Ablak, kezdete",
@@ -156,7 +160,7 @@
     },
     "Cross-check": {
       "term": "Ellenpróba",
-      "body": "A második könyv a Terhelés blokk alatt: `RQ`, `PTK` és `CTK` minden csomópont saját SQLite-jából olvasva (`GET /admin/api/usage?range=today`), a RIPPLE főkönyve mellé nyomtatva és soha hozzá nem adva. Összehasonlításra van, nem összevonásra — a különbség a RIPPLE mellett elhaladó forgalom —, és szándékosan független: a `POST /admin/stats/reset` nullázza a RIPPLE főkönyvét, és a csomópont táblázatát tovább számolva hagyja, tehát közvetlenül egy nullázás után a kettő nem egyezik, és mindkettőnek igaza van."
+      "body": "A második könyv a Terhelés blokk alatt: `RQ`, `PTK` és `CTK` minden csomópont saját SQLite-jából olvasva (`GET /admin/api/usage?range=7d`, `?range=30d`), a RIPPLE főkönyve mellé nyomtatva és soha hozzá nem adva. Összehasonlításra van, nem összevonásra — a különbség a RIPPLE mellett elhaladó forgalom —, és szándékosan független: a `POST /admin/stats/reset` nullázza a RIPPLE főkönyvét, és a csomópont táblázatát tovább számolva hagyja, tehát közvetlenül egy nullázás után a kettő nem egyezik, és mindkettőnek igaza van."
     },
     "Overlay": {
       "term": "Overlay",

@@ -30,6 +30,7 @@ import subprocess
 import pytest
 
 from ripple.dashboard import render_dashboard
+from ripple.reasons import REASON_TOKENS
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 STATIC = ROOT / "ripple" / "static"
@@ -38,23 +39,9 @@ NODE = shutil.which("node")
 
 LANGS = ("en", "de")
 
-# The vocabulary the page reads from /healthz (`ripple/routing.py`) — a reason
-# token is data, its sentence is a catalog entry. A new token needs a new id.
-REASON_TOKENS = (
-    "thread", "new_thread", "ephemeral", "one_shot", "rebind", "fallback",
-    "slot_evict", "model_pinned", "degraded_host", "conflict", "no_healthy_host",
-    "unknown_model", "model_list_unavailable", "no_candidate",
-    # A destination that cannot hold the model (issue #246): the page renders
-    # the chip's explanation from the token, so the sentence must exist.
-    "no_headroom",
-    # A request that is not a conversation (issue #193): it reserved nothing, so
-    # how the node was picked says less than what the request is.
-    "utility",
-    # A bound node that lost the weights while another one holds them (#250):
-    # the thread moved instead of paying a cold load, and the page explains the
-    # chip from the token.
-    "model_gone",
-)
+# The reason vocabulary is declared once, in `ripple/reasons.py` (issue #266) —
+# a reason token is data, its sentence is a catalog entry. A new token needs a
+# new id there, and the declaration is what the History column promises.
 
 # German words that must not appear in the code. Not a heuristic over every
 # word — a list of the labels the page actually had before this issue, so a

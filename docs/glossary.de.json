@@ -28,7 +28,7 @@
     },
     "Request": {
       "term": "Anfrage",
-      "body": "Ein Aufruf der API — ein Prompt, eine Antwort, eine Zeile in der Verlaufstabelle. Drei Zähler tragen das Wort, und sie zählen Verschiedenes. `requests total` im KPI-Streifen wird am Anfang des Handlers erhöht, bevor ein Knoten gewählt ist: er zählt **ankommende** Anfragen, jede einmal — eine Anfrage, die an einem Knoten scheitert und an einem zweiten wiederholt wird, zählt einmal, und eine Anfrage, die nie einen Knoten erreicht hat (ein 503 ohne verfügbaren Host), zählt trotzdem. `6 requests` im Fuß einer Karte wird innerhalb des Versuchs je Knoten erhöht, ist also ein **Versuchs**-Zähler: eine wiederholte Anfrage zählt zweimal, einmal je Knoten, an den sie geschickt wurde. `RQ` im Buch zählt die Aufrufe, die ein Knoten **beantwortet** hat, addiert, wenn die Antwort festgehalten wird. Es ist kein Thread: ein Thread ist das Gespräch, eine Anfrage ist ein Zug daraus, ein Thread trägt hunderte Anfragen, und eine Einzelanfrage trägt überhaupt keinen Thread. `RQ` und `inflight` beantworten weiterhin verschiedene Fragen: was der Knoten seit Beginn seines Zählers beantwortet hat, und was gerade läuft."
+      "body": "Ein Aufruf der API — ein Prompt, eine Antwort, eine Zeile in der Verlaufstabelle. Drei Zähler tragen das Wort, und sie zählen Verschiedenes. `requests total` wird am Anfang des Handlers erhöht, bevor ein Knoten gewählt ist: er zählt **ankommende** Anfragen, jede einmal — eine Anfrage, die an einem Knoten scheitert und an einem zweiten wiederholt wird, zählt einmal, und eine Anfrage, die nie einen Knoten erreicht hat (ein 503 ohne verfügbaren Host), zählt trotzdem. `6 requests` im Fuß einer Karte wird innerhalb des Versuchs je Knoten erhöht, ist also ein **Versuchs**-Zähler: eine wiederholte Anfrage zählt zweimal, einmal je Knoten, an den sie geschickt wurde. `RQ` im Buch zählt die Aufrufe, die ein Knoten **beantwortet** hat, addiert, wenn die Antwort festgehalten wird. Es ist kein Thread: ein Thread ist das Gespräch, eine Anfrage ist ein Zug daraus, ein Thread trägt hunderte Anfragen, und eine Einzelanfrage trägt überhaupt keinen Thread. `RQ` und `inflight` beantworten weiterhin verschiedene Fragen: was der Knoten seit Beginn seines Zählers beantwortet hat, und was gerade läuft."
     },
     "Token": {
       "term": "Token",
@@ -44,11 +44,11 @@
     },
     "Thread": {
       "term": "Thread",
-      "body": "Ein Gespräch, die Einheit der Platzierung und des Prefix-Cache. Ein Thread hält einen Slot auf genau einem Knoten, bis er umgehängt, gelöscht, seine TTL abgelaufen oder er verdrängt wird. Die Verdrängung ist das vierte Ende und das einzige, das niemand verlangt hat: kommt ein neues Gespräch an und der Knoten hat keinen freien Slot, wirft RIPPLE den am längsten unbenutzten ruhenden Thread hinaus, um Platz zu schaffen, gezählt im KPI-Streifen unter `Threads new` als Zeile `… evicted` — die Alternative wurde gemessen, bevor es die Verdrängung gab: 24 fertige Threads, `inflight 0`, und jedes neue Gespräch mit `503 no_slot` abgewiesen. Der Preis ist höchstens ein erneuter Prefill, falls dieses Gespräch zurückkommt. Identifiziert durch die `X-Session-Id` des Clients (`sid:…`) oder durch einen Fingerabdruck seiner ersten Nachricht (`fp:…`)."
+      "body": "Ein Gespräch, die Einheit der Platzierung und des Prefix-Cache. Ein Thread hält einen Slot auf genau einem Knoten, bis er umgehängt, gelöscht, seine TTL abgelaufen oder er verdrängt wird. Die Verdrängung ist das vierte Ende und das einzige, das niemand verlangt hat: kommt ein neues Gespräch an und der Knoten hat keinen freien Slot, wirft RIPPLE den am längsten unbenutzten ruhenden Thread hinaus, um Platz zu schaffen, gezählt im Flotten-Block in der Spalte `Threads new`, daneben `… evicted` — die Alternative wurde gemessen, bevor es die Verdrängung gab: 24 fertige Threads, `inflight 0`, und jedes neue Gespräch mit `503 no_slot` abgewiesen. Der Preis ist höchstens ein erneuter Prefill, falls dieses Gespräch zurückkommt. Identifiziert durch die `X-Session-Id` des Clients (`sid:…`) oder durch einen Fingerabdruck seiner ersten Nachricht (`fp:…`)."
     },
     "Thread hit": {
       "term": "Thread-Treffer",
-      "body": "Eine Anfrage, die mit einer Sitzungs-Id ankam, die RIPPLE schon kennt, und ihren Thread fand — die `Thread hits` des KPI-Streifens, gezählt in dem Moment, in dem der Thread gefunden wird. Es ist kein Cache-Treffer: es wird nicht geprüft, ob der Prefix noch warm ist, und ein Thread, der gerade auf einen anderen Knoten umgezogen ist oder dessen Cache der Knoten verworfen hat, zählt weiterhin als Treffer. Eine hohe Zahl sagt, dass die Gespräche zusammengeblieben sind, nicht dass der Prefill übersprungen wurde."
+      "body": "Eine Anfrage, die mit einer Sitzungs-Id ankam, die RIPPLE schon kennt, und ihren Thread fand — die `Thread hits` des Flotten-Blocks, gezählt in dem Moment, in dem der Thread gefunden wird. Es ist kein Cache-Treffer: es wird nicht geprüft, ob der Prefix noch warm ist, und ein Thread, der gerade auf einen anderen Knoten umgezogen ist oder dessen Cache der Knoten verworfen hat, zählt weiterhin als Treffer. Eine hohe Zahl sagt, dass die Gespräche zusammengeblieben sind, nicht dass der Prefill übersprungen wurde."
     },
     "Slot": {
       "term": "Slot",
@@ -88,7 +88,7 @@
     },
     "Rebind": {
       "term": "Rebind",
-      "body": "Ein Thread, der einem Knoten genommen und an einen anderen gebunden wird, gezählt in der Zelle `rebind` des KPI-Streifens (`threads_rebound`). Ein Zähler, zwei Ereignisse, und beide sind Rebind: der bepreiste Umzug des Sweeps, der die Verteilung glättet und `rebind thread=… src=… dst=…` loggt, und eine ankommende Anfrage, die vor ihrer Zustellung neu beheimatet wird, geloggt als `migrate thread=… from=… to=…` und im Verlauf mit Grund `moved` festgehalten. Was sie trennt, ist, wer zahlt: der Sweep bewegt einen ruhenden Thread für die Balance der Flotte, der ankommende Zug bewegt sich selbst, weil sein Prefill sich über die verbleibenden Züge bezahlt. Der Zähler unterscheidet die zwei nicht — der Grund im Verlauf tut es."
+      "body": "Ein Thread, der einem Knoten genommen und an einen anderen gebunden wird, gezählt in der Zelle `rebind` des Flotten-Blocks (`threads_rebound`). Ein Zähler, zwei Ereignisse, und beide sind Rebind: der bepreiste Umzug des Sweeps, der die Verteilung glättet und `rebind thread=… src=… dst=…` loggt, und eine ankommende Anfrage, die vor ihrer Zustellung neu beheimatet wird, geloggt als `migrate thread=… from=… to=…` und im Verlauf mit Grund `moved` festgehalten. Was sie trennt, ist, wer zahlt: der Sweep bewegt einen ruhenden Thread für die Balance der Flotte, der ankommende Zug bewegt sich selbst, weil sein Prefill sich über die verbleibenden Züge bezahlt. Der Zähler unterscheidet die zwei nicht — der Grund im Verlauf tut es."
     },
     "Sweep": {
       "term": "Sweep",
@@ -134,13 +134,17 @@
       "term": "Decode",
       "body": "Die Phase, in der der Knoten Token einzeln erzeugt — die Zahl `tok/s` auf den Karten. Prefill und Decode sind die zwei Phasen, für die der Punkt neben einem geladenen Modell blinkt."
     },
+    "Period rate (⌀ tok/s)": {
+      "term": "Zeitraum-Rate (⌀ tok/s)",
+      "body": "Die **Decode-Rate über den gewählten Zeitraum** in der Modelltabelle des Last-Blocks: `Σ completion_tokens / Σ generation_seconds` für ein Modell — wie schnell es dekodiert, während es dekodiert. Konkurrenz anderer Modelle auf demselben Knoten steckt in diesen Sekunden, Leerlauf nicht; ein Modell, das zehn Minuten schnell war und danach idle, ist kein langsames Modell. Unter 30 s Generierung steht `—` (zwei Tokens in 0,02 s sind Rauschen, keine Rate), und die Summenzeile ist der Quotient der Summen, nicht die Summe der Zeilenraten. Sie ist nicht der **Node total** (der Durchsatz eines Knotens in einem 5-s-Bucket) und nicht die Rate, die der Verteilungsblock je Knoten druckt: die trägt `now`, weil sie der neueste Bucket ist, während diese ein Mittel über das Fenster ist."
+    },
     "Ledger": {
       "term": "Register",
       "body": "Die Aufzeichnung je Knoten, was jede Maschine seit dem letzten Reset *getan* hat: Leerlauf, Laden, Prefill, Gemischt und Decode als exklusive Sekunden, dazu Anfragen und Token. Die fünf Zustände summieren sich zu `sampled_seconds` — der Zeit, in der der Knoten in diesem Fenster tatsächlich beobachtet wurde, wobei jeder Zehn-Sekunden-Takt dem Zustand zugeschlagen wird, der an seinem Anfang gesehen wurde —, und das ist der Nenner jedes Prozentwerts in den Lastzeilen: der Anteil eines Zustands sind seine Sekunden geteilt durch `sampled_seconds`, nicht durch die Wanduhr des Fensters (siehe **Fenster, seit**). Sie lebt in `/stats → host_stats` und `/healthz → load`, wird in `~/.ripple/host_stats.json` gespeichert und ist die Tabelle *Auslastung je Host* — die erste der drei im Abschnitt **Auslastungen (Hosts, API, Modelle)**. Sie zählt die Arbeit des Knotens, nicht RIPPLEs Entscheidungen."
     },
     "Uptime": {
       "term": "Uptime",
-      "body": "Die Laufzeit des RIPPLE-Prozesses seit seinem letzten Start (`uptime_seconds`), gedruckt im KPI-Streifen und nur durch einen Neustart zurückgesetzt — nicht durch einen Ledger-Reset: **Fenster, seit** ist die Spanne, die das Buch abdeckt, und `POST /admin/stats/reset` verschiebt dieses Fenster, während die Laufzeit weiterzählt."
+      "body": "Die Laufzeit des RIPPLE-Prozesses seit seinem letzten Start (`uptime_seconds`), gedruckt in der Fußzeile und nur durch einen Neustart zurückgesetzt — nicht durch einen Ledger-Reset: **Fenster, seit** ist die Spanne, die das Buch abdeckt, und `POST /admin/stats/reset` verschiebt dieses Fenster, während die Laufzeit weiterzählt."
     },
     "Window, since": {
       "term": "Fenster, seit",
@@ -156,7 +160,7 @@
     },
     "Cross-check": {
       "term": "Gegenprobe",
-      "body": "Das zweite Buch unter dem Lastblock: `RQ`, `PTK` und `CTK` aus der eigenen SQLite jedes Knotens gelesen (`GET /admin/api/usage?range=today`), neben RIPPLEs Buch gedruckt und nie zu ihm addiert. Es ist zum Vergleichen da, nicht zum Zusammenführen — die Lücke ist der Verkehr, der an RIPPLE vorbeiging —, und es ist bewusst unabhängig: `POST /admin/stats/reset` nullt RIPPLEs Buch und lässt die Tabelle des Knotens weiterzählen, direkt nach einem Reset sind sich die zwei also uneinig und beide richtig."
+      "body": "Das zweite Buch unter dem Lastblock: `RQ`, `PTK` und `CTK` aus der eigenen SQLite jedes Knotens gelesen (`GET /admin/api/usage?range=7d`, `?range=30d`), neben RIPPLEs Buch gedruckt und nie zu ihm addiert. Es ist zum Vergleichen da, nicht zum Zusammenführen — die Lücke ist der Verkehr, der an RIPPLE vorbeiging —, und es ist bewusst unabhängig: `POST /admin/stats/reset` nullt RIPPLEs Buch und lässt die Tabelle des Knotens weiterzählen, direkt nach einem Reset sind sich die zwei also uneinig und beide richtig."
     },
     "Overlay": {
       "term": "Overlay",

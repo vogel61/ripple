@@ -9,7 +9,7 @@
      loads nothing. The DOM is what the page rendered; the frame around it (the
      contents list, the per-tab headings) is all this tool adds.
 
-     Generated against commit 0d55a55.
+     Generated against commit ac7a893.
      The instance reported: node-a (draining), node-b (maintenance).
 
      Regenerate with:
@@ -24,7 +24,7 @@
      here.
 
      The numbering is the page's own, and it is the reading order inside the tabs:
-     1 fleet with the KPIs, 2 distribution, 2.1 load per host, 3 models, 4 thread
+     1 fleet, 2 distribution, 2.1 load per host, 3 models, 4 thread
      registry, 5 last interaction round, 6 operations with 6.1 ... 6.6, 7 nodes
      with 7.1 ... 7.3. The tab bar counts 1 ... 6 and that is a position, not a
      block number — tab 2 (Models) carries block 3.
@@ -75,6 +75,11 @@
     --fg:#e8ecf1;
     --fg-2:#a8b2c0;
     --fg-3:#7b8694;
+    /* Eine Stufe dunkler als `--fg-3` (Kontrast 5,26 auf `--bg` → 3,71): die
+       Zeile eines Modells, das niemand zugelassen hat. Der Abstand zu `--fg-3`
+       war am Schirm kaum zu sehen, und eine Absage, die man nicht sieht, ist
+       keine. Lesbar bleibt sie: 3,71 auf `--bg`, 3,46 auf `--surface`. */
+    --fg-4:#646d79;
     --accent:#6f9dff;
     --accent-dim:rgba(111,157,255,.22);
 
@@ -628,17 +633,6 @@
   .spark-line{fill:none;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
   .spark-line.total{stroke:var(--load)}
 
-  /* ── Kennzahlenleiste ───────────────────────────────────────────────────── */
-  .kpis{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:1px;
-        background:var(--line);border:1px solid var(--line);border-radius:var(--radius);
-        overflow:hidden;margin-top:var(--s5)}
-  .kpi{background:var(--surface);padding:var(--s3) var(--s4)}
-  .kpi-lbl{font-size:var(--t-xs);color:var(--fg-3);letter-spacing:.02em;white-space:nowrap}
-  .kpi-val{font-size:var(--t-xl);font-weight:600;letter-spacing:-.015em;line-height:1.3}
-  .kpi-val .den{font-size:var(--t-s);font-weight:500;color:var(--fg-3)}
-  .kpi-sub{font-size:var(--t-xs);color:var(--fg-3);white-space:nowrap;overflow:hidden;
-           text-overflow:ellipsis}
-
   /* ── 2 Verteilung: ein Block je Modell, nebeneinander ───────────────────── */
   /* Seit #73 teilt sich `2` die Zeile nicht mehr mit der Thread-Registry (die
      hat einen eigenen Tab): was bleibt, ist der Vergleich der Modelle
@@ -803,9 +797,22 @@
      zugelassen" heißt, dass nichts passiert — das ist Grau. Die Regel steht
      **nach** `tr.dim`, damit sie gewinnt, wenn beide gelten: nicht zugelassen
      ist die leisere der zwei Dimmungen, auch in der Modellzelle (die bei `dim`
-     noch `--fg-2` trägt). */
-  tr.off td{color:var(--fg-3)}
-  tr.off .model-cell{color:var(--fg-3)}
+     noch `--fg-2` trägt). Sie nimmt `--fg-4`, eine Stufe unter `--fg-3`: der
+     Unterschied zu einer geladenen, aber gesperrten Zeile war am Schirm kaum
+     wahrnehmbar, und der Modellname steht mit — fett und dunkel setzt er den
+     unteren Block der Liste gegen die zugelassenen Modelle ab. */
+  tr.off td{color:var(--fg-4)}
+  tr.off .model-cell{color:var(--fg-4)}
+  tr.off .model-name{color:var(--fg-4)}
+  /* Der Knotenname trägt seine Farbe selbst (`.node-name{color:var(--fg)}`,
+     weiter unten), und eine eigene Farbe schlägt die Dimmung der Zeile: eine
+     Zeile ohne Zulassung behielt einen schneeweißen, fetten Knotennamen
+     mitten in einer dunklen Zeile (#272). Er geht jetzt mit — `--fg-2` bei
+     `dim`, `--fg-4` bei `off`, dieselben zwei Stufen wie Zelle und Modellname.
+     Nur die Modelltabelle: die Knoten-Seite baut ihre Zeilen aus `.node-row`,
+     nicht aus `tr`. */
+  tr.dim .node-name{color:var(--fg-2)}
+  tr.off .node-name{color:var(--fg-4)}
   .dot{display:inline-block;width:9px;height:9px;border-radius:50%;vertical-align:middle}
   .dot.on{background:var(--ok);box-shadow:0 0 0 3px rgba(87,166,57,.14)}
   .dot.off{box-shadow:inset 0 0 0 1.5px var(--line-3);background:transparent}
@@ -936,6 +943,25 @@
   #load .load-toggle:hover{color:var(--fg);border-color:var(--line-3)}
   #load .load-toggle[aria-pressed="true"]{color:var(--fg);background:var(--surface-3);
                                           border-color:var(--line-3)}
+  /* Der vierte Block (#265): die acht Zähler der Flotte unter den drei
+     Tabellen, als Band aus Kacheln. `minmax(280px,1fr)` ist gemessen: acht
+     Spalten einer Tabelle bräuchten 159 px je Zahl (das russische
+     `Перепривязка` ist 147 px breit und bricht nicht um), bei 1440 px hat die
+     Seite 1327 px für neun Zellen — 154. Eine Kachel mit 280 px Untergrenze
+     gibt bei 1440 px vier je Reihe (332 px), bei 900 px zwei, auf dem Telefon
+     eine, und in jeder Sprache bleibt das Label in seiner Kachel. Das Band
+     selbst ist die 1-px-Linienteilung des alten Streifens: eine Fläche,
+     acht Fächer. */
+  #load .load-fleet-block{padding:var(--s4) var(--s4) 0}
+  #load .fleet-counters{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));
+                        gap:1px;background:var(--line);border:1px solid var(--line);
+                        border-radius:var(--radius);overflow:hidden;margin-top:10px}
+  #load .fc{background:var(--surface);padding:var(--s3) var(--s4);display:flex;
+            flex-direction:column;gap:1px}
+  #load .fc-lbl{font-size:var(--t-xs);font-weight:600;text-transform:uppercase;
+                letter-spacing:.06em;color:var(--fg-2);line-height:1.35}
+  #load .fc-val{font-size:var(--t-l);font-weight:600;letter-spacing:-.01em;
+                font-variant-numeric:tabular-nums;font-feature-settings:"tnum" 1}
   /* Das untere Padding ist um den Absatz der Summenzeile gekürzt (#102/#106):
      die Summe steht 8 px tiefer als ihre Teile, und der Block wächst deshalb
      nicht — 12 + 4 + 8 ist dasselbe wie 12 + 12. */
@@ -1152,14 +1178,20 @@
      gestreckt werden nur Textfelder, deren `.tip` innen sitzt. */
   .th-meta > .chip{align-self:center}
   .th-meta{font-size:var(--t-xs);color:var(--fg-3);margin-top:5px;display:flex;flex-wrap:wrap;
-           gap:0 10px}
+           gap:0 10px;align-items:center}
   /* Die Felder der Metazeile werden auf die Hoehe des Loeschknopfs gestreckt
      (25 px statt 17 px). Ein `.tip` zeichnet seine punktierte Unterkante am
      Rand seines Kastens: als direktes Kind der Flex-Zeile also 9 px unter dem
      Text, waehrend die Werte daneben (deren `.tip` innen sitzt) die Linie am
      Text tragen (#55, #57). Deshalb steckt der Tipp jedes Feldes in einem
      eigenen `<span>` — der wird gestreckt, die Linie bleibt am Text. Die
-     Unterkante gehoert nie auf das Flex-Kind. */
+     Unterkante gehoert nie auf das Flex-Kind.
+     `align-items:center` (gemessen): ohne die Zeile stand der Text der Felder
+     am oberen Rand ihres gestreckten Kastens, waehrend der Knopf seine
+     Beschriftung in seinem 25-px-Kasten mittig setzt — „löschen" sass 4 px
+     tiefer als „alpha · 44 Züge · …" daneben. Zentriert liegen die
+     Textoberkanten auf derselben Pixelzeile (359,7 = 359,7), und der Kasten
+     eines Feldes schrumpft dabei auf seine Texthöhe. */
 
   /* ── Entscheidungsstrom ─────────────────────────────────────────────────── */
   /* Seit #56 im eigenen Tab `Verlauf`: kein eigenes Scrollfenster mehr, die
@@ -1251,8 +1283,8 @@
   .tip:hover{border-bottom-color:var(--fg-3)}
   /* Zelle als Ganzes ist der Hover-Zielbereich; nur die Zahl wird markiert. */
   .tip.cell{border-bottom:0;cursor:help}
-  .tip.cell .metric-val,.tip.cell .kpi-val{border-bottom:1px dotted var(--line-3)}
-  .tip.cell:hover .metric-val,.tip.cell:hover .kpi-val{border-bottom-color:var(--fg-3)}
+  .tip.cell .metric-val{border-bottom:1px dotted var(--line-3)}
+  .tip.cell:hover .metric-val{border-bottom-color:var(--fg-3)}
   #tip-layer{
     position:fixed;left:0;top:0;z-index:200;
     width:max-content;max-width:320px;
@@ -1532,9 +1564,6 @@
      kürzen drei von vier Schlüsseln. Vorher stand hier 1200, und ein iPad
      10,9"/11" im Querformat meldet 1180–1194 CSS px: es bekam eine Spalte,
      obwohl zwei getragen hätten. */
-  @media (max-width:1180px){
-    .kpis{grid-template-columns:repeat(4,minmax(0,1fr))}
-  }
   @media (max-width:1100px){
     .fleet{grid-template-columns:minmax(0,1fr)}
     .legend-body{grid-template-columns:repeat(4,minmax(0,1fr))}
@@ -1550,7 +1579,6 @@
        diese Zeile mit `width:auto` überschrieb. Seit #127 ist der Container
        ohnehin 100 % breit. */
     #dist{grid-template-columns:minmax(0,1fr)}
-    .kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
     .legend-body{grid-template-columns:repeat(2,minmax(0,1fr))}
     .metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--s3) var(--s4)}
     .masthead{flex-direction:column;gap:var(--s3)}
@@ -1913,7 +1941,7 @@
       </div>
 <div class="snap-when" id="snapWhen" data-tip="Live pull from /healthz and /stats, patched in the background every 2 s — no reload, no lost scroll position. Every number carries an explanation: hover it.">
         <span class="snap-label" data-i18n="app.snapshot">Snapshot</span>
-        <span class="snap-time num" id="snapTime"><span class="tip" data-tip="Snapshot — Moment of the last pull of /healthz and /stats. The word sounds frozen and the values are not: the page is never reloaded, it replaces every value every two seconds, so there is no copy to hold still — only the newest one. The scroll position stays.  Source: pull of /healthz + /stats, every 2 s">09:42:29 PM</span></span>
+        <span class="snap-time num" id="snapTime"><span class="tip" data-tip="Snapshot — Moment of the last pull of /healthz and /stats. The word sounds frozen and the values are not: the page is never reloaded, it replaces every value every two seconds, so there is no copy to hold still — only the newest one. The scroll position stays.  Source: pull of /healthz + /stats, every 2 s">02:03:24 PM</span></span>
       </div>
       <div class="snap-src" data-i18n-html="app.snap_src">Live pull from <code>/healthz</code> and <code>/stats</code>, patched in the background every 2 s — no reload, no lost scroll position. Every number carries an explanation: hover it.</div>
     </div>
@@ -2023,7 +2051,7 @@ prefill 3,120.5 tok/s · decode 61.2 tok/s"><div class="metric-lbl">cache</div><
         <span><span class="tip" data-tip="Memory guard — Whether the node refuses a cold load whose estimate would cross the hard limit — HTTP 507 instead of eviction. A model that is already resident keeps being served; only the start of a load is refused.  Source: /healthz → hosts[].guard_enabled">Guard on</span></span>
         <span><span class="tip" data-tip="Models available — Models the node offers — not: currently loaded.  Source: /healthz → hosts[].models_available">7 models</span></span>
         <span><span class="tip" data-tip="loaded / routable — Models whose weights are resident on this node (they cost memory), against the models RIPPLE may actually route here — allow-list, policy and offer together.  Source: /healthz → hosts[].models_loaded, models[].hosts[].dispatch">4 loaded · 4 routable</span></span>
-        <span><span class="tip" data-tip="Requests — Attempts RIPPLE has sent to this node since the start, counted at dispatch: a retry counts as a further attempt. How many of them were answered is a different number, and the KPI strip counts the request once, on arrival.  Source: /healthz → hosts[].requests_total">861 requests</span></span>
+        <span><span class="tip" data-tip="Requests — Attempts RIPPLE has sent to this node since the start, counted at dispatch: a retry counts as a further attempt. How many of them were answered is a different number, and the fleet block counts the request once, on arrival.  Source: /healthz → hosts[].requests_total">861 requests</span></span>
         <span><span class="tip" data-tip="Errors — Requests this node never answered since the start: it was down, unreachable or refused the connection, so the node never saw them and in the ledger they are not requests. The ledger's `errors` column is the wider one: it counts these too and adds every answer the node returned with a 4xx or 5xx, so the two numbers differ by the refusals the node itself sent.  Source: /healthz → hosts[].errors_total">2 errors</span></span>
       </div>
       
@@ -2116,21 +2144,19 @@ prefill 890.4 tok/s · decode 44.8 tok/s"><div class="metric-lbl">cache</div><di
         <span><span class="tip" data-tip="Memory guard — Whether the node refuses a cold load whose estimate would cross the hard limit — HTTP 507 instead of eviction. A model that is already resident keeps being served; only the start of a load is refused.  Source: /healthz → hosts[].guard_enabled">Guard on</span></span>
         <span><span class="tip" data-tip="Models available — Models the node offers — not: currently loaded.  Source: /healthz → hosts[].models_available">5 models</span></span>
         <span><span class="tip" data-tip="loaded / routable — Models whose weights are resident on this node (they cost memory), against the models RIPPLE may actually route here — allow-list, policy and offer together.  Source: /healthz → hosts[].models_loaded, models[].hosts[].dispatch">3 loaded · 3 routable</span></span>
-        <span><span class="tip" data-tip="Requests — Attempts RIPPLE has sent to this node since the start, counted at dispatch: a retry counts as a further attempt. How many of them were answered is a different number, and the KPI strip counts the request once, on arrival.  Source: /healthz → hosts[].requests_total">423 requests</span></span>
+        <span><span class="tip" data-tip="Requests — Attempts RIPPLE has sent to this node since the start, counted at dispatch: a retry counts as a further attempt. How many of them were answered is a different number, and the fleet block counts the request once, on arrival.  Source: /healthz → hosts[].requests_total">423 requests</span></span>
         <span><span class="tip" data-tip="Errors — Requests this node never answered since the start: it was down, unreachable or refused the connection, so the node never saw them and in the ledger they are not requests. The ledger's `errors` column is the wider one: it counts these too and adds every answer the node returned with a 4xx or 5xx, so the two numbers differ by the refusals the node itself sent.  Source: /healthz → hosts[].errors_total">1 errors</span></span>
       </div>
       
       <div class="maint on" data-key="maint-node-b">
         <div class="maint-row">
           <span class="maint-lbl"><span class="tip" data-tip="Maintenance — A maintenance window declared by the operator: the node accepts no new work, running requests finish. RIPPLE changes nothing on oMLX while doing so — it is routing state. A window with a remaining time ends by itself, a window without an end runs until it is ended. It is not a drain: a window keeps the node in the fleet, while a drain is the bounded wait before a node is removed or disabled. The window lives in ~/.ripple/maintenance.yaml and survives a restart of RIPPLE.  Source: /healthz → hosts[].maintenance (POST/DELETE /admin/nodes/{name}/maintenance)">Maintenance</span></span>
-          <span class="maint-done"><span class="tip" data-tip="drained — No request is running on this node any more: the window is empty, the machine can be updated or restarted.  Source: /healthz → hosts[].inflight">drained — safe to update</span></span><span class="tip" data-tip="Maintenance until — Moment the window ends by itself, local time of this machine.  Source: /healthz → hosts[].maintenance.until">until 22:06</span><span class="tip" data-tip="Remaining — Minutes left in the window, recomputed by the service on every pull. When it runs out the node returns to the pool without further action.  Source: /healthz → hosts[].maintenance.minutes_left">24 min left</span><span class="tip" data-tip="set by — Who set the window: &quot;dashboard&quot; = this button, &quot;operator&quot; = by hand in the file, &quot;calibration&quot; = a calibration run (which is not stored and ends with the run).  Source: /healthz → hosts[].maintenance.by">by operator</span>
+          <span class="maint-done"><span class="tip" data-tip="drained — No request is running on this node any more: the window is empty, the machine can be updated or restarted.  Source: /healthz → hosts[].inflight">drained — safe to update</span></span><span class="tip" data-tip="Maintenance until — Moment the window ends by itself, local time of this machine.  Source: /healthz → hosts[].maintenance.until">until 14:27</span><span class="tip" data-tip="Remaining — Minutes left in the window, recomputed by the service on every pull. When it runs out the node returns to the pool without further action.  Source: /healthz → hosts[].maintenance.minutes_left">24 min left</span><span class="tip" data-tip="set by — Who set the window: &quot;dashboard&quot; = this button, &quot;operator&quot; = by hand in the file, &quot;calibration&quot; = a calibration run (which is not stored and ends with the run).  Source: /healthz → hosts[].maintenance.by">by operator</span>
           <span class="maint-btns"><button class="btn maint-btn" data-node="node-b" disabled="" title="Admin key required — set it on the key page (/keys). It stays in this tab."><span class="tip" data-tip="Window length — How long the window applies. &quot;no end&quot; stays until someone ends it — across a restart of RIPPLE as well, because it lives in ~/.ripple/maintenance.yaml.  Source: POST /admin/nodes/{name}/maintenance?minutes=">30 min</span></button><button class="btn maint-btn" data-node="node-b" disabled="" title="Admin key required — set it on the key page (/keys). It stays in this tab."><span class="tip" data-tip="Window length — How long the window applies. &quot;no end&quot; stays until someone ends it — across a restart of RIPPLE as well, because it lives in ~/.ripple/maintenance.yaml.  Source: POST /admin/nodes/{name}/maintenance?minutes=">60 min</span></button><button class="btn maint-btn" data-node="node-b" disabled="" title="Admin key required — set it on the key page (/keys). It stays in this tab."><span class="tip" data-tip="Window length — How long the window applies. &quot;no end&quot; stays until someone ends it — across a restart of RIPPLE as well, because it lives in ~/.ripple/maintenance.yaml.  Source: POST /admin/nodes/{name}/maintenance?minutes=">no end</span></button><button class="btn maint-end" data-node="node-b" disabled="" title="Admin key required — set it on the key page (/keys). It stays in this tab.">end</button></span>
         </div>
         <div class="maint-why">Admin key required — set it on the key page (/keys). It stays in this tab.</div>
       </div>
     </article></div>
-      <div class="kpis" id="kpis"><div class="kpi tip cell" data-tip="Requests total — Every request that arrives at RIPPLE, counted once: on arrival, before any node is chosen. A retry does not count twice, and a request that reached no node (503) still counts; what one node saw per attempt is in the card's footer.  Source: /stats → requests_total
-successful — Requests answered with 2xx.  Source: /stats → requests_ok"><div class="kpi-lbl">Requests</div><div class="kpi-val num">1,284</div><div class="kpi-sub">1,281 successful</div></div><div class="kpi tip cell" data-tip="Errors — Requests that ended in an error.  Source: /stats → errors_total"><div class="kpi-lbl">Errors</div><div class="kpi-val num">3</div><div class="kpi-sub">since the start</div></div><div class="kpi tip cell" data-tip="503 / 507 — 503 sums two refusals: a node that answered `no_slot` (no free thread slot), and RIPPLE itself when no node could take the request — the number does not say which of the two. 507 = a node refused the load for memory reasons.  Source: /stats → http_503_total, http_507_total"><div class="kpi-lbl">503 / 507</div><div class="kpi-val num">1 / 0</div><div class="kpi-sub">1 overflows</div></div><div class="kpi tip cell" data-tip="Thread hits — Requests that found an existing thread. Whether its prefix cache was still warm is not something this counter says.  Source: /stats → thread_hits"><div class="kpi-lbl">Thread hits</div><div class="kpi-val num">812</div><div class="kpi-sub">of 1,284 requests</div></div><div class="kpi tip cell" data-tip="Threads new / evicted — Newly created threads and threads that had to make room for a new one.  Source: /stats → threads_new, threads_evicted"><div class="kpi-lbl">Threads new</div><div class="kpi-val num">47</div><div class="kpi-sub">3 evicted</div></div><div class="kpi tip cell" data-tip="Rebind — a thread moves from one node to another. One counter, two events: the sweep re-homes an idle thread so the fleet stays balanced and logs `rebind thread=… src=… dst=…`; an arriving request re-homes itself before it is dispatched, because its prefill pays for itself over the turns that remain — it logs `migrate thread=… from=… to=…` and appears in the History with reason `moved`. The sweep pays for balance, the request pays for itself; the counter does not tell them apart, the reason in the History does.  Source: /stats → threads_rebound"><div class="kpi-lbl">Rebind</div><div class="kpi-val num">9</div><div class="kpi-sub">threads rebound</div></div><div class="kpi tip cell" data-tip="Uptime — Runtime of the RIPPLE process since the last start. Not the ledger window: that moves with a reset, the process runtime does not.  Source: /healthz → uptime_seconds"><div class="kpi-lbl">Uptime</div><div class="kpi-val num">2.9<span class="den"> h</span></div><div class="kpi-sub">since the last start</div></div></div>
     </section>
 <section>
       <div class="block-head">
@@ -2146,7 +2172,7 @@ successful — Requests answered with 2xx.  Source: /stats → requests_ok"><div
         <div class="dist-cols" aria-hidden="true">
           <span class="dc"><b>Node</b><span class="key">host</span></span>
           <span class="dc"><b>Thread share</b><span class="key">▬ bar = actual · ▏line = target</span></span>
-          <span class="dc num tip drate" data-tip="No rate for the fleet — the fleet card carries each node's throughput.  Source: /healthz → threads.actual_share, threads.target_share"><b>tok/s</b></span>
+          <span class="dc num tip drate" data-tip="No rate for the fleet — the fleet card carries each node's throughput.  Source: /healthz → threads.actual_share, threads.target_share"><b>tok/s</b><span class="key">now</span></span>
           <span class="dc num drate"><b>per request</b><span class="key">÷ n</span></span>
           <span class="dc num tip" data-tip="Requests per node — requests RIPPLE has sent to this node since the start, and their share of all requests. Not to be confused with the thread share above: requests and slots are two different currencies.  Source: /stats → by_host[].requests"><b>Requests</b><span class="key">900 s</span></span>
           <span class="dc num"><b>Target</b><span class="key">node weight</span></span>
@@ -2184,7 +2210,7 @@ successful — Requests answered with 2xx.  Source: /stats → requests_ok"><div
         <div class="dist-cols" aria-hidden="true">
           <span class="dc"><b>Node</b><span class="key">host</span></span>
           <span class="dc"><b>Thread share</b><span class="key">▬ bar = actual · ▏line = target</span></span>
-          <span class="dc num tip drate" data-tip="The measured throughput of this model on this node, from the same 5 s bucket as the column beside it. A ~ marks a rate carried over from the last completion.  Source: /healthz → hosts[].series[].total"><b>tok/s</b></span>
+          <span class="dc num tip drate" data-tip="The measured throughput of this model on this node, from the same 5 s bucket as the column beside it. A ~ marks a rate carried over from the last completion.  Source: /healthz → hosts[].series[].total"><b>tok/s</b><span class="key">now</span></span>
           <span class="dc num drate"><b>per request</b><span class="key">÷ n</span></span>
           <span class="dc num tip" data-tip="Requests RIPPLE sent to this node for this model in the last 900 seconds — a model without a warm thread still shows its traffic here. A retry is a second dispatch and counts again, even to the same node.  Source: /healthz → hosts[].requests_by_model"><b>Requests</b><span class="key">900 s</span></span>
           <span class="dc num"><b>Target</b><span class="key">node weight</span></span>
@@ -2234,7 +2260,7 @@ Source: /healthz → hosts[].series[].per_thread, n = hosts[].series[].n">—</s
         <div class="dist-cols" aria-hidden="true">
           <span class="dc"><b>Node</b><span class="key">host</span></span>
           <span class="dc"><b>Thread share</b><span class="key">▬ bar = actual · ▏line = target</span></span>
-          <span class="dc num tip drate" data-tip="The measured throughput of this model on this node, from the same 5 s bucket as the column beside it. A ~ marks a rate carried over from the last completion.  Source: /healthz → hosts[].series[].total"><b>tok/s</b></span>
+          <span class="dc num tip drate" data-tip="The measured throughput of this model on this node, from the same 5 s bucket as the column beside it. A ~ marks a rate carried over from the last completion.  Source: /healthz → hosts[].series[].total"><b>tok/s</b><span class="key">now</span></span>
           <span class="dc num drate"><b>per request</b><span class="key">÷ n</span></span>
           <span class="dc num tip" data-tip="Requests RIPPLE sent to this node for this model in the last 900 seconds — a model without a warm thread still shows its traffic here. A retry is a second dispatch and counts again, even to the same node.  Source: /healthz → hosts[].requests_by_model"><b>Requests</b><span class="key">900 s</span></span>
           <span class="dc num"><b>Target</b><span class="key">node weight</span></span>
@@ -2288,7 +2314,7 @@ Source: /healthz → hosts[].series[].per_thread, n = hosts[].series[].n">—</s
         <div class="dist-cols" aria-hidden="true">
           <span class="dc"><b>Node</b><span class="key">host</span></span>
           <span class="dc"><b>Thread share</b><span class="key">▬ bar = actual · ▏line = target</span></span>
-          <span class="dc num tip drate" data-tip="The measured throughput of this model on this node, from the same 5 s bucket as the column beside it. A ~ marks a rate carried over from the last completion.  Source: /healthz → hosts[].series[].total"><b>tok/s</b></span>
+          <span class="dc num tip drate" data-tip="The measured throughput of this model on this node, from the same 5 s bucket as the column beside it. A ~ marks a rate carried over from the last completion.  Source: /healthz → hosts[].series[].total"><b>tok/s</b><span class="key">now</span></span>
           <span class="dc num drate"><b>per request</b><span class="key">÷ n</span></span>
           <span class="dc num tip" data-tip="Requests RIPPLE sent to this node for this model in the last 900 seconds — a model without a warm thread still shows its traffic here. A retry is a second dispatch and counts again, even to the same node.  Source: /healthz → hosts[].requests_by_model"><b>Requests</b><span class="key">900 s</span></span>
           <span class="dc num"><b>Target</b><span class="key">node weight</span></span>
@@ -2326,7 +2352,7 @@ Source: /healthz → hosts[].series[].per_thread, n = hosts[].series[].n">—</s
         <div class="dist-cols" aria-hidden="true">
           <span class="dc"><b>Node</b><span class="key">host</span></span>
           <span class="dc"><b>Thread share</b><span class="key">▬ bar = actual · ▏line = target</span></span>
-          <span class="dc num tip drate" data-tip="The measured throughput of this model on this node, from the same 5 s bucket as the column beside it. A ~ marks a rate carried over from the last completion.  Source: /healthz → hosts[].series[].total"><b>tok/s</b></span>
+          <span class="dc num tip drate" data-tip="The measured throughput of this model on this node, from the same 5 s bucket as the column beside it. A ~ marks a rate carried over from the last completion.  Source: /healthz → hosts[].series[].total"><b>tok/s</b><span class="key">now</span></span>
           <span class="dc num drate"><b>per request</b><span class="key">÷ n</span></span>
           <span class="dc num tip" data-tip="Requests RIPPLE sent to this node for this model in the last 900 seconds — a model without a warm thread still shows its traffic here. A retry is a second dispatch and counts again, even to the same node.  Source: /healthz → hosts[].requests_by_model"><b>Requests</b><span class="key">900 s</span></span>
           <span class="dc num"><b>Target</b><span class="key">node weight</span></span>
@@ -2380,7 +2406,7 @@ Source: /healthz → hosts[].series[].per_thread, n = hosts[].series[].n">—</s
         <div class="dist-cols" aria-hidden="true">
           <span class="dc"><b>Node</b><span class="key">host</span></span>
           <span class="dc"><b>Thread share</b><span class="key">▬ bar = actual · ▏line = target</span></span>
-          <span class="dc num tip drate" data-tip="The measured throughput of this model on this node, from the same 5 s bucket as the column beside it. A ~ marks a rate carried over from the last completion.  Source: /healthz → hosts[].series[].total"><b>tok/s</b></span>
+          <span class="dc num tip drate" data-tip="The measured throughput of this model on this node, from the same 5 s bucket as the column beside it. A ~ marks a rate carried over from the last completion.  Source: /healthz → hosts[].series[].total"><b>tok/s</b><span class="key">now</span></span>
           <span class="dc num drate"><b>per request</b><span class="key">÷ n</span></span>
           <span class="dc num tip" data-tip="Requests RIPPLE sent to this node for this model in the last 900 seconds — a model without a warm thread still shows its traffic here. A retry is a second dispatch and counts again, even to the same node.  Source: /healthz → hosts[].requests_by_model"><b>Requests</b><span class="key">900 s</span></span>
           <span class="dc num"><b>Target</b><span class="key">node weight</span></span>
@@ -2416,6 +2442,7 @@ Source: /healthz → hosts[].series[].per_thread, n = hosts[].series[].n">—</s
         <p class="hint" data-i18n="sec.load.hint">idle, prefill and decode per node, sampled every 10 s</p>
       </div>
       <div class="panel table-wrap" id="load">
+    <div class="load-legendrow" style="border-bottom:0;padding-bottom:0"><span class="load-tools" role="group" aria-label="Period" data-tip="Period — the span all three tables cover, one choice for the block. 15 min reads the ledger's 900 s window and the 5 s series; 24 h, 7 days and 30 days read the ledger over that span, and since reset reads it from the last reset. The ledger is not backfilled: a 30-day view on a young installation starts where the data starts, and the note under each table says since when.  Source: /healthz → load.period, load.window_seconds, load.data_since" style="margin-left:auto;flex-wrap:wrap;gap:4px"><span class="tip" style="align-self:center;margin-right:4px">Period</span><button class="btn load-toggle" type="button" data-period="15m" aria-pressed="false">15 min</button><button class="btn load-toggle" type="button" data-period="24h" aria-pressed="false">24 h</button><button class="btn load-toggle" type="button" data-period="7d" aria-pressed="true">7 days</button><button class="btn load-toggle" type="button" data-period="30d" aria-pressed="false">30 days</button><button class="btn load-toggle" type="button" data-period="reset" aria-pressed="false">since reset</button></span></div>
     <div class="load-split">
       <div class="load-main">
         <div class="loadbars"><div class="loadrow" data-key="time-node-a"><span class="lr-name">node-a</span><span class="loadbar"><span class="seg seg-idle" style="width:39.981%" data-tip="Segment — this state's time and its share of the row's sampled window.  Source: /healthz → load.hosts[].{idle,loading,prefill,decode,mixed} / sampled_seconds
@@ -2437,23 +2464,29 @@ decode — 2.3 h · 38.8 %"></span></span><span class="lr-lead"><span class="tip
       </div>
       <div class="load-side">
         <div class="load-tbl">
-          <div class="dist-note tip" data-tip="Per node: the five states as exclusive seconds of the sampled window, beside them the work the node counted — requests, prompt and completion tokens in millions.  Source: /healthz → load.hosts[] and load.total (oMLX usage, summed per node)">Load per host</div>
+          <div class="dist-note tip" data-tip="Per node: the five states as exclusive seconds of the sampled window, beside them the work the node counted — requests, prompt and completion tokens in millions.  Source: /healthz → load.hosts[] and load.total (oMLX usage, summed per node)">Load per host · 7 days · data since 11:07</div>
           <table class="load-work">
             <thead><tr><th style="width:96px"><span class="th-main">Node</span></th><th class="num tip" data-tip="requests — Requests this node answered since the ledger started. Counted by RIPPLE, not by the node; a request that never reached the node is an error and not a request.  Source: /stats → host_stats.hosts[].requests (counted by RIPPLE)"><span class="th-main" style="white-space:normal">RQ</span></th><th class="num tip" data-tip="prompt tokens — Sum of usage.prompt_tokens over all answers, as the node counted them.  Source: /healthz → load.hosts[].prompt_tokens (oMLX usage.prompt_tokens, summed)"><span class="th-main" style="white-space:normal">PTK</span><span class="th-sub">Mtok</span></th><th class="num tip" data-tip="completion tokens — Sum of usage.completion_tokens over all answers, as the node counted them. The column is in millions (Mtok), not in single tokens.  Source: /healthz → load.hosts[].completion_tokens (oMLX usage.completion_tokens, summed)"><span class="th-main" style="white-space:normal">CTK</span><span class="th-sub">Mtok</span></th></tr></thead>
             <tbody><tr data-key="work-node-a"><td>node-a</td><td class="num"><span class="tip" data-tip="requests — Requests this node answered since the ledger started. Counted by RIPPLE, not by the node; a request that never reached the node is an error and not a request.  Source: /stats → host_stats.hosts[].requests (counted by RIPPLE)">861</span></td><td class="num"><span class="tip" data-tip="prompt tokens — Sum of usage.prompt_tokens over all answers, as the node counted them.  Source: /healthz → load.hosts[].prompt_tokens (oMLX usage.prompt_tokens, summed)">2.18</span></td><td class="num"><span class="tip" data-tip="completion tokens — Sum of usage.completion_tokens over all answers, as the node counted them. The column is in millions (Mtok), not in single tokens.  Source: /healthz → load.hosts[].completion_tokens (oMLX usage.completion_tokens, summed)">0.18</span></td></tr><tr data-key="work-node-b"><td>node-b</td><td class="num"><span class="tip" data-tip="requests — Requests this node answered since the ledger started. Counted by RIPPLE, not by the node; a request that never reached the node is an error and not a request.  Source: /stats → host_stats.hosts[].requests (counted by RIPPLE)">423</span></td><td class="num"><span class="tip" data-tip="prompt tokens — Sum of usage.prompt_tokens over all answers, as the node counted them.  Source: /healthz → load.hosts[].prompt_tokens (oMLX usage.prompt_tokens, summed)">0.74</span></td><td class="num"><span class="tip" data-tip="completion tokens — Sum of usage.completion_tokens over all answers, as the node counted them. The column is in millions (Mtok), not in single tokens.  Source: /healthz → load.hosts[].completion_tokens (oMLX usage.completion_tokens, summed)">0.10</span></td></tr><tr class="group-start" data-key="work-total"><td>total</td><td class="num"><span class="tip" data-tip="requests — Requests this node answered since the ledger started. Counted by RIPPLE, not by the node; a request that never reached the node is an error and not a request.  Source: /stats → host_stats.hosts[].requests (counted by RIPPLE)">1,284</span></td><td class="num"><span class="tip" data-tip="prompt tokens — Sum of usage.prompt_tokens over all answers, as the node counted them.  Source: /healthz → load.hosts[].prompt_tokens (oMLX usage.prompt_tokens, summed)">2.93</span></td><td class="num"><span class="tip" data-tip="completion tokens — Sum of usage.completion_tokens over all answers, as the node counted them. The column is in millions (Mtok), not in single tokens.  Source: /healthz → load.hosts[].completion_tokens (oMLX usage.completion_tokens, summed)">0.28</span></td></tr></tbody>
           </table>
         </div>
-        <div class="load-tbl"><div class="dist-note tip" data-tip="Work per client key — the same three columns as the table above, summed over the answers that key received. Idle, loading, prefill, mixed and decode are states of a node, not of a caller, so they have no row here: a node idles whether or not anyone asked. The numbers start at zero at the ledger's last reset, and requests that arrived without a key (loopback) are one row of their own.  Source: /healthz → load.keys[] and load.keys_total (the client-key name, never the token)">Load per API token</div><table class="load-work load-tokens"><thead><tr><th style="width:96px"><span class="th-main">API token</span></th><th class="num tip" data-tip="requests — Requests this node answered since the ledger started. Counted by RIPPLE, not by the node; a request that never reached the node is an error and not a request.  Source: /stats → host_stats.hosts[].requests (counted by RIPPLE)"><span class="th-main" style="white-space:normal">RQ</span></th><th class="num tip" data-tip="prompt tokens — Sum of usage.prompt_tokens over all answers, as the node counted them.  Source: /healthz → load.hosts[].prompt_tokens (oMLX usage.prompt_tokens, summed)"><span class="th-main" style="white-space:normal">PTK</span><span class="th-sub">Mtok</span></th><th class="num tip" data-tip="completion tokens — Sum of usage.completion_tokens over all answers, as the node counted them. The column is in millions (Mtok), not in single tokens.  Source: /healthz → load.hosts[].completion_tokens (oMLX usage.completion_tokens, summed)"><span class="th-main" style="white-space:normal">CTK</span><span class="th-sub">Mtok</span></th></tr></thead><tbody><tr data-key="key-manual"><td>manual</td><td class="num"><span class="tip" data-tip="requests — Requests this node answered since the ledger started. Counted by RIPPLE, not by the node; a request that never reached the node is an error and not a request.  Source: /stats → host_stats.hosts[].requests (counted by RIPPLE)">780</span></td><td class="num"><span class="tip" data-tip="prompt tokens — Sum of usage.prompt_tokens over all answers, as the node counted them.  Source: /healthz → load.hosts[].prompt_tokens (oMLX usage.prompt_tokens, summed)">1.84</span></td><td class="num"><span class="tip" data-tip="completion tokens — Sum of usage.completion_tokens over all answers, as the node counted them. The column is in millions (Mtok), not in single tokens.  Source: /healthz → load.hosts[].completion_tokens (oMLX usage.completion_tokens, summed)">0.18</span></td></tr><tr data-key="key-ingest"><td>ingest</td><td class="num"><span class="tip" data-tip="requests — Requests this node answered since the ledger started. Counted by RIPPLE, not by the node; a request that never reached the node is an error and not a request.  Source: /stats → host_stats.hosts[].requests (counted by RIPPLE)">412</span></td><td class="num"><span class="tip" data-tip="prompt tokens — Sum of usage.prompt_tokens over all answers, as the node counted them.  Source: /healthz → load.hosts[].prompt_tokens (oMLX usage.prompt_tokens, summed)">0.97</span></td><td class="num"><span class="tip" data-tip="completion tokens — Sum of usage.completion_tokens over all answers, as the node counted them. The column is in millions (Mtok), not in single tokens.  Source: /healthz → load.hosts[].completion_tokens (oMLX usage.completion_tokens, summed)">0.09</span></td></tr><tr data-key="key-notebook"><td>notebook</td><td class="num"><span class="tip" data-tip="requests — Requests this node answered since the ledger started. Counted by RIPPLE, not by the node; a request that never reached the node is an error and not a request.  Source: /stats → host_stats.hosts[].requests (counted by RIPPLE)">71</span></td><td class="num"><span class="tip" data-tip="prompt tokens — Sum of usage.prompt_tokens over all answers, as the node counted them.  Source: /healthz → load.hosts[].prompt_tokens (oMLX usage.prompt_tokens, summed)">0.10</span></td><td class="num"><span class="tip" data-tip="completion tokens — Sum of usage.completion_tokens over all answers, as the node counted them. The column is in millions (Mtok), not in single tokens.  Source: /healthz → load.hosts[].completion_tokens (oMLX usage.completion_tokens, summed)">0.01</span></td></tr><tr data-key="key-nokey"><td>no key</td><td class="num"><span class="tip" data-tip="requests — Requests this node answered since the ledger started. Counted by RIPPLE, not by the node; a request that never reached the node is an error and not a request.  Source: /stats → host_stats.hosts[].requests (counted by RIPPLE)">21</span></td><td class="num"><span class="tip" data-tip="prompt tokens — Sum of usage.prompt_tokens over all answers, as the node counted them.  Source: /healthz → load.hosts[].prompt_tokens (oMLX usage.prompt_tokens, summed)">0.02</span></td><td class="num"><span class="tip" data-tip="completion tokens — Sum of usage.completion_tokens over all answers, as the node counted them. The column is in millions (Mtok), not in single tokens.  Source: /healthz → load.hosts[].completion_tokens (oMLX usage.completion_tokens, summed)">&lt;0.01</span></td></tr><tr class="group-start" data-key="key-total"><td>total</td><td class="num"><span class="tip" data-tip="requests — Requests this node answered since the ledger started. Counted by RIPPLE, not by the node; a request that never reached the node is an error and not a request.  Source: /stats → host_stats.hosts[].requests (counted by RIPPLE)">1,284</span></td><td class="num"><span class="tip" data-tip="prompt tokens — Sum of usage.prompt_tokens over all answers, as the node counted them.  Source: /healthz → load.hosts[].prompt_tokens (oMLX usage.prompt_tokens, summed)">2.93</span></td><td class="num"><span class="tip" data-tip="completion tokens — Sum of usage.completion_tokens over all answers, as the node counted them. The column is in millions (Mtok), not in single tokens.  Source: /healthz → load.hosts[].completion_tokens (oMLX usage.completion_tokens, summed)">0.28</span></td></tr></tbody></table></div>
-        <div class="load-tbl"><div class="dist-note tip" data-tip="Per model, summed over the nodes: requests and tokens from the same window as the two tables above, the rate from the newest 5 s bucket of the series — the buckets the distribution reads.  Source: /healthz → hosts[].requests_by_model, hosts[].work_by_model; the rate: hosts[].series[].total">Load per model · newest bucket, 5 s old</div><table class="load-work load-models"><thead><tr><th style="width:200px"><span class="th-main">Model</span></th><th class="num tip" data-tip="RQ — requests for this model in the window, summed over the nodes. A retry is a second dispatch and counts again, even to the same node.  Source: /healthz → hosts[].requests_by_model (the served window, summed over the nodes)"><span class="th-main" style="white-space:normal">RQ</span></th><th class="num tip" data-tip="Tokens the node reported as `total_tokens`, summed over the window and the nodes, in millions (Mtok).  Source: /healthz → hosts[].tokens_by_model (the `total_tokens` the node reported, summed)"><span class="th-main" style="white-space:normal">Tokens</span><span class="th-sub">Mtok</span></th><th class="num tip" data-tip="tok/s — this model's throughput summed over the nodes, from one 5 s bucket (the newest that carries a rate), the same buckets the distribution reads. `~` is a rate carried over from the last completion, `≥` a sum that misses a model which ran without a rate.  Source: /healthz → hosts[].series[].total (one 5 s bucket, summed over the nodes)"><span class="th-main" style="white-space:normal">tok/s</span></th></tr></thead><tbody><tr data-key="model-atlas-32b-oQ4e-mtp"><td title="atlas-32b-oQ4e-mtp">atlas-32b-oQ4e-mtp</td><td class="num"><span class="tip" data-tip="RQ — requests for this model in the window, summed over the nodes. A retry is a second dispatch and counts again, even to the same node.  Source: /healthz → hosts[].requests_by_model (the served window, summed over the nodes)">812</span></td><td class="num"><span class="tip" data-tip="Tokens the node reported as `total_tokens`, summed over the window and the nodes, in millions (Mtok).  Source: /healthz → hosts[].tokens_by_model (the `total_tokens` the node reported, summed)">2.15</span></td><td class="num"><span class="tip" data-tip="tok/s — this model's throughput summed over the nodes, from one 5 s bucket (the newest that carries a rate), the same buckets the distribution reads. `~` is a rate carried over from the last completion, `≥` a sum that misses a model which ran without a rate.  Source: /healthz → hosts[].series[].total (one 5 s bucket, summed over the nodes)">61.2</span></td></tr><tr data-key="model-atlas-14b-oQ4e"><td title="atlas-14b-oQ4e">atlas-14b-oQ4e</td><td class="num"><span class="tip" data-tip="RQ — requests for this model in the window, summed over the nodes. A retry is a second dispatch and counts again, even to the same node.  Source: /healthz → hosts[].requests_by_model (the served window, summed over the nodes)">178</span></td><td class="num"><span class="tip" data-tip="Tokens the node reported as `total_tokens`, summed over the window and the nodes, in millions (Mtok).  Source: /healthz → hosts[].tokens_by_model (the `total_tokens` the node reported, summed)">0.45</span></td><td class="num"><span class="tip" data-tip="tok/s — this model's throughput summed over the nodes, from one 5 s bucket (the newest that carries a rate), the same buckets the distribution reads. `~` is a rate carried over from the last completion, `≥` a sum that misses a model which ran without a rate.  Source: /healthz → hosts[].series[].total (one 5 s bucket, summed over the nodes)">—</span></td></tr><tr data-key="model-atlas-9b-oQ4e-mtp"><td title="atlas-9b-oQ4e-mtp">atlas-9b-oQ4e-mtp</td><td class="num"><span class="tip" data-tip="RQ — requests for this model in the window, summed over the nodes. A retry is a second dispatch and counts again, even to the same node.  Source: /healthz → hosts[].requests_by_model (the served window, summed over the nodes)">171</span></td><td class="num"><span class="tip" data-tip="Tokens the node reported as `total_tokens`, summed over the window and the nodes, in millions (Mtok).  Source: /healthz → hosts[].tokens_by_model (the `total_tokens` the node reported, summed)">0.40</span></td><td class="num"><span class="tip" data-tip="tok/s — this model's throughput summed over the nodes, from one 5 s bucket (the newest that carries a rate), the same buckets the distribution reads. `~` is a rate carried over from the last completion, `≥` a sum that misses a model which ran without a rate.  Source: /healthz → hosts[].series[].total (one 5 s bucket, summed over the nodes)">—</span></td></tr><tr data-key="model-lumen-32b-oQ4e"><td title="lumen-32b-oQ4e">lumen-32b-oQ4e</td><td class="num"><span class="tip" data-tip="RQ — requests for this model in the window, summed over the nodes. A retry is a second dispatch and counts again, even to the same node.  Source: /healthz → hosts[].requests_by_model (the served window, summed over the nodes)">123</span></td><td class="num"><span class="tip" data-tip="Tokens the node reported as `total_tokens`, summed over the window and the nodes, in millions (Mtok).  Source: /healthz → hosts[].tokens_by_model (the `total_tokens` the node reported, summed)">0.20</span></td><td class="num"><span class="tip" data-tip="tok/s — this model's throughput summed over the nodes, from one 5 s bucket (the newest that carries a rate), the same buckets the distribution reads. `~` is a rate carried over from the last completion, `≥` a sum that misses a model which ran without a rate.  Source: /healthz → hosts[].series[].total (one 5 s bucket, summed over the nodes)">—</span></td></tr><tr class="group-start" data-key="model-total"><td>total</td><td class="num"><span class="tip" data-tip="RQ — requests for this model in the window, summed over the nodes. A retry is a second dispatch and counts again, even to the same node.  Source: /healthz → hosts[].requests_by_model (the served window, summed over the nodes)">1,284</span></td><td class="num"><span class="tip" data-tip="Tokens the node reported as `total_tokens`, summed over the window and the nodes, in millions (Mtok).  Source: /healthz → hosts[].tokens_by_model (the `total_tokens` the node reported, summed)">3.21</span></td><td class="num"><span class="tip" data-tip="tok/s — this model's throughput summed over the nodes, from one 5 s bucket (the newest that carries a rate), the same buckets the distribution reads. `~` is a rate carried over from the last completion, `≥` a sum that misses a model which ran without a rate.  Source: /healthz → hosts[].series[].total (one 5 s bucket, summed over the nodes)">≥61.2</span></td></tr></tbody></table></div>
+        <div class="load-tbl"><div class="dist-note tip" data-tip="Work per client key — the same three columns as the table above, summed over the answers that key received. Idle, loading, prefill, mixed and decode are states of a node, not of a caller, so they have no row here: a node idles whether or not anyone asked. The numbers start at zero at the ledger's last reset, and requests that arrived without a key (loopback) are one row of their own.  Source: /healthz → load.keys[] and load.keys_total (the client-key name, never the token)">Load per API token · 7 days · data since 11:07</div><table class="load-work load-tokens"><thead><tr><th style="width:96px"><span class="th-main">API token</span></th><th class="num tip" data-tip="requests — Requests this node answered since the ledger started. Counted by RIPPLE, not by the node; a request that never reached the node is an error and not a request.  Source: /stats → host_stats.hosts[].requests (counted by RIPPLE)"><span class="th-main" style="white-space:normal">RQ</span></th><th class="num tip" data-tip="prompt tokens — Sum of usage.prompt_tokens over all answers, as the node counted them.  Source: /healthz → load.hosts[].prompt_tokens (oMLX usage.prompt_tokens, summed)"><span class="th-main" style="white-space:normal">PTK</span><span class="th-sub">Mtok</span></th><th class="num tip" data-tip="completion tokens — Sum of usage.completion_tokens over all answers, as the node counted them. The column is in millions (Mtok), not in single tokens.  Source: /healthz → load.hosts[].completion_tokens (oMLX usage.completion_tokens, summed)"><span class="th-main" style="white-space:normal">CTK</span><span class="th-sub">Mtok</span></th></tr></thead><tbody><tr data-key="key-manual"><td>manual</td><td class="num"><span class="tip" data-tip="requests — Requests this node answered since the ledger started. Counted by RIPPLE, not by the node; a request that never reached the node is an error and not a request.  Source: /stats → host_stats.hosts[].requests (counted by RIPPLE)">780</span></td><td class="num"><span class="tip" data-tip="prompt tokens — Sum of usage.prompt_tokens over all answers, as the node counted them.  Source: /healthz → load.hosts[].prompt_tokens (oMLX usage.prompt_tokens, summed)">1.84</span></td><td class="num"><span class="tip" data-tip="completion tokens — Sum of usage.completion_tokens over all answers, as the node counted them. The column is in millions (Mtok), not in single tokens.  Source: /healthz → load.hosts[].completion_tokens (oMLX usage.completion_tokens, summed)">0.18</span></td></tr><tr data-key="key-ingest"><td>ingest</td><td class="num"><span class="tip" data-tip="requests — Requests this node answered since the ledger started. Counted by RIPPLE, not by the node; a request that never reached the node is an error and not a request.  Source: /stats → host_stats.hosts[].requests (counted by RIPPLE)">412</span></td><td class="num"><span class="tip" data-tip="prompt tokens — Sum of usage.prompt_tokens over all answers, as the node counted them.  Source: /healthz → load.hosts[].prompt_tokens (oMLX usage.prompt_tokens, summed)">0.97</span></td><td class="num"><span class="tip" data-tip="completion tokens — Sum of usage.completion_tokens over all answers, as the node counted them. The column is in millions (Mtok), not in single tokens.  Source: /healthz → load.hosts[].completion_tokens (oMLX usage.completion_tokens, summed)">0.09</span></td></tr><tr data-key="key-notebook"><td>notebook</td><td class="num"><span class="tip" data-tip="requests — Requests this node answered since the ledger started. Counted by RIPPLE, not by the node; a request that never reached the node is an error and not a request.  Source: /stats → host_stats.hosts[].requests (counted by RIPPLE)">71</span></td><td class="num"><span class="tip" data-tip="prompt tokens — Sum of usage.prompt_tokens over all answers, as the node counted them.  Source: /healthz → load.hosts[].prompt_tokens (oMLX usage.prompt_tokens, summed)">0.10</span></td><td class="num"><span class="tip" data-tip="completion tokens — Sum of usage.completion_tokens over all answers, as the node counted them. The column is in millions (Mtok), not in single tokens.  Source: /healthz → load.hosts[].completion_tokens (oMLX usage.completion_tokens, summed)">0.01</span></td></tr><tr data-key="key-nokey"><td>no key</td><td class="num"><span class="tip" data-tip="requests — Requests this node answered since the ledger started. Counted by RIPPLE, not by the node; a request that never reached the node is an error and not a request.  Source: /stats → host_stats.hosts[].requests (counted by RIPPLE)">21</span></td><td class="num"><span class="tip" data-tip="prompt tokens — Sum of usage.prompt_tokens over all answers, as the node counted them.  Source: /healthz → load.hosts[].prompt_tokens (oMLX usage.prompt_tokens, summed)">0.02</span></td><td class="num"><span class="tip" data-tip="completion tokens — Sum of usage.completion_tokens over all answers, as the node counted them. The column is in millions (Mtok), not in single tokens.  Source: /healthz → load.hosts[].completion_tokens (oMLX usage.completion_tokens, summed)">&lt;0.01</span></td></tr><tr class="group-start" data-key="key-total"><td>total</td><td class="num"><span class="tip" data-tip="requests — Requests this node answered since the ledger started. Counted by RIPPLE, not by the node; a request that never reached the node is an error and not a request.  Source: /stats → host_stats.hosts[].requests (counted by RIPPLE)">1,284</span></td><td class="num"><span class="tip" data-tip="prompt tokens — Sum of usage.prompt_tokens over all answers, as the node counted them.  Source: /healthz → load.hosts[].prompt_tokens (oMLX usage.prompt_tokens, summed)">2.93</span></td><td class="num"><span class="tip" data-tip="completion tokens — Sum of usage.completion_tokens over all answers, as the node counted them. The column is in millions (Mtok), not in single tokens.  Source: /healthz → load.hosts[].completion_tokens (oMLX usage.completion_tokens, summed)">0.28</span></td></tr></tbody></table></div>
+        <div class="load-tbl"><div class="dist-note tip" data-tip="Per model, summed over the nodes, from the ledger for the selected period: requests, tokens and the decode rate from load.models[] — the same counters and the same span as the two tables above. The rate is completion tokens over generation seconds, not a bucket of the series.  Source: /healthz → load.models[] and load.models_total (the ledger per model); the rate: load.models[].completion_tokens / generation_seconds">Load per model · 7 days · data since 11:07</div><table class="load-work load-models"><thead><tr><th style="width:200px"><span class="th-main">Model</span></th><th class="num tip" data-tip="RQ — requests for this model in the selected period, counted by RIPPLE and summed over the nodes. A retry is a second dispatch and counts again, even to the same node.  Source: /healthz → load.models[].requests (the selected period, summed over the nodes)"><span class="th-main" style="white-space:normal">RQ</span></th><th class="num tip" data-tip="Tokens — prompt plus completion tokens of this model for the selected period, from the ledger per model (load.models[]), in millions (Mtok). The split is in the row; the column is the sum.  Source: /healthz → load.models[].prompt_tokens + completion_tokens (the ledger per model, summed)"><span class="th-main" style="white-space:normal">Tokens</span><span class="th-sub">Mtok</span></th><th class="num tip" data-tip="⌀ tok/s — this model's decode rate over the selected period: completion tokens divided by the seconds it spent generating. Contention from other models on the same node is inside those seconds; idle time is not — a model that was fast for ten minutes and idle afterwards is not a slow model. Below 30 s of generation the column shows a dash: two tokens in 0.02 s is noise, not a rate.  Source: /healthz → load.models[].completion_tokens / generation_seconds (the selected period)"><span class="th-main" style="white-space:normal">⌀ tok/s</span></th></tr></thead><tbody><tr data-key="model-atlas-32b-oQ4e-mtp"><td title="atlas-32b-oQ4e-mtp">atlas-32b-oQ4e-mtp</td><td class="num"><span class="tip" data-tip="RQ — requests for this model in the selected period, counted by RIPPLE and summed over the nodes. A retry is a second dispatch and counts again, even to the same node.  Source: /healthz → load.models[].requests (the selected period, summed over the nodes)">812</span></td><td class="num"><span class="tip" data-tip="Tokens — prompt plus completion tokens of this model for the selected period, from the ledger per model (load.models[]), in millions (Mtok). The split is in the row; the column is the sum.  Source: /healthz → load.models[].prompt_tokens + completion_tokens (the ledger per model, summed)">2.15</span></td><td class="num tip" data-tip="from 812 requests, 2.4 h of generation
+⌀ tok/s — this model's decode rate over the selected period: completion tokens divided by the seconds it spent generating. Contention from other models on the same node is inside those seconds; idle time is not — a model that was fast for ten minutes and idle afterwards is not a slow model. Below 30 s of generation the column shows a dash: two tokens in 0.02 s is noise, not a rate.  Source: /healthz → load.models[].completion_tokens / generation_seconds (the selected period)">22.3</td></tr><tr data-key="model-atlas-14b-oQ4e"><td title="atlas-14b-oQ4e">atlas-14b-oQ4e</td><td class="num"><span class="tip" data-tip="RQ — requests for this model in the selected period, counted by RIPPLE and summed over the nodes. A retry is a second dispatch and counts again, even to the same node.  Source: /healthz → load.models[].requests (the selected period, summed over the nodes)">178</span></td><td class="num"><span class="tip" data-tip="Tokens — prompt plus completion tokens of this model for the selected period, from the ledger per model (load.models[]), in millions (Mtok). The split is in the row; the column is the sum.  Source: /healthz → load.models[].prompt_tokens + completion_tokens (the ledger per model, summed)">0.45</span></td><td class="num tip" data-tip="from 178 requests, 15 min of generation
+⌀ tok/s — this model's decode rate over the selected period: completion tokens divided by the seconds it spent generating. Contention from other models on the same node is inside those seconds; idle time is not — a model that was fast for ten minutes and idle afterwards is not a slow model. Below 30 s of generation the column shows a dash: two tokens in 0.02 s is noise, not a rate.  Source: /healthz → load.models[].completion_tokens / generation_seconds (the selected period)">38.7</td></tr><tr data-key="model-atlas-9b-oQ4e-mtp"><td title="atlas-9b-oQ4e-mtp">atlas-9b-oQ4e-mtp</td><td class="num"><span class="tip" data-tip="RQ — requests for this model in the selected period, counted by RIPPLE and summed over the nodes. A retry is a second dispatch and counts again, even to the same node.  Source: /healthz → load.models[].requests (the selected period, summed over the nodes)">171</span></td><td class="num"><span class="tip" data-tip="Tokens — prompt plus completion tokens of this model for the selected period, from the ledger per model (load.models[]), in millions (Mtok). The split is in the row; the column is the sum.  Source: /healthz → load.models[].prompt_tokens + completion_tokens (the ledger per model, summed)">0.40</span></td><td class="num tip" data-tip="from 171 requests, 13 min of generation
+⌀ tok/s — this model's decode rate over the selected period: completion tokens divided by the seconds it spent generating. Contention from other models on the same node is inside those seconds; idle time is not — a model that was fast for ten minutes and idle afterwards is not a slow model. Below 30 s of generation the column shows a dash: two tokens in 0.02 s is noise, not a rate.  Source: /healthz → load.models[].completion_tokens / generation_seconds (the selected period)">39.7</td></tr><tr data-key="model-lumen-32b-oQ4e"><td title="lumen-32b-oQ4e">lumen-32b-oQ4e</td><td class="num"><span class="tip" data-tip="RQ — requests for this model in the selected period, counted by RIPPLE and summed over the nodes. A retry is a second dispatch and counts again, even to the same node.  Source: /healthz → load.models[].requests (the selected period, summed over the nodes)">123</span></td><td class="num"><span class="tip" data-tip="Tokens — prompt plus completion tokens of this model for the selected period, from the ledger per model (load.models[]), in millions (Mtok). The split is in the row; the column is the sum.  Source: /healthz → load.models[].prompt_tokens + completion_tokens (the ledger per model, summed)">0.20</span></td><td class="num tip" data-tip="from 123 requests, 11 min of generation
+⌀ tok/s — this model's decode rate over the selected period: completion tokens divided by the seconds it spent generating. Contention from other models on the same node is inside those seconds; idle time is not — a model that was fast for ten minutes and idle afterwards is not a slow model. Below 30 s of generation the column shows a dash: two tokens in 0.02 s is noise, not a rate.  Source: /healthz → load.models[].completion_tokens / generation_seconds (the selected period)">33.3</td></tr><tr class="group-start" data-key="model-total"><td>total</td><td class="num"><span class="tip" data-tip="RQ — requests for this model in the selected period, counted by RIPPLE and summed over the nodes. A retry is a second dispatch and counts again, even to the same node.  Source: /healthz → load.models[].requests (the selected period, summed over the nodes)">1,284</span></td><td class="num"><span class="tip" data-tip="Tokens — prompt plus completion tokens of this model for the selected period, from the ledger per model (load.models[]), in millions (Mtok). The split is in the row; the column is the sum.  Source: /healthz → load.models[].prompt_tokens + completion_tokens (the ledger per model, summed)">3.21</span></td><td class="num tip" data-tip="from 1,284 requests, 3.1 h of generation
+⌀ tok/s — this model's decode rate over the selected period: completion tokens divided by the seconds it spent generating. Contention from other models on the same node is inside those seconds; idle time is not — a model that was fast for ten minutes and idle afterwards is not a slow model. Below 30 s of generation the column shows a dash: two tokens in 0.02 s is noise, not a rate.  Source: /healthz → load.models[].completion_tokens / generation_seconds (the selected period)">25.6</td></tr></tbody></table></div>
       </div>
     </div>
+    <div class="load-fleet-block"><div class="dist-note tip" data-tip="Fleet counters — The counters that belong to the process, not to a node: what RIPPLE refused itself and what the thread cache did, for the selected period. The uptime is not here: it is the runtime of the process, not of the window, and stands in the footer.  Source: /healthz → load.fleet (same period as load.total)">Fleet counters · 7 days · data since 11:07</div><div class="fleet-counters"><div class="fc tip" data-tip="Requests — The requests the nodes answered in the selected period, summed over the fleet. The same number as the total row of the table above, not a second count: a request no node answered is not in it.  Source: /healthz → load.fleet.requests (copied from load.total.requests)"><span class="fc-lbl">Requests</span><span class="fc-val num">1,284</span></div><div class="fc tip" data-tip="Errors — The answers of that period that came back as an error, summed over the fleet. 503 and 507 are part of this number, not in addition to it. Same number as the total row above: a request no node answered is not in it.  Source: /healthz → load.fleet.errors (copied from load.total.errors)"><span class="fc-lbl">Errors</span><span class="fc-val num">14</span></div><div class="fc tip" data-tip="503 / 507 — 503 is one number for every refusal RIPPLE could not resolve: no node offering the model, a node with no free slot (`no_slot`), a model that is switched off, hidden or locked, or a fleet that is momentarily full. The number does not say which — §5.4 of the manual lists the reasons. 507 = a node refused the load for memory reasons. Both are counted inside errors.  Source: /healthz → load.fleet.http_503, load.fleet.http_507"><span class="fc-lbl">of which 503</span><span class="fc-val num">9</span></div><div class="fc tip" data-tip="503 / 507 — 503 is one number for every refusal RIPPLE could not resolve: no node offering the model, a node with no free slot (`no_slot`), a model that is switched off, hidden or locked, or a fleet that is momentarily full. The number does not say which — §5.4 of the manual lists the reasons. 507 = a node refused the load for memory reasons. Both are counted inside errors.  Source: /healthz → load.fleet.http_503, load.fleet.http_507"><span class="fc-lbl">of which 507</span><span class="fc-val num">1</span></div><div class="fc tip" data-tip="Thread hits — Requests that found an existing thread. Whether its prefix cache was still warm is not something this counter says.  Source: /healthz → load.fleet.thread_hits"><span class="fc-lbl">Thread hits</span><span class="fc-val num">1,100</span></div><div class="fc tip" data-tip="Threads new / evicted — Newly created threads and threads that had to make room for a new one.  Source: /healthz → load.fleet.threads_new, load.fleet.threads_evicted"><span class="fc-lbl">Threads new</span><span class="fc-val num">137</span></div><div class="fc tip" data-tip="Threads new / evicted — Newly created threads and threads that had to make room for a new one.  Source: /healthz → load.fleet.threads_new, load.fleet.threads_evicted"><span class="fc-lbl">Evicted</span><span class="fc-val num">12</span></div><div class="fc tip" data-tip="Rebind — a thread moves from one node to another. One counter, two events: the sweep re-homes an idle thread so the fleet stays balanced and logs `rebind thread=… src=… dst=…`; an arriving request re-homes itself before it is dispatched, because its prefill pays for itself over the turns that remain — it logs `migrate thread=… from=… to=…` and appears in the History with reason `moved`. The sweep pays for balance, the request pays for itself; the counter does not tell them apart, the reason in the History does.  Source: /healthz → load.fleet.threads_rebind"><span class="fc-lbl">Rebind</span><span class="fc-val num">23</span></div></div></div>
     <div class="log-foot">
-      <span><span class="tip" data-tip="Since — When the window began: the last reset, or the start of the process if the ledger was never reset. The number after the dot is the length of the window.  Source: /healthz → load.since, load.window_seconds">since 18:46 · 2.9 h</span></span>
+      <span><span class="tip" data-tip="Since — When the window began: the last reset, or the start of the process if the ledger was never reset. The number after the dot is the length of the window.  Source: /healthz → load.since, load.window_seconds">since 06.12. 14:03 · 7 d</span></span>
       <span><span class="tip" data-tip="Without a split — Requests that ended without a usage object (client abort, error, a backend that does not measure). Their tokens may be counted; their prefill and decode time is unknown and is not estimated.  Source: /healthz → load.total.requests_without_usage">5 requests without a split</span></span>
       <span style="margin-left:auto"><button class="btn load-reset" disabled="" title="Admin key required — set it on the key page (/keys). It stays in this tab."><span class="tip" data-tip="Reset — Zeroes every counter of this ledger and starts again from now. The file on disk is written before the answer, and the nodes' own count underneath is not touched — it is their number, not ours.  Source: POST /admin/stats/reset (admin key)">reset</span></button></span>
     </div>
     <div class="maint-why">Admin key required — set it on the key page (/keys). It stays in this tab.</div>
-    <div class="dist-note tip" data-tip="Cross-check — The nodes' own count from their SQLite (range=today), shown beside RIPPLE's ledger and never added to it. The gap between the two is the traffic that went past RIPPLE.  Source: GET /admin/api/usage?range=today per node → totals (the node's own SQLite)">node's own count (today) · RQ · PP · TG<br>node-a 884 · 37 min · 1.9 h   ·   node-b 401 · 52 min · 1.1 h   ·   total 1,285 · 1.5 h · 3.1 h</div></div>
+    <div class="dist-note">node's own count (7d) — the nodes count the whole span, the block counts only since 11:07 (2.9 h of 7 d). The difference is missing ledger history, not traffic past RIPPLE.<br>RQ · PP · TG<br>node-a 14,102 · 9.8 h · 30.7 h   ·   node-b 6,361 · 13.8 h · 18.3 h   ·   total 20,463 · 23.6 h · 48.9 h</div></div>
     </section>
   </section>
     </section>
@@ -2603,7 +2636,7 @@ machine capability, not this model: 44.8 tok/s from the AS-6 calibration in conf
           <span><span class="tip" data-tip="Turns — Requests this thread has carried since it was created.  Source: /healthz → threads.registry[].turns">12 turns</span></span>
           <span><span class="tip" data-tip="idle — Seconds since this thread's last request.  Source: /healthz → threads.registry[].idle_seconds">idle 1 min ago</span></span>
           
-          <span><span data-deadline="1797109845.165" data-deadline-kind="thread" class="tip" data-tip="Time left — how long this thread stays bound to this host without a request. At zero the TTL drops it.  Source: /healthz → threads.registry[].ttl_seconds − idle_seconds (server_time)
+          <span><span data-deadline="1797168700.203" data-deadline-kind="thread" class="tip" data-tip="Time left — how long this thread stays bound to this host without a request. At zero the TTL drops it.  Source: /healthz → threads.registry[].ttl_seconds − idle_seconds (server_time)
 TTL — After this time without a request the thread is dropped and frees its slot.  Source: /healthz → threads.registry[].ttl_seconds
 TTL 1,800 s">28 min left</span></span>
           <button class="btn" style="margin-left:auto" data-key="sid:9f2c41ab" disabled="" title="Admin key required — set it on the key page (/keys). It stays in this tab."><span class="tip" data-tip="Delete — drops the thread and frees its slot on this node. The prefix cache cannot be recreated; the next request pays the prefill.  Source: DELETE /admin/threads/{key} (admin key)">delete</span></button>
@@ -2622,7 +2655,7 @@ TTL 1,800 s">28 min left</span></span>
           <span><span class="tip" data-tip="Turns — Requests this thread has carried since it was created.  Source: /healthz → threads.registry[].turns">27 turns</span></span>
           <span><span class="tip" data-tip="idle — Seconds since this thread's last request.  Source: /healthz → threads.registry[].idle_seconds">idle 6 min ago</span></span>
           
-          <span><span data-deadline="1797109529.165" data-deadline-kind="thread" class="tip" data-tip="Time left — how long this thread stays bound to this host without a request. At zero the TTL drops it.  Source: /healthz → threads.registry[].ttl_seconds − idle_seconds (server_time)
+          <span><span data-deadline="1797168384.203" data-deadline-kind="thread" class="tip" data-tip="Time left — how long this thread stays bound to this host without a request. At zero the TTL drops it.  Source: /healthz → threads.registry[].ttl_seconds − idle_seconds (server_time)
 TTL — After this time without a request the thread is dropped and frees its slot.  Source: /healthz → threads.registry[].ttl_seconds
 TTL 1,800 s">23 min left</span></span>
           <button class="btn" style="margin-left:auto" data-key="sid:5b0e1c4d#fp8" disabled="" title="Admin key required — set it on the key page (/keys). It stays in this tab."><span class="tip" data-tip="Delete — drops the thread and frees its slot on this node. The prefix cache cannot be recreated; the next request pays the prefill.  Source: DELETE /admin/threads/{key} (admin key)">delete</span></button>
@@ -2641,7 +2674,7 @@ TTL 1,800 s">23 min left</span></span>
           <span><span class="tip" data-tip="Turns — Requests this thread has carried since it was created.  Source: /healthz → threads.registry[].turns">34 turns</span></span>
           <span><span class="tip" data-tip="idle — Seconds since this thread's last request.  Source: /healthz → threads.registry[].idle_seconds">working</span></span>
           
-          <span><span data-deadline="1797108243.165" data-deadline-kind="thread" class="tip" data-tip="Time left — how long this thread stays bound to this host without a request. At zero the TTL drops it.  Source: /healthz → threads.registry[].ttl_seconds − idle_seconds (server_time)
+          <span><span data-deadline="1797167098.203" data-deadline-kind="thread" class="tip" data-tip="Time left — how long this thread stays bound to this host without a request. At zero the TTL drops it.  Source: /healthz → threads.registry[].ttl_seconds − idle_seconds (server_time)
 TTL — After this time without a request the thread is dropped and frees its slot.  Source: /healthz → threads.registry[].ttl_seconds
 TTL 120 s">2 min left</span></span>
           <button class="btn" style="margin-left:auto" data-key="sid:c41d7e02" disabled="" title="Admin key required — set it on the key page (/keys). It stays in this tab."><span class="tip" data-tip="Delete — drops the thread and frees its slot on this node. The prefix cache cannot be recreated; the next request pays the prefill.  Source: DELETE /admin/threads/{key} (admin key)">delete</span></button>
@@ -2660,7 +2693,7 @@ TTL 120 s">2 min left</span></span>
           <span><span class="tip" data-tip="Turns — Requests this thread has carried since it was created.  Source: /healthz → threads.registry[].turns">3 turns</span></span>
           <span><span class="tip" data-tip="idle — Seconds since this thread's last request.  Source: /healthz → threads.registry[].idle_seconds">idle 4 min ago</span></span>
           
-          <span><span data-deadline="1797109697.165" data-deadline-kind="thread" class="tip" data-tip="Time left — how long this thread stays bound to this host without a request. At zero the TTL drops it.  Source: /healthz → threads.registry[].ttl_seconds − idle_seconds (server_time)
+          <span><span data-deadline="1797168552.203" data-deadline-kind="thread" class="tip" data-tip="Time left — how long this thread stays bound to this host without a request. At zero the TTL drops it.  Source: /healthz → threads.registry[].ttl_seconds − idle_seconds (server_time)
 TTL — After this time without a request the thread is dropped and frees its slot.  Source: /healthz → threads.registry[].ttl_seconds
 TTL 1,800 s">26 min left</span></span>
           <button class="btn" style="margin-left:auto" data-key="fp:1a77b3e9" disabled="" title="Admin key required — set it on the key page (/keys). It stays in this tab."><span class="tip" data-tip="Delete — drops the thread and frees its slot on this node. The prefix cache cannot be recreated; the next request pays the prefill.  Source: DELETE /admin/threads/{key} (admin key)">delete</span></button>
@@ -2679,7 +2712,7 @@ TTL 1,800 s">26 min left</span></span>
           <span><span class="tip" data-tip="Turns — Requests this thread has carried since it was created.  Source: /healthz → threads.registry[].turns">1 turns</span></span>
           <span><span class="tip" data-tip="idle — Seconds since this thread's last request.  Source: /healthz → threads.registry[].idle_seconds">idle 10 min ago</span></span>
           
-          <span><span data-deadline="1797109318.165" data-deadline-kind="thread" class="tip" data-tip="Time left — how long this thread stays bound to this host without a request. At zero the TTL drops it.  Source: /healthz → threads.registry[].ttl_seconds − idle_seconds (server_time)
+          <span><span data-deadline="1797168173.203" data-deadline-kind="thread" class="tip" data-tip="Time left — how long this thread stays bound to this host without a request. At zero the TTL drops it.  Source: /healthz → threads.registry[].ttl_seconds − idle_seconds (server_time)
 TTL — After this time without a request the thread is dropped and frees its slot.  Source: /healthz → threads.registry[].ttl_seconds
 TTL 1,800 s">20 min left</span></span>
           <button class="btn" style="margin-left:auto" data-key="sid:77aa0d16" disabled="" title="Admin key required — set it on the key page (/keys). It stays in this tab."><span class="tip" data-tip="Delete — drops the thread and frees its slot on this node. The prefix cache cannot be recreated; the next request pays the prefill.  Source: DELETE /admin/threads/{key} (admin key)">delete</span></button>
@@ -2698,7 +2731,7 @@ TTL 1,800 s">20 min left</span></span>
           <span><span class="tip" data-tip="Turns — Requests this thread has carried since it was created.  Source: /healthz → threads.registry[].turns">8 turns</span></span>
           <span><span class="tip" data-tip="idle — Seconds since this thread's last request.  Source: /healthz → threads.registry[].idle_seconds">idle 21 min ago</span></span>
           <span class="chip th-silent tip" data-tip="silent — no request for this thread in over 15 min. It keeps its slot and its row until the TTL expires, and only the same conversation can wake it. The thread count is read as &quot;what is running&quot;, so the row says when that is no longer true.">silent</span>
-          <span><span data-deadline="1797108640.165" data-deadline-kind="thread" class="tip" data-tip="Time left — how long this thread stays bound to this host without a request. At zero the TTL drops it.  Source: /healthz → threads.registry[].ttl_seconds − idle_seconds (server_time)
+          <span><span data-deadline="1797167495.203" data-deadline-kind="thread" class="tip" data-tip="Time left — how long this thread stays bound to this host without a request. At zero the TTL drops it.  Source: /healthz → threads.registry[].ttl_seconds − idle_seconds (server_time)
 TTL — After this time without a request the thread is dropped and frees its slot.  Source: /healthz → threads.registry[].ttl_seconds
 TTL 1,800 s">8 min left</span></span>
           <button class="btn" style="margin-left:auto" data-key="fp:0d9e52c8" disabled="" title="Admin key required — set it on the key page (/keys). It stays in this tab."><span class="tip" data-tip="Delete — drops the thread and frees its slot on this node. The prefix cache cannot be recreated; the next request pays the prefill.  Source: DELETE /admin/threads/{key} (admin key)">delete</span></button>
@@ -2752,8 +2785,8 @@ TTL 1,800 s">8 min left</span></span>
           <th class="num"><span class="th-main">Status</span></th>
         </tr>
       </thead>
-      <tbody><tr data-key="21:42:03|atlas-32b-oQ4e-mtp|node-a|thread|2310.4|200|sid:9f2c41ab">
-      <td class="t num" data-label="Time"><span class="tip" data-tip="Time — Moment of the decision, local time of the machine RIPPLE runs on.  Source: /stats → decisions[].ts">09:42:03 PM</span></td>
+      <tbody><tr data-key="14:02:58|atlas-32b-oQ4e-mtp|node-a|thread|2310.4|200|sid:9f2c41ab">
+      <td class="t num" data-label="Time"><span class="tip" data-tip="Time — Moment of the decision, local time of the machine RIPPLE runs on.  Source: /stats → decisions[].ts">02:02:58 PM</span></td>
       <td class="m" data-label="Model" title="atlas-32b-oQ4e-mtp"><span class="tip" data-tip="Model — Requested model.  Source: /stats → decisions[].model">atlas-32b-oQ4e-mtp</span></td>
       <td class="sid" data-label="Thread" title="sid:9f2c41ab" data-tip="sid:9f2c41ab  Source: /stats → decisions[].thread">9f2c41ab</td>
       <td data-label="Node"><span class="tip" data-tip="Node — Node the request went to.  Source: /stats → decisions[].host">node-a</span></td>
@@ -2763,8 +2796,8 @@ TTL 1,800 s">8 min left</span></span>
         <span class="tip" data-tip="Duration bar — Length relative to the longest decision in the buffer — shows outliers, not absolute values.  Source: computed from decisions[].duration_ms"><span class="dur-track"><i style="width:71%"></i></span></span>
       </div></td>
       <td class="num" data-label="Status"><span class="st "><span class="tip" data-tip="Status — HTTP status the client received.  Source: /stats → decisions[].status">200</span></span></td>
-    </tr><tr data-key="21:41:37|atlas-9b-oQ4e-mtp|node-b|thread|884.2|200|sid:c41d7e02">
-      <td class="t num" data-label="Time"><span class="tip" data-tip="Time — Moment of the decision, local time of the machine RIPPLE runs on.  Source: /stats → decisions[].ts">09:41:37 PM</span></td>
+    </tr><tr data-key="14:02:32|atlas-9b-oQ4e-mtp|node-b|thread|884.2|200|sid:c41d7e02">
+      <td class="t num" data-label="Time"><span class="tip" data-tip="Time — Moment of the decision, local time of the machine RIPPLE runs on.  Source: /stats → decisions[].ts">02:02:32 PM</span></td>
       <td class="m" data-label="Model" title="atlas-9b-oQ4e-mtp"><span class="tip" data-tip="Model — Requested model.  Source: /stats → decisions[].model">atlas-9b-oQ4e-mtp</span></td>
       <td class="sid" data-label="Thread" title="sid:c41d7e02" data-tip="sid:c41d7e02  Source: /stats → decisions[].thread">c41d7e02</td>
       <td data-label="Node"><span class="tip" data-tip="Node — Node the request went to.  Source: /stats → decisions[].host">node-b</span></td>
@@ -2774,8 +2807,8 @@ TTL 1,800 s">8 min left</span></span>
         <span class="tip" data-tip="Duration bar — Length relative to the longest decision in the buffer — shows outliers, not absolute values.  Source: computed from decisions[].duration_ms"><span class="dur-track"><i style="width:27%"></i></span></span>
       </div></td>
       <td class="num" data-label="Status"><span class="st "><span class="tip" data-tip="Status — HTTP status the client received.  Source: /stats → decisions[].status">200</span></span></td>
-    </tr><tr data-key="21:41:10|atlas-32b-oQ4e-mtp|node-a|thread|3120.8|200|sid:5b0e1c4d#fp8">
-      <td class="t num" data-label="Time"><span class="tip" data-tip="Time — Moment of the decision, local time of the machine RIPPLE runs on.  Source: /stats → decisions[].ts">09:41:10 PM</span></td>
+    </tr><tr data-key="14:02:05|atlas-32b-oQ4e-mtp|node-a|thread|3120.8|200|sid:5b0e1c4d#fp8">
+      <td class="t num" data-label="Time"><span class="tip" data-tip="Time — Moment of the decision, local time of the machine RIPPLE runs on.  Source: /stats → decisions[].ts">02:02:05 PM</span></td>
       <td class="m" data-label="Model" title="atlas-32b-oQ4e-mtp"><span class="tip" data-tip="Model — Requested model.  Source: /stats → decisions[].model">atlas-32b-oQ4e-mtp</span></td>
       <td class="sid" data-label="Thread" title="sid:5b0e1c4d#fp8" data-tip="sid:5b0e1c4d#fp8  Source: /stats → decisions[].thread">5b0e1c4d#fp8</td>
       <td data-label="Node"><span class="tip" data-tip="Node — Node the request went to.  Source: /stats → decisions[].host">node-a</span></td>
@@ -2785,8 +2818,8 @@ TTL 1,800 s">8 min left</span></span>
         <span class="tip" data-tip="Duration bar — Length relative to the longest decision in the buffer — shows outliers, not absolute values.  Source: computed from decisions[].duration_ms"><span class="dur-track"><i style="width:96%"></i></span></span>
       </div></td>
       <td class="num" data-label="Status"><span class="st "><span class="tip" data-tip="Status — HTTP status the client received.  Source: /stats → decisions[].status">200</span></span></td>
-    </tr><tr data-key="21:40:45|atlas-32b-oQ4e-mtp|node-b|new_thread|198.4|200|fp:1a77b3e9">
-      <td class="t num" data-label="Time"><span class="tip" data-tip="Time — Moment of the decision, local time of the machine RIPPLE runs on.  Source: /stats → decisions[].ts">09:40:45 PM</span></td>
+    </tr><tr data-key="14:01:40|atlas-32b-oQ4e-mtp|node-b|new_thread|198.4|200|fp:1a77b3e9">
+      <td class="t num" data-label="Time"><span class="tip" data-tip="Time — Moment of the decision, local time of the machine RIPPLE runs on.  Source: /stats → decisions[].ts">02:01:40 PM</span></td>
       <td class="m" data-label="Model" title="atlas-32b-oQ4e-mtp"><span class="tip" data-tip="Model — Requested model.  Source: /stats → decisions[].model">atlas-32b-oQ4e-mtp</span></td>
       <td class="sid" data-label="Thread" title="fp:1a77b3e9" data-tip="fp:1a77b3e9  Source: /stats → decisions[].thread">fp:1a77b3e9</td>
       <td data-label="Node"><span class="tip" data-tip="Node — Node the request went to.  Source: /stats → decisions[].host">node-b</span></td>
@@ -2796,8 +2829,8 @@ TTL 1,800 s">8 min left</span></span>
         <span class="tip" data-tip="Duration bar — Length relative to the longest decision in the buffer — shows outliers, not absolute values.  Source: computed from decisions[].duration_ms"><span class="dur-track"><i style="width:6%"></i></span></span>
       </div></td>
       <td class="num" data-label="Status"><span class="st "><span class="tip" data-tip="Status — HTTP status the client received.  Source: /stats → decisions[].status">200</span></span></td>
-    </tr><tr data-key="21:40:23|atlas-9b-oQ4e-mtp|node-b|thread|902.1|200|sid:c41d7e02">
-      <td class="t num" data-label="Time"><span class="tip" data-tip="Time — Moment of the decision, local time of the machine RIPPLE runs on.  Source: /stats → decisions[].ts">09:40:23 PM</span></td>
+    </tr><tr data-key="14:01:18|atlas-9b-oQ4e-mtp|node-b|thread|902.1|200|sid:c41d7e02">
+      <td class="t num" data-label="Time"><span class="tip" data-tip="Time — Moment of the decision, local time of the machine RIPPLE runs on.  Source: /stats → decisions[].ts">02:01:18 PM</span></td>
       <td class="m" data-label="Model" title="atlas-9b-oQ4e-mtp"><span class="tip" data-tip="Model — Requested model.  Source: /stats → decisions[].model">atlas-9b-oQ4e-mtp</span></td>
       <td class="sid" data-label="Thread" title="sid:c41d7e02" data-tip="sid:c41d7e02  Source: /stats → decisions[].thread">c41d7e02</td>
       <td data-label="Node"><span class="tip" data-tip="Node — Node the request went to.  Source: /stats → decisions[].host">node-b</span></td>
@@ -2807,8 +2840,8 @@ TTL 1,800 s">8 min left</span></span>
         <span class="tip" data-tip="Duration bar — Length relative to the longest decision in the buffer — shows outliers, not absolute values.  Source: computed from decisions[].duration_ms"><span class="dur-track"><i style="width:28%"></i></span></span>
       </div></td>
       <td class="num" data-label="Status"><span class="st "><span class="tip" data-tip="Status — HTTP status the client received.  Source: /stats → decisions[].status">200</span></span></td>
-    </tr><tr data-key="21:39:58|atlas-9b-oQ4e-mtp|node-a|one_shot|64.2|200|sid:77aa0d16">
-      <td class="t num" data-label="Time"><span class="tip" data-tip="Time — Moment of the decision, local time of the machine RIPPLE runs on.  Source: /stats → decisions[].ts">09:39:58 PM</span></td>
+    </tr><tr data-key="14:00:53|atlas-9b-oQ4e-mtp|node-a|one_shot|64.2|200|sid:77aa0d16">
+      <td class="t num" data-label="Time"><span class="tip" data-tip="Time — Moment of the decision, local time of the machine RIPPLE runs on.  Source: /stats → decisions[].ts">02:00:53 PM</span></td>
       <td class="m" data-label="Model" title="atlas-9b-oQ4e-mtp"><span class="tip" data-tip="Model — Requested model.  Source: /stats → decisions[].model">atlas-9b-oQ4e-mtp</span></td>
       <td class="sid" data-label="Thread" title="sid:77aa0d16" data-tip="sid:77aa0d16  Source: /stats → decisions[].thread">77aa0d16</td>
       <td data-label="Node"><span class="tip" data-tip="Node — Node the request went to.  Source: /stats → decisions[].host">node-a</span></td>
@@ -2818,8 +2851,8 @@ TTL 1,800 s">8 min left</span></span>
         <span class="tip" data-tip="Duration bar — Length relative to the longest decision in the buffer — shows outliers, not absolute values.  Source: computed from decisions[].duration_ms"><span class="dur-track"><i style="width:2%"></i></span></span>
       </div></td>
       <td class="num" data-label="Status"><span class="st "><span class="tip" data-tip="Status — HTTP status the client received.  Source: /stats → decisions[].status">200</span></span></td>
-    </tr><tr data-key="21:39:34|atlas-32b-oQ4e-mtp|node-a|thread|2211.9|200|sid:9f2c41ab">
-      <td class="t num" data-label="Time"><span class="tip" data-tip="Time — Moment of the decision, local time of the machine RIPPLE runs on.  Source: /stats → decisions[].ts">09:39:34 PM</span></td>
+    </tr><tr data-key="14:00:29|atlas-32b-oQ4e-mtp|node-a|thread|2211.9|200|sid:9f2c41ab">
+      <td class="t num" data-label="Time"><span class="tip" data-tip="Time — Moment of the decision, local time of the machine RIPPLE runs on.  Source: /stats → decisions[].ts">02:00:29 PM</span></td>
       <td class="m" data-label="Model" title="atlas-32b-oQ4e-mtp"><span class="tip" data-tip="Model — Requested model.  Source: /stats → decisions[].model">atlas-32b-oQ4e-mtp</span></td>
       <td class="sid" data-label="Thread" title="sid:9f2c41ab" data-tip="sid:9f2c41ab  Source: /stats → decisions[].thread">9f2c41ab</td>
       <td data-label="Node"><span class="tip" data-tip="Node — Node the request went to.  Source: /stats → decisions[].host">node-a</span></td>
@@ -2829,8 +2862,8 @@ TTL 1,800 s">8 min left</span></span>
         <span class="tip" data-tip="Duration bar — Length relative to the longest decision in the buffer — shows outliers, not absolute values.  Source: computed from decisions[].duration_ms"><span class="dur-track"><i style="width:68%"></i></span></span>
       </div></td>
       <td class="num" data-label="Status"><span class="st "><span class="tip" data-tip="Status — HTTP status the client received.  Source: /stats → decisions[].status">200</span></span></td>
-    </tr><tr data-key="21:39:10|atlas-32b-oQ4e-mtp|node-a|new_thread|640.5|200|fp:0d9e52c8">
-      <td class="t num" data-label="Time"><span class="tip" data-tip="Time — Moment of the decision, local time of the machine RIPPLE runs on.  Source: /stats → decisions[].ts">09:39:10 PM</span></td>
+    </tr><tr data-key="14:00:05|atlas-32b-oQ4e-mtp|node-a|new_thread|640.5|200|fp:0d9e52c8">
+      <td class="t num" data-label="Time"><span class="tip" data-tip="Time — Moment of the decision, local time of the machine RIPPLE runs on.  Source: /stats → decisions[].ts">02:00:05 PM</span></td>
       <td class="m" data-label="Model" title="atlas-32b-oQ4e-mtp"><span class="tip" data-tip="Model — Requested model.  Source: /stats → decisions[].model">atlas-32b-oQ4e-mtp</span></td>
       <td class="sid" data-label="Thread" title="fp:0d9e52c8" data-tip="fp:0d9e52c8  Source: /stats → decisions[].thread">fp:0d9e52c8</td>
       <td data-label="Node"><span class="tip" data-tip="Node — Node the request went to.  Source: /stats → decisions[].host">node-a</span></td>
@@ -2840,8 +2873,8 @@ TTL 1,800 s">8 min left</span></span>
         <span class="tip" data-tip="Duration bar — Length relative to the longest decision in the buffer — shows outliers, not absolute values.  Source: computed from decisions[].duration_ms"><span class="dur-track"><i style="width:20%"></i></span></span>
       </div></td>
       <td class="num" data-label="Status"><span class="st "><span class="tip" data-tip="Status — HTTP status the client received.  Source: /stats → decisions[].status">200</span></span></td>
-    </tr><tr data-key="21:38:47|atlas-32b-oQ4e-mtp|node-a|rebind|3260.7|200|sid:5b0e1c4d#fp8">
-      <td class="t num" data-label="Time"><span class="tip" data-tip="Time — Moment of the decision, local time of the machine RIPPLE runs on.  Source: /stats → decisions[].ts">09:38:47 PM</span></td>
+    </tr><tr data-key="13:59:42|atlas-32b-oQ4e-mtp|node-a|rebind|3260.7|200|sid:5b0e1c4d#fp8">
+      <td class="t num" data-label="Time"><span class="tip" data-tip="Time — Moment of the decision, local time of the machine RIPPLE runs on.  Source: /stats → decisions[].ts">01:59:42 PM</span></td>
       <td class="m" data-label="Model" title="atlas-32b-oQ4e-mtp"><span class="tip" data-tip="Model — Requested model.  Source: /stats → decisions[].model">atlas-32b-oQ4e-mtp</span></td>
       <td class="sid" data-label="Thread" title="sid:5b0e1c4d#fp8" data-tip="sid:5b0e1c4d#fp8  Source: /stats → decisions[].thread">5b0e1c4d#fp8</td>
       <td data-label="Node"><span class="tip" data-tip="Node — Node the request went to.  Source: /stats → decisions[].host">node-a</span></td>
@@ -2851,8 +2884,8 @@ TTL 1,800 s">8 min left</span></span>
         <span class="tip" data-tip="Duration bar — Length relative to the longest decision in the buffer — shows outliers, not absolute values.  Source: computed from decisions[].duration_ms"><span class="dur-track"><i style="width:100%"></i></span></span>
       </div></td>
       <td class="num" data-label="Status"><span class="st "><span class="tip" data-tip="Status — HTTP status the client received.  Source: /stats → decisions[].status">200</span></span></td>
-    </tr><tr data-key="21:38:23|atlas-32b-oQ4e-mtp|node-b|fallback|1204.3|502|fp:1a77b3e9">
-      <td class="t num" data-label="Time"><span class="tip" data-tip="Time — Moment of the decision, local time of the machine RIPPLE runs on.  Source: /stats → decisions[].ts">09:38:23 PM</span></td>
+    </tr><tr data-key="13:59:18|atlas-32b-oQ4e-mtp|node-b|fallback|1204.3|502|fp:1a77b3e9">
+      <td class="t num" data-label="Time"><span class="tip" data-tip="Time — Moment of the decision, local time of the machine RIPPLE runs on.  Source: /stats → decisions[].ts">01:59:18 PM</span></td>
       <td class="m" data-label="Model" title="atlas-32b-oQ4e-mtp"><span class="tip" data-tip="Model — Requested model.  Source: /stats → decisions[].model">atlas-32b-oQ4e-mtp</span></td>
       <td class="sid" data-label="Thread" title="fp:1a77b3e9" data-tip="fp:1a77b3e9  Source: /stats → decisions[].thread">fp:1a77b3e9</td>
       <td data-label="Node"><span class="tip" data-tip="Node — Node the request went to.  Source: /stats → decisions[].host">node-b</span></td>
@@ -2862,8 +2895,8 @@ TTL 1,800 s">8 min left</span></span>
         <span class="tip" data-tip="Duration bar — Length relative to the longest decision in the buffer — shows outliers, not absolute values.  Source: computed from decisions[].duration_ms"><span class="dur-track"><i style="width:37%"></i></span></span>
       </div></td>
       <td class="num" data-label="Status"><span class="st bad"><span class="tip" data-tip="Status — HTTP status the client received.  Source: /stats → decisions[].status">502</span></span></td>
-    </tr><tr data-key="21:37:59|atlas-9b-oQ4e-mtp|node-b|thread|871.6|200|sid:c41d7e02">
-      <td class="t num" data-label="Time"><span class="tip" data-tip="Time — Moment of the decision, local time of the machine RIPPLE runs on.  Source: /stats → decisions[].ts">09:37:59 PM</span></td>
+    </tr><tr data-key="13:58:54|atlas-9b-oQ4e-mtp|node-b|thread|871.6|200|sid:c41d7e02">
+      <td class="t num" data-label="Time"><span class="tip" data-tip="Time — Moment of the decision, local time of the machine RIPPLE runs on.  Source: /stats → decisions[].ts">01:58:54 PM</span></td>
       <td class="m" data-label="Model" title="atlas-9b-oQ4e-mtp"><span class="tip" data-tip="Model — Requested model.  Source: /stats → decisions[].model">atlas-9b-oQ4e-mtp</span></td>
       <td class="sid" data-label="Thread" title="sid:c41d7e02" data-tip="sid:c41d7e02  Source: /stats → decisions[].thread">c41d7e02</td>
       <td data-label="Node"><span class="tip" data-tip="Node — Node the request went to.  Source: /stats → decisions[].host">node-b</span></td>
@@ -2873,8 +2906,8 @@ TTL 1,800 s">8 min left</span></span>
         <span class="tip" data-tip="Duration bar — Length relative to the longest decision in the buffer — shows outliers, not absolute values.  Source: computed from decisions[].duration_ms"><span class="dur-track"><i style="width:27%"></i></span></span>
       </div></td>
       <td class="num" data-label="Status"><span class="st "><span class="tip" data-tip="Status — HTTP status the client received.  Source: /stats → decisions[].status">200</span></span></td>
-    </tr><tr data-key="21:37:34|atlas-9b-oQ4e-mtp|node-a|ephemeral|71.8|200|sid:77aa0d16">
-      <td class="t num" data-label="Time"><span class="tip" data-tip="Time — Moment of the decision, local time of the machine RIPPLE runs on.  Source: /stats → decisions[].ts">09:37:34 PM</span></td>
+    </tr><tr data-key="13:58:29|atlas-9b-oQ4e-mtp|node-a|ephemeral|71.8|200|sid:77aa0d16">
+      <td class="t num" data-label="Time"><span class="tip" data-tip="Time — Moment of the decision, local time of the machine RIPPLE runs on.  Source: /stats → decisions[].ts">01:58:29 PM</span></td>
       <td class="m" data-label="Model" title="atlas-9b-oQ4e-mtp"><span class="tip" data-tip="Model — Requested model.  Source: /stats → decisions[].model">atlas-9b-oQ4e-mtp</span></td>
       <td class="sid" data-label="Thread" title="sid:77aa0d16" data-tip="sid:77aa0d16  Source: /stats → decisions[].thread">77aa0d16</td>
       <td data-label="Node"><span class="tip" data-tip="Node — Node the request went to.  Source: /stats → decisions[].host">node-a</span></td>
@@ -2884,8 +2917,8 @@ TTL 1,800 s">8 min left</span></span>
         <span class="tip" data-tip="Duration bar — Length relative to the longest decision in the buffer — shows outliers, not absolute values.  Source: computed from decisions[].duration_ms"><span class="dur-track"><i style="width:2%"></i></span></span>
       </div></td>
       <td class="num" data-label="Status"><span class="st "><span class="tip" data-tip="Status — HTTP status the client received.  Source: /stats → decisions[].status">200</span></span></td>
-    </tr><tr data-key="21:37:10|atlas-32b-oQ4e-mtp|node-a|slot_evict|2188.4|200|sid:9f2c41ab">
-      <td class="t num" data-label="Time"><span class="tip" data-tip="Time — Moment of the decision, local time of the machine RIPPLE runs on.  Source: /stats → decisions[].ts">09:37:10 PM</span></td>
+    </tr><tr data-key="13:58:05|atlas-32b-oQ4e-mtp|node-a|slot_evict|2188.4|200|sid:9f2c41ab">
+      <td class="t num" data-label="Time"><span class="tip" data-tip="Time — Moment of the decision, local time of the machine RIPPLE runs on.  Source: /stats → decisions[].ts">01:58:05 PM</span></td>
       <td class="m" data-label="Model" title="atlas-32b-oQ4e-mtp"><span class="tip" data-tip="Model — Requested model.  Source: /stats → decisions[].model">atlas-32b-oQ4e-mtp</span></td>
       <td class="sid" data-label="Thread" title="sid:9f2c41ab" data-tip="sid:9f2c41ab  Source: /stats → decisions[].thread">9f2c41ab</td>
       <td data-label="Node"><span class="tip" data-tip="Node — Node the request went to.  Source: /stats → decisions[].host">node-a</span></td>
@@ -2895,8 +2928,8 @@ TTL 1,800 s">8 min left</span></span>
         <span class="tip" data-tip="Duration bar — Length relative to the longest decision in the buffer — shows outliers, not absolute values.  Source: computed from decisions[].duration_ms"><span class="dur-track"><i style="width:67%"></i></span></span>
       </div></td>
       <td class="num" data-label="Status"><span class="st "><span class="tip" data-tip="Status — HTTP status the client received.  Source: /stats → decisions[].status">200</span></span></td>
-    </tr><tr data-key="21:36:45|atlas-32b-oQ4e-mtp|node-a|thread|628.9|200|fp:0d9e52c8">
-      <td class="t num" data-label="Time"><span class="tip" data-tip="Time — Moment of the decision, local time of the machine RIPPLE runs on.  Source: /stats → decisions[].ts">09:36:45 PM</span></td>
+    </tr><tr data-key="13:57:40|atlas-32b-oQ4e-mtp|node-a|thread|628.9|200|fp:0d9e52c8">
+      <td class="t num" data-label="Time"><span class="tip" data-tip="Time — Moment of the decision, local time of the machine RIPPLE runs on.  Source: /stats → decisions[].ts">01:57:40 PM</span></td>
       <td class="m" data-label="Model" title="atlas-32b-oQ4e-mtp"><span class="tip" data-tip="Model — Requested model.  Source: /stats → decisions[].model">atlas-32b-oQ4e-mtp</span></td>
       <td class="sid" data-label="Thread" title="fp:0d9e52c8" data-tip="fp:0d9e52c8  Source: /stats → decisions[].thread">fp:0d9e52c8</td>
       <td data-label="Node"><span class="tip" data-tip="Node — Node the request went to.  Source: /stats → decisions[].host">node-a</span></td>
@@ -2906,8 +2939,8 @@ TTL 1,800 s">8 min left</span></span>
         <span class="tip" data-tip="Duration bar — Length relative to the longest decision in the buffer — shows outliers, not absolute values.  Source: computed from decisions[].duration_ms"><span class="dur-track"><i style="width:19%"></i></span></span>
       </div></td>
       <td class="num" data-label="Status"><span class="st "><span class="tip" data-tip="Status — HTTP status the client received.  Source: /stats → decisions[].status">200</span></span></td>
-    </tr><tr data-key="21:36:20|atlas-9b-oQ4e-mtp|node-b|model_pinned|940.2|200|sid:c41d7e02">
-      <td class="t num" data-label="Time"><span class="tip" data-tip="Time — Moment of the decision, local time of the machine RIPPLE runs on.  Source: /stats → decisions[].ts">09:36:20 PM</span></td>
+    </tr><tr data-key="13:57:15|atlas-9b-oQ4e-mtp|node-b|model_pinned|940.2|200|sid:c41d7e02">
+      <td class="t num" data-label="Time"><span class="tip" data-tip="Time — Moment of the decision, local time of the machine RIPPLE runs on.  Source: /stats → decisions[].ts">01:57:15 PM</span></td>
       <td class="m" data-label="Model" title="atlas-9b-oQ4e-mtp"><span class="tip" data-tip="Model — Requested model.  Source: /stats → decisions[].model">atlas-9b-oQ4e-mtp</span></td>
       <td class="sid" data-label="Thread" title="sid:c41d7e02" data-tip="sid:c41d7e02  Source: /stats → decisions[].thread">c41d7e02</td>
       <td data-label="Node"><span class="tip" data-tip="Node — Node the request went to.  Source: /stats → decisions[].host">node-b</span></td>
@@ -2917,8 +2950,8 @@ TTL 1,800 s">8 min left</span></span>
         <span class="tip" data-tip="Duration bar — Length relative to the longest decision in the buffer — shows outliers, not absolute values.  Source: computed from decisions[].duration_ms"><span class="dur-track"><i style="width:29%"></i></span></span>
       </div></td>
       <td class="num" data-label="Status"><span class="st "><span class="tip" data-tip="Status — HTTP status the client received.  Source: /stats → decisions[].status">200</span></span></td>
-    </tr><tr data-key="21:35:53|atlas-32b-oQ4e-mtp|node-a|thread|3044.1|200|sid:5b0e1c4d#fp8">
-      <td class="t num" data-label="Time"><span class="tip" data-tip="Time — Moment of the decision, local time of the machine RIPPLE runs on.  Source: /stats → decisions[].ts">09:35:53 PM</span></td>
+    </tr><tr data-key="13:56:48|atlas-32b-oQ4e-mtp|node-a|thread|3044.1|200|sid:5b0e1c4d#fp8">
+      <td class="t num" data-label="Time"><span class="tip" data-tip="Time — Moment of the decision, local time of the machine RIPPLE runs on.  Source: /stats → decisions[].ts">01:56:48 PM</span></td>
       <td class="m" data-label="Model" title="atlas-32b-oQ4e-mtp"><span class="tip" data-tip="Model — Requested model.  Source: /stats → decisions[].model">atlas-32b-oQ4e-mtp</span></td>
       <td class="sid" data-label="Thread" title="sid:5b0e1c4d#fp8" data-tip="sid:5b0e1c4d#fp8  Source: /stats → decisions[].thread">5b0e1c4d#fp8</td>
       <td data-label="Node"><span class="tip" data-tip="Node — Node the request went to.  Source: /stats → decisions[].host">node-a</span></td>
@@ -2928,8 +2961,8 @@ TTL 1,800 s">8 min left</span></span>
         <span class="tip" data-tip="Duration bar — Length relative to the longest decision in the buffer — shows outliers, not absolute values.  Source: computed from decisions[].duration_ms"><span class="dur-track"><i style="width:93%"></i></span></span>
       </div></td>
       <td class="num" data-label="Status"><span class="st "><span class="tip" data-tip="Status — HTTP status the client received.  Source: /stats → decisions[].status">200</span></span></td>
-    </tr><tr data-key="21:35:29|atlas-32b-oQ4e-mtp|node-b|new_thread|201.7|200|fp:1a77b3e9">
-      <td class="t num" data-label="Time"><span class="tip" data-tip="Time — Moment of the decision, local time of the machine RIPPLE runs on.  Source: /stats → decisions[].ts">09:35:29 PM</span></td>
+    </tr><tr data-key="13:56:24|atlas-32b-oQ4e-mtp|node-b|new_thread|201.7|200|fp:1a77b3e9">
+      <td class="t num" data-label="Time"><span class="tip" data-tip="Time — Moment of the decision, local time of the machine RIPPLE runs on.  Source: /stats → decisions[].ts">01:56:24 PM</span></td>
       <td class="m" data-label="Model" title="atlas-32b-oQ4e-mtp"><span class="tip" data-tip="Model — Requested model.  Source: /stats → decisions[].model">atlas-32b-oQ4e-mtp</span></td>
       <td class="sid" data-label="Thread" title="fp:1a77b3e9" data-tip="fp:1a77b3e9  Source: /stats → decisions[].thread">fp:1a77b3e9</td>
       <td data-label="Node"><span class="tip" data-tip="Node — Node the request went to.  Source: /stats → decisions[].host">node-b</span></td>
@@ -2939,8 +2972,8 @@ TTL 1,800 s">8 min left</span></span>
         <span class="tip" data-tip="Duration bar — Length relative to the longest decision in the buffer — shows outliers, not absolute values.  Source: computed from decisions[].duration_ms"><span class="dur-track"><i style="width:6%"></i></span></span>
       </div></td>
       <td class="num" data-label="Status"><span class="st "><span class="tip" data-tip="Status — HTTP status the client received.  Source: /stats → decisions[].status">200</span></span></td>
-    </tr><tr data-key="21:35:04|atlas-32b-oQ4e-mtp|node-a|thread|2298|200|sid:9f2c41ab">
-      <td class="t num" data-label="Time"><span class="tip" data-tip="Time — Moment of the decision, local time of the machine RIPPLE runs on.  Source: /stats → decisions[].ts">09:35:04 PM</span></td>
+    </tr><tr data-key="13:55:59|atlas-32b-oQ4e-mtp|node-a|thread|2298|200|sid:9f2c41ab">
+      <td class="t num" data-label="Time"><span class="tip" data-tip="Time — Moment of the decision, local time of the machine RIPPLE runs on.  Source: /stats → decisions[].ts">01:55:59 PM</span></td>
       <td class="m" data-label="Model" title="atlas-32b-oQ4e-mtp"><span class="tip" data-tip="Model — Requested model.  Source: /stats → decisions[].model">atlas-32b-oQ4e-mtp</span></td>
       <td class="sid" data-label="Thread" title="sid:9f2c41ab" data-tip="sid:9f2c41ab  Source: /stats → decisions[].thread">9f2c41ab</td>
       <td data-label="Node"><span class="tip" data-tip="Node — Node the request went to.  Source: /stats → decisions[].host">node-a</span></td>
@@ -2957,7 +2990,7 @@ TTL 1,800 s">8 min left</span></span>
       <span>median <span class="tip" data-tip="Median / p90 — Median and 90th percentile of the duration over all entries in the buffer.  Source: computed from /stats → decisions[].duration_ms"><b>940.2 ms</b></span></span>
       <span>p90 <span class="tip" data-tip="Median / p90 — Median and 90th percentile of the duration over all entries in the buffer.  Source: computed from /stats → decisions[].duration_ms"><b>3,120.8 ms</b></span></span>
       <span><span class="tip" data-tip="Status — HTTP status the client received.  Source: /stats → decisions[].status"><b>1</b></span> with an error status</span>
-      <span>oldest <span class="tip" data-tip="Time — Moment of the decision, local time of the machine RIPPLE runs on.  Source: /stats → decisions[].ts">09:35:04 PM</span> · newest <span class="tip" data-tip="Time — Moment of the decision, local time of the machine RIPPLE runs on.  Source: /stats → decisions[].ts">09:42:03 PM</span></span>
+      <span>oldest <span class="tip" data-tip="Time — Moment of the decision, local time of the machine RIPPLE runs on.  Source: /stats → decisions[].ts">01:55:59 PM</span> · newest <span class="tip" data-tip="Time — Moment of the decision, local time of the machine RIPPLE runs on.  Source: /stats → decisions[].ts">02:02:58 PM</span></span>
     </div></div>
     </section>
   </section>
@@ -3101,10 +3134,9 @@ TTL 1,800 s">8 min left</span></span>
     </section>
 
 <footer>
-    <span>FA-22 · <code>/healthz</code> + <code>/stats</code> + <code>/config</code></span>
     <span data-i18n="foot.source">no CDN, no framework, no build step</span>
     <span data-i18n="foot.readonly">read-only: the page writes nothing except calibration, maintenance window, model policy and replication</span>
-    <span id="conn" data-i18n="conn.connecting">connected · v0.5.0 · 0d55a55 (2026-12-12) · up 176 min</span>
+    <span id="conn" data-i18n="conn.connecting">connected · v0.6.0 · ac7a893 (2026-12-13) · up 176 min</span>
   </footer>
 </div>
 </body>
