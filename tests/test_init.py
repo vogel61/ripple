@@ -29,8 +29,8 @@ import pytest
 import yaml
 
 from ripple.config import load_config
-from ripple.init import (AutoPrompter, ConsolePrompter, Options, PortState, main,
-                         probe_port, run)
+from ripple.init import (Answers, AutoPrompter, ConsolePrompter, Options,
+                         PortState, main, probe_port, run)
 from ripple.keys import KeyStore
 from tests.support import StubModel, StubState, StubUpstream, closed_port
 
@@ -125,6 +125,47 @@ def test_yes_run_writes_config_and_keys(tmp_path, capsys):
     out = capsys.readouterr().out
     client_key = store.list()[0].key
     assert out.count(client_key) == 1
+
+
+def test_home_dir_init_isolates_the_quiet_and_curve_stores(tmp_path):
+    """Issue #302: `--home-dir` must name every store the configuration carries."""
+    port = closed_port()
+    assert main(_argv(tmp_path, port, "--host", "http://127.0.0.1:1",
+                      "--no-check")) == 0
+
+    raw = yaml.safe_load(_config_path(tmp_path).read_text(encoding="utf-8"))
+    placement = raw["placement"]
+    expected_quiet = (tmp_path / ".ripple" / "quiet.yaml").resolve()
+    expected_curve = (tmp_path / ".ripple" / "curve.json").resolve()
+    assert Path(placement["quiet_file"]).resolve() == expected_quiet
+    assert Path(placement["curve_file"]).resolve() == expected_curve
+
+    cfg = load_config(_config_path(tmp_path))
+    assert Path(cfg.placement.quiet_file).resolve() == expected_quiet
+    assert Path(cfg.placement.curve_file).resolve() == expected_curve
+
+
+def test_a_config_without_quiet_and_curve_paths_keeps_the_home_defaults(tmp_path):
+    """Hand-written configurations still default to `~/.ripple/...`."""
+    data = {
+        "listen_host": "127.0.0.1",
+        "listen_port": closed_port(),
+        "log_level": "warning",
+        "hosts": [{"name": "n1", "addresses": ["http://127.0.0.1:1"], "weight": 1}],
+        "placement": {
+            "maintenance_file": str(tmp_path / "maintenance.yaml"),
+            "model_policy_file": str(tmp_path / "models.yaml"),
+            "loading": {"calibration_file": str(tmp_path / "calibration.yaml")},
+        },
+        "stats": {"file": str(tmp_path / "host_stats.json"), "persist": False},
+        "auth": {"enabled": False, "keys_file": str(tmp_path / "keys.yaml")},
+        "fleet": {"file": str(tmp_path / "runtime.yaml")},
+    }
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    cfg = load_config(path)
+    assert cfg.placement.quiet_file == "~/.ripple/quiet.yaml"
+    assert cfg.placement.curve_file == "~/.ripple/curve.json"
 
 
 def test_run_without_omlx_key_writes_no_api_key(tmp_path):
@@ -529,19 +570,29 @@ def test_a_just_freed_port_is_free(tmp_path):
     the dashboard and every client still pointed at 8010. The plain bind really
     does fail (errno 48, 30-45 s measured) — that is why this case is worth a
     test of its own: `_can_bind` has to bind the way uvicorn does.
+
+    `closed_port()` lets the operating system pick a free port; between closing
+    it and the check below another test's listener can take it, and then this
+    test measures that listener instead of TIME_WAIT (seen once in a full run of
+    2.382 tests, never alone). Up to five ports are tried; every attempt makes
+    the same strict assertions, so a real regression still fails all five.
     """
-    port = closed_port()
-    _listener_that_took_a_connection(port)
+    port = 0
+    for _ in range(5):
+        port = closed_port()
+        _listener_that_took_a_connection(port)
 
-    # The premise, asserted so this cannot pass vacuously: a plain bind — the
-    # one that made `init` report "an unidentified process" — must still fail.
-    with pytest.raises(OSError):
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as plain:
-            plain.bind(("127.0.0.1", port))
+        # The premise, asserted so this cannot pass vacuously: a plain bind — the
+        # one that made `init` report "an unidentified process" — must still fail.
+        with pytest.raises(OSError):
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as plain:
+                plain.bind(("127.0.0.1", port))
 
-    state = probe_port(port)
-    assert state.free is True, f"port {port} left in TIME_WAIT read as busy"
-    assert state.pid is None                   # and nobody holds it
+        state = probe_port(port)
+        if state.free is True and state.pid is None:
+            break
+    else:
+        raise AssertionError(f"port {port} left in TIME_WAIT read as busy")
 
     # …and init keeps the port it was given instead of moving off it.
     assert main(_argv(tmp_path, port, "--host", "http://127.0.0.1:1",
@@ -1345,3 +1396,162 @@ def test_a_swept_node_already_in_the_fleet_is_not_asked_twice(tmp_path, monkeypa
     assert len(doc["hosts"]) == 1, doc["hosts"]
     assert doc["hosts"][0]["addresses"] == ["http://127.0.0.1:8000"]
     assert not any("192.0.2.7" in q for q in asked), asked
+
+
+# -- the prefill tour, as a step of the install (issue #292) -----------------
+# The tour runs in-process: `init` writes a configuration and never serves, so
+# there is no proxy to POST `/admin/prefill-tour` to. The stubs are real HTTP
+# servers, so what is measured here is the request the nodes really receive and
+# the file `_pp_tps` will read after the restart — not a description of either.
+TOUR_MODEL = "Qwen3.5-9B-oQ4e-mtp"
+#: What a stub answers with a *cold*, 16 000-token prompt (issue #292): the
+#: shape oMLX reports, and a rate the tour may persist.
+COLD_USAGE = {"prompt_tokens": 16_000, "completion_tokens": 1,
+              "prompt_tokens_per_second": 4_543.2,
+              "prompt_tokens_details": {"cached_tokens": 0}}
+
+
+def _tour_node(models: list[StubModel] | None = None, *,
+               chat_status: int = 200) -> StubUpstream:
+    """One stub offering the tour model, resident unless the test says otherwise."""
+    return StubUpstream(StubState(
+        models=models if models is not None else
+        [StubModel(id=TOUR_MODEL, model_type="llm", loaded=True)],
+        chat_usage=COLD_USAGE, chat_status=chat_status)).start()
+
+
+def _overlay(tmp_path: Path) -> dict:
+    """`runtime.yaml` as the proxy reads it — the file, not a dict in memory."""
+    path = tmp_path / ".ripple" / "runtime.yaml"
+    assert path.is_file(), f"{path} was not written"
+    return yaml.safe_load(path.read_text(encoding="utf-8"))
+
+
+def test_a_fresh_install_prices_every_pair_before_it_says_start(tmp_path, capsys):
+    """Mode 1: `n/m` per pair, the rate in `runtime.yaml`, the reading in the ledger."""
+    one, two = _tour_node(), _tour_node()
+    try:
+        assert main(_argv(tmp_path, closed_port(), "--host", one.url,
+                          "--host", two.url, "--no-check")) == 0
+    finally:
+        one.stop()
+        two.stop()
+
+    out = capsys.readouterr().out
+    assert "prefill tour 1/2" in out, out
+    assert "prefill tour 2/2" in out, out
+    assert "4543.2 tok/s" in out, out
+    # the tour is a step of the install, so its last line comes before the
+    # sentence that ends the run
+    assert out.index("prefill tour 2/2") < out.index("--no-check:"), out
+
+    names = [h["name"] for h in
+             yaml.safe_load(_config_path(tmp_path).read_text(encoding="utf-8"))["hosts"]]
+    assert len(names) == 2, names
+    overlay = _overlay(tmp_path)
+    for name in names:
+        rate = overlay["load_keys"][name]["models"][TOUR_MODEL]
+        assert rate["pp_tps"] == 4_543.2, rate
+        assert rate["source"] == {"pp_tps": "calibration"}, rate
+
+    # the ledger the configuration names got the reading, so `cold_pp_tps` reads
+    # it after the restart even if the overlay is hand-edited away
+    ledger = tmp_path / ".ripple" / "host_stats.json"
+    assert ledger.is_file(), "the tour did not file its reading"
+    assert TOUR_MODEL in ledger.read_text(encoding="utf-8")
+
+
+def test_a_failing_node_is_a_warn_with_its_consequence_and_the_install_goes_on(
+        tmp_path, capsys):
+    """A broken node never blocks a working install, and never aborts the tour."""
+    good, bad = _tour_node(), _tour_node(chat_status=500)
+    try:
+        assert main(_argv(tmp_path, closed_port(), "--host", good.url,
+                          "--host", bad.url, "--no-check")) == 0
+    finally:
+        good.stop()
+        bad.stop()
+
+    out = capsys.readouterr().out
+    warns = [line for line in out.splitlines() if line.startswith("WARN prefill tour")]
+    assert len(warns) == 1, out
+    assert "HTTP 500" in warns[0], warns[0]
+    # the consequence, verbatim — the sentence the issue quotes
+    assert "which on this fleet may never happen" in warns[0], warns[0]
+    # the install finished: a broken node is a WARN, never an exit code
+    assert "--no-check: configuration check and test request skipped" in out, out
+
+    overlay = _overlay(tmp_path)
+    priced = [name for name, entry in overlay["load_keys"].items()
+              if TOUR_MODEL in (entry.get("models") or {})]
+    assert len(priced) == 1, overlay
+
+
+def test_a_model_that_is_not_resident_is_not_loaded_by_the_tour(tmp_path, capsys):
+    """A tour never costs a load nobody asked for — the pair is skipped, said."""
+    one = _tour_node(models=[StubModel(id=TOUR_MODEL, model_type="llm",
+                                       loaded=False)])
+    two = _tour_node(models=[StubModel(id=TOUR_MODEL, model_type="llm",
+                                       loaded=False)])
+    try:
+        assert main(_argv(tmp_path, closed_port(), "--host", one.url,
+                          "--host", two.url, "--no-check")) == 0
+    finally:
+        one.stop()
+        two.stop()
+
+    out = capsys.readouterr().out
+    assert "not resident" in out, out
+    assert "0/0 priced" in out, out
+    assert not (tmp_path / ".ripple" / "runtime.yaml").exists(), \
+        "nothing was measured, so nothing may be written"
+
+
+def test_no_tour_skips_the_step_and_says_what_it_costs(tmp_path, capsys):
+    """`--no-tour` is a decision, not a silence: the consequence is printed."""
+    one, two = _tour_node(), _tour_node()
+    try:
+        assert main(_argv(tmp_path, closed_port(), "--host", one.url,
+                          "--host", two.url, "--no-check", "--no-tour")) == 0
+    finally:
+        one.stop()
+        two.stop()
+
+    out = capsys.readouterr().out
+    assert "prefill tour skipped (--no-tour)" in out, out
+    assert "which on this fleet may never happen" in out, out
+    assert "prefill tour 1/" not in out, out
+    assert not (tmp_path / ".ripple" / "runtime.yaml").exists()
+
+
+@pytest.mark.parametrize("tour", [True, False])
+def test_a_broken_tour_import_is_a_warn_and_the_install_continues(monkeypatch, tour):
+    """An import failure in the tour is a calibration problem, not a lost install."""
+    import ripple.init as init_module
+    monkeypatch.setitem(sys.modules, "ripple.install_tour", None)
+    out: list[str] = []
+    options = Options(tour=tour)
+    answers = Answers(port=0, nodes=[], api_key="")
+    init_module._run_tour_step(options, answers, None, out.append)
+    assert out and out[-1].startswith("WARN prefill tour could not run ("), out
+    assert "the installation is configured" in out[-1], out
+
+
+def test_a_model_on_one_node_is_not_a_pair_and_one_line_says_why(tmp_path, capsys):
+    """The operator's definition: a model that cannot move has no price to give."""
+    solo = "Only-Here-9B"
+    one = _tour_node()
+    two = _tour_node(models=[StubModel(id=TOUR_MODEL, model_type="llm",
+                                       loaded=True),
+                             StubModel(id=solo, model_type="llm", loaded=True)])
+    try:
+        assert main(_argv(tmp_path, closed_port(), "--host", one.url,
+                          "--host", two.url, "--no-check")) == 0
+    finally:
+        one.stop()
+        two.stop()
+
+    out = capsys.readouterr().out
+    assert f"skip model={solo}" in out, out
+    assert "1 enabled host" in out, out
+    assert "prefill tour 1/2" in out, out      # the pair that does exist

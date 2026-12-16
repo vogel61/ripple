@@ -73,7 +73,7 @@ pressing Enter takes it.
 |---|---|---|
 | **Port** | Where the proxy listens. If the port is taken, `init` names the process holding it and offers the next free one. A port outside 8010–8099 is accepted but named with its consequence (the dashboard, `ripple doctor` and `ripple start` follow it) and confirmed once, default no — the range is documented, not enforced, and a typo like `8199` for `8099` should not pass as a decision. | `8010` |
 | **Use these nodes?** | Whether the discovered addresses become the fleet. Without `--host`, `init` probes exactly one address, `http://127.0.0.1:8000`; a network sweep is a separate command (`ripple discover --scan …`). | yes |
-| **Name, weight, models** (per node) | The name is the stable key for thread slots, affinity and every log line — pick something you will recognise. A node typed at the address question gets a suggestion (`local` for loopback, otherwise `node-…` from its `node_id`), and an empty answer keeps it. The weight is the target share of new threads: `3` and `2` mean 60 % / 40 %. The question takes whole numbers 1–20 and asks again on anything else — `abc`, `1.5`, `0` and `21` each get their own sentence instead of being silently replaced by the default; the configuration file itself accepts any positive float, so a hand-edited `1.5` stays valid. An empty answer takes the chat-capable models (`model_type` `llm`, `vlm`, …) and `init` names the utility engines it left out (`markitdown`, `embedding`); answer `all` to keep the list empty — *everything this node offers*, utility engines included — and a written list is the node's seed (`hosts.<n>.models`), written exactly as typed, that freezes today's fleet — anything it does not name stays `not approved` (§5.2.4). The type is the node's own declaration and not always what an operator would call a chat model — a speculative-decoding draft model (`…-drafter`) is declared `llm`; name it out or hide it with the policy (§6.2). | `local`, `1`, empty |
+| **Name, weight, models** (per node) | The name is the stable key for thread slots, affinity and every log line — pick something you will recognise. A node typed at the address question gets a suggestion (`local` for loopback, otherwise `node-…` from its `node_id`), and an empty answer keeps it. The weight is the target share of new threads: `3` and `2` mean 60 % / 40 %. The question takes whole numbers 1–20 and asks again on anything else — `abc`, `1.5`, `0` and `21` each get their own sentence instead of being silently replaced by the default; the configuration file itself accepts any positive float, so a hand-edited `1.5` stays valid. An empty answer takes every model the node offers — the whole offered list, utility engines (`markitdown`, `embedding`) included — and `init` names the non-chat models it included, with their type; answer `all` to keep the list empty and open for models added later — *everything this node offers*, now and in the future — and a written list is the node's seed (`hosts.<n>.models`), written exactly as typed, that freezes today's fleet — anything it does not name stays `not approved` (§5.2.4). The type is the node's own declaration and not always what an operator would call a chat model — a speculative-decoding draft model (`…-drafter`) is declared `llm`; name it out or hide it with the policy (§6.2). | `local`, `1`, empty |
 | **Site name and networks** | Where the machine stands — a room, a building, a city — and the networks (CIDR) that belong to it. The site is checked against the address a node is actually reached through, by `doctor` and on the fleet card. A blank name means *no site*, and nothing is checked. | `local`, derived from the default route |
 | **Scan the networks?** | Offered right after the networks, default **no** (a sweep is traffic on someone else's network). `y` sweeps every CIDR for oMLX on port 8000 and asks each node it finds name, weight and models; a node already in the fleet is skipped by `node_id`. |
 | **The oMLX key** (per node) | Asked **before** the node list (issue #180), so the discovery line can carry the model count it actually read; taken from `$OMLX_API_KEY`, from `~/.omlx/api_key.txt` if it is there, or typed (not echoed). The first answer is the fleet default: every further node is asked `same oMLX key as node 1?`, because a fleet of clones is the normal case. A node that answers `401` with the key it was given is asked once more for its own — machines each with their own `~/.omlx/api_key.txt` are just as normal — and a key that differs is written as `hosts.<name>.api_key_file` — the value itself goes to `~/.ripple/secrets.yaml` (mode 0600), so the configuration can be shared without the keys in it (`ripple doctor` says `OK secrets` when that holds). An empty answer is valid and means read-only: the node then answers `401` on its model list, and RIPPLE can route but not see what the node carries. | the key if found |
@@ -112,13 +112,25 @@ through the proxy. A report that is green everywhere except `completion` still
 means nothing works.
 
 Before the proxy runs, `dashboard` and `completion` are skipped, and so is `site`
-while no node declares a location. Against a running proxy they run, and the
-`port` line says so:
+while no node declares a location. `prefill` and `utility` also `SKIP` when no
+service is running — the configuration names models without typing them, and
+doctor will not guess whether a model is an embedding or a chat model — while
+`quiet` reads its file without a service. Against a running proxy they run, and
+the `port` line says so:
 
 ```
 OK   python     3.13.9 (requires >= 3.9)
 OK   config     /Users/you/ripple/config.yaml — 1 host(s), no warnings
-OK   port       port 8010 is already serving RIPPLE 0.1.0
+SKIP rebind     one enabled node — a move needs a destination, so there is nothing to price
+SKIP curve      one enabled node — a move needs a destination
+SKIP prefill    one enabled node — a move needs a destination, so no pair has a price to lose
+SKIP utility    one enabled node — a share needs a second provider, so no utility rate is missing
+OK   quiet      no measurement window open
+OK   secrets    no credential in this file — it can be pasted as it is; the keys are named by `*_key_file` references
+OK   seed       every node names its models in `hosts[].models` — a model that list does not name is not permitted (default-deny)
+OK   policy     the store and `hosts[].models` agree — no rule contradicts the seed
+SKIP plist      no launchd job installed (ai.ripple.plist does not exist); `ripple -perm` installs one
+OK   port       port 8010 is already serving RIPPLE 0.6.1
 OK   node       node-a: http://192.0.2.10:8000 answered in 2.4 ms
 OK   identity   node-a: node_id matches the config
 OK   admin      node-a: admin rights (HTTP 200 on /admin/api/activity)
@@ -128,18 +140,51 @@ OK   dashboard  http://127.0.0.1:8010: /healthz 200, dashboard page 7.3 kB, 1/1 
 OK   completion DeepSeek-V4.1-Flash-1017-oQ4e-mtp answered in 3661 ms via node-a
 ```
 
-One check is about a feature rather than the installation: `curve` reports how many
-concurrency levels are known per node, read from `placement.curve_file` (§4.2). It
-is `SKIP` when `placement.rebind.enabled` is false, or when fewer than two enabled
-nodes could receive a thread — a move needs a destination — and it is `SKIP` as
-well when no model is declared on two enabled nodes. Otherwise it is `OK` and names
-the levels per node, and it is `WARN` only when the **file** is damaged: a
-`curve.json` that cannot be read is refused with a sentence and left exactly as it
-was found. A level that is missing is not a warning, because a missing level is
-interpolated, saturated or clamped rather than refused. A fleet that was just
-installed therefore reports few levels or none and still moves threads;
-`ripple calibrate --curve` (§6.3) is how you give it measured points, and it is
-optional.
+**The feature checks.** `rebind` names which enabled nodes carry a configured
+`pp_tps` and which will be probed on first need; it is `OK` either way and never a
+gate. `curve` reports how many concurrency levels are known per node, read from
+`placement.curve_file` (§4.2). It is `SKIP` when `placement.rebind.enabled` is
+false, or when fewer than two enabled nodes could receive a thread — a move needs
+a destination — and it is `SKIP` as well when no model is declared on two enabled
+nodes. Otherwise it is `OK` and names the levels per node, and it is `WARN` only
+when the **file** is damaged: a `curve.json` that cannot be read is refused with a
+sentence and left exactly as it was found. A level that is missing is not a
+warning, because a missing level is interpolated, saturated or clamped rather
+than refused. A fleet that was just installed therefore reports few levels or
+none and still moves threads; `ripple calibrate --curve` (§6.3) is how you give
+it measured points, and it is optional. `prefill` (renamed from `calibration`
+in #295) is the offer the
+dashboard banner makes: it names the chat `(node, model)` pairs on two enabled
+nodes that have no prefill price, and is `WARN` for them, `OK` when every pair is
+priced. It reads the model type from the running service
+(`/healthz → models[].type`), because the configuration names models without
+typing them; with no service it `SKIP`s and says why, and so does `utility`,
+which names utility models (embeddings, rerankers) without a prefill price — the
+tour never visits them, so the estimator is their only author (§6.3). `quiet`
+reports an open measurement window with its remaining time, read from
+`placement.quiet_file` without needing a service (§6.1). `seed` warns when a node
+has no `hosts[].models` seed (it would permit every model it offers), and
+`policy` warns when the model-policy store contradicts that seed; the store wins
+per pair. `secrets` checks that `config.yaml` carries no literal credential, and
+`plist` checks the launchd job for an oMLX key it no longer needs.
+
+**The identity line and the machine.** The `identity` line checks the declared
+`node_id` against the cluster id the node reports. The machine's own identity is
+the `owner_hash` from `/admin/api/device-info` (`/healthz → hosts[].identity_seen`):
+a hardware fingerprint that survives a rename, an address change and a cluster
+route that is switched off. A declared `node_id` that can no longer be verified
+(the cluster route answers 404) no longer removes the host from the fleet; a
+wrong one still does. A shared hash is a fleet warning, and calibration entries
+are keyed by `owner_hash` (see §6.3).
+
+**The completion probe chooses a chat model.** `completion` sends one real chat
+request through the proxy, and since #301 it picks the model from
+`/healthz → models[]` rather than `models[0]`: a chat model some node holds now
+(`routable`) first — no load at all — else a locked chat model that is not
+`blocked`, else the first non-blocked chat model `/v1/models` names. Utility
+models (embedding, reranker) are never candidates. A fleet with no chat model, or
+one where every chat model is `blocked`, gets a sentence saying so instead of an
+unrelated `503`.
 
 `--json` prints the same report as data. The full check list, and what each one
 asks, is in [`install.md`](install.md) §4.
@@ -273,17 +318,30 @@ always answers, and the answer says how it was obtained.
   worth knowing: an idle thread on an idle host is worth almost nothing to move, and
   stays where it is.
 - **A price is needed as well, and it is now always obtainable.** The price of a move
-  is `prompt_tokens / pp_tps(destination)`, so it needs the destination's cold-prefill
-  rate. Three sources, in this order: the configured `hosts[].pp_tps`; the node's own
-  last cold prompt, which the ledger already records (`cold_pp_tps`); and one
-  background probe — 512 prompt tokens, `max_tokens: 1`, about 2 s of GPU, once per
-  host and model per `placement.migrate.probe_cooldown_seconds` (900 s), and only for
-  a model the node already has resident. It is asked only when the node's curve can
-  price the move at all: a node that has measured nothing is refused for `no_curve`
-  before its prefill rate is ever read, so no request is spent on it — its curve comes
-  from the traffic `choose()` sends there. While the probe is in flight the decision
-  says `measuring`, and the next turn has the number. The probe is cheap: on the weak
-  node a cold prefill at 2 181 prompt tokens measured 916 tok/s.
+  is `prompt_tokens / pp_tps(destination, prompt_tokens)`, so it needs the destination's
+  cold-prefill rate **at the prompt's own size**. Five sources, in this order: the
+  measured **prefill size curve** of that (host, model) — 2k / 8k / 24k / 64k cold
+  prompts from `tools/prefill_bench.py`, stored as
+  `load_keys.<host>.models.<model>.pp_curve` — interpolated linearly at the thread's
+  `prompt_tokens`, clamped to the smallest measured rate below the smallest size,
+  held constant above the largest, and a dip repaired by a running maximum of the
+  rate; the persisted scalar `pp_tps`; the configured
+  `placement.rebind.default_pp_tps`; the node's own last cold prompt, which the ledger
+  already records (`cold_pp_tps`); and one background probe — 8 000 prompt tokens,
+  `max_tokens: 1`, a few seconds of GPU, once per host and model per
+  `placement.migrate.probe_cooldown_seconds` (900 s), and only for a model the node
+  already has resident. The probe runs only when none of the earlier sources prices
+  the pair (a curve counts as a price), and it is asked only when the node's decode
+  curve can price the move at all: a node that has measured nothing is refused for
+  `no_curve` before its prefill rate is ever read, so no request is spent on it — its
+  curve comes from the traffic `choose()` sends there. The probe's prompt is sized
+  from the measured `prompt_tokens / words` ratio — the first guess is
+  `PP_PROBE_TOKENS_PER_WORD`, the floor below which the fixed cost of the request
+  shows is 5 000 tokens, and the target is `PP_PROBE_TOKENS = 8000` — and the
+  `pp_probe` log line names the size it measured (`prompt_tokens=…`, with `words=`
+  beside it); the decision names the source it used (`pp=curve`,
+  `pp=calibration`, …). While the probe is in flight the decision says `measuring`,
+  and the next turn has the number.
 - **And the thread's size.** A thread whose prompt size was never recorded is not moved
   (`price_unknown`): a price of 0 would look free.
 
@@ -295,6 +353,13 @@ is missing. A move that meets a level nobody measured is priced from the total c
 above; a node whose prefill rate nobody measured is probed. `ripple calibrate --curve`
 (§6.3) still exists and is still worth running after an install, because it makes the
 first minutes better: it replaces interpolation with measurement.
+
+**Where the scalar comes from.** The persisted `pp_tps` of a (node, model) pair is not
+typed by hand alone: the prefill tour writes it for a chat model (§6.3,
+`source: calibration`), the estimator writes it for the rest (`source: estimated`), and
+a number the operator set is never overwritten. The two load keys `pp` and `tg` —
+which share each produces, and how a pair without a rate falls back to the weight —
+are in `docs/load-keys.md`.
 
 ### 4.3 What you see
 
@@ -334,14 +399,16 @@ explained where it is read. The reasoning is in `docs/dashboard-design.md`.
 **One log line per move.** A move is an event, not noise, so it is logged at `warning`:
 
 ```
-rebind thread=<key> src=<node> dst=<node> delta_total=<+tok/s> gain_seconds=<s> cost_seconds=<s> model=<model>
+rebind thread=<key> src=<node> dst=<node> delta_total=<+tok/s> gain_seconds=<s> cost_seconds=<s> pp_rate=<tok/s> pp_source=<source> model=<model>
 ```
 
 Read it left to right: which thread moved, from which node to which, what the fleet's
 aggregate decode rate gained (`delta_total`, tok/s), what the thread's next answer gains
-(`gain_seconds`), what the re-prefill costs (`cost_seconds`), and for which model.
-`delta_total` and the two seconds are the numbers the decision was made on — if a move
-looks wrong, this line is the whole argument for it.
+(`gain_seconds`), what the re-prefill costs (`cost_seconds`), the prefill rate the
+move was priced with (`pp_rate`) and where that rate came from (`pp_source`: `curve`,
+`calibration`, `estimated`, `operator`, `ledger` or `default`), and for which model.
+`delta_total`, the two seconds and the price are the numbers the decision was made on
+— if a move looks wrong, this line is the whole argument for it.
 
 **Skips are quieter.** A scan that decides *not* to move logs at `debug`, one line per
 scan: `optimizer_skip reason=… delta_total=… detail=…`. At the default log level you
@@ -369,8 +436,9 @@ reason is not automatically a column token, and the column has its own table.
 **In the thread list.** The moved thread keeps its key, its model and its turn count;
 what changes is the **host** column (§5.3). It also shows up freshly idle — `0 s idle`
 — and its remaining-slot countdown starts again at the full TTL, because the move
-stamps the thread as seen now. The fleet's `rebind` counter (§2.1) goes up by one —
-for the period that counter answers for, not for the life of the process.
+stamps the thread as seen now. The fleet's `rebind` counter (§5.1; glossary
+**Rebind**) goes up by one — for the period that counter answers for, not for the
+life of the process.
 
 ### 4.4 The knobs
 
@@ -384,8 +452,8 @@ All under `placement` in `config.yaml`; a change needs a restart.
 | `rebind.min_gain_seconds` | `2.0` | The floor for `gain_seconds`: a move must buy at least this much for the thread's next answer or it is churn. Raising it makes the optimizer quieter, not smarter. |
 | `rebind.safety_factor` | `1.5` | The gain must exceed the prefill cost by this factor. `1.0` would accept a move that only breaks even; the margin is the point, because the cost is paid in full and the gain is an estimate. |
 | `rebind.per_thread_cooldown_seconds` | `600` | After a move the thread is out of the candidate list for this long — a flap guard: a thread that just paid its prefill must not pay it again ten seconds later. |
-| `rebind.default_pp_tps` | `0.0` | A fallback price for nodes without their own `pp_tps`. `0` means **not measured**, not infinitely fast — but it is no longer fatal: a node with no configured rate is priced from its own last cold prompt, and failing that from a background probe (§4.2), so `0` costs a `measuring` turn on the first move, not the feature. Set the key to give a new node a price from its first request. |
-| `migrate.probe_cooldown_seconds` | `900` | The cooldown between two prefill probes for the same host and model. One probe is 512 prompt tokens with `max_tokens: 1`, about 2 s of GPU, and it runs only for a model the node already has resident; this key is how often the number may be refreshed. Lowering it reacts faster to a change in the machine and costs more GPU time. |
+| `rebind.default_pp_tps` | `0.0` | A fallback price for nodes without their own `pp_tps` or size curve. `0` means **not measured**, not infinitely fast — but it is no longer fatal: a node with no configured rate is priced from its measured size curve if present, else its own last cold prompt, and failing that from a background probe (§4.2), so `0` costs a `measuring` turn on the first move, not the feature. Set the key to give a new node a price from its first request. |
+| `migrate.probe_cooldown_seconds` | `900` | The cooldown between two prefill probes for the same host and model. One probe is 8 000 prompt tokens with `max_tokens: 1` (a few seconds of GPU), and it runs only for a model the node already has resident and only when no size curve or persisted rate prices the pair; this key is how often the number may be refreshed. Lowering it reacts faster to a change in the machine and costs more GPU time. |
 | `curve.levels` | `4` | The range a decode sweep measures: `n = 1 … levels` and no further. It is no longer a floor the optimizer expects on every candidate host — a stream count above it is priced from the saturated total curve (§4.2) — but a level above it can only be *measured* if the sweep is asked for it, so raise it on a node that really runs more streams than this. The rest of the sweep's shape (`samples_per_level`, `prompt_tokens`, `max_tokens`) is in §6.3. |
 | `max_tokens_default` | `0` | The ceiling RIPPLE writes into a request that names none. `0` sends nothing and leaves the decision to the node — which is the default, because most clients never name one and oMLX reads a missing `max_tokens` as the model's whole context window: substituting a value would cut the answers of the majority. Set it (e.g. `16384`) when a client that hangs up *invisibly* (a dead NAT, no FIN) must not be able to decode for an hour; the ordinary hang-up is already handled by the watcher below. A client that sets its own value keeps it, and a value above the model's context length is answered `400`. |
 
@@ -533,12 +601,19 @@ white drop, because the node is still there and only running out; `disabled` is
 the outline of the `degraded` triangle in grey, because it is the same node,
 only switched off deliberately and with a way back.
 
-**No banner, and no verdict to wait for.** The page used to print `Thread migration
-cannot fire: …` above the cards whenever the curve was missing a level a move would
-be priced at. Since #218 there is no such state: the curve is interpolated, saturated
-or clamped (§4.2), a missing prefill rate is probed, and the reason a move did not
-happen is in the request log (`measuring` for the one turn a probe takes), not in a
-warning on the page.
+**The banners above the cards.** Since #218 there is no readiness verdict to wait
+for — the page used to print `Thread migration cannot fire: …` whenever the curve
+was missing a level, but the curve is now interpolated, saturated or clamped
+(§4.2), a missing prefill rate is probed, and the reason a move did not happen is
+in the request log (`measuring` for the one turn a probe takes). What the page does
+print above the cards is the state that needs saying: `banner.no_guard` when a
+backend delivers no residency or capacity signals, `banner.no_identity` when the
+address would have to count as identity, `banner.quiet` (with `banner.quiet_reason`)
+while a measurement window is open (§6.1), `banner.calibration` for the unpriced
+chat pairs with one `Decline <pair>` button per pair (§6.3), and the informational
+`banner.utility_rates` for unpriced utility models — no button, nothing is sent.
+The calibration banner's tooltip quotes the consequence sentence; warnings and
+foreign-load notes join the same strip.
 
 **One card per node.** Reading a card from the top:
 
@@ -548,11 +623,30 @@ warning on the page.
 - the **address in use** (not the first one in the file: the one that actually
   answered), how many addresses are configured, and how often the node has
   switched between them;
+- the **machine line** under the head: the first eight characters of the node's
+  `node_id`, chip and variant, GPU cores, memory, the load rate
+  `1 ÷ load_seconds_per_gb` in GB/s (one decimal, `—` when missing or
+  non-positive), and the cache (`Cache 15 GB`, `Cache off`, `—`; the SSD cache
+  size and directory in its tooltip). Its source is `/healthz → hosts[].hardware`
+  (`chip`, `variant`, `chip_name`, `gpu_cores`, `memory_gb`,
+  `load_seconds_per_gb`, `load_rate_gbs`, `owner_hash`, `cache` with `enabled`,
+  `hot_cache_max_size_gb`, `ssd_cache_max_size_gb`, `ssd_cache_dir`), refreshed
+  every 600 s; a missing value is `—`, never `0`. The payload's `owner_hash` is
+  the machine identity (`/healthz → hosts[].identity_seen`), not shown on the
+  card: a changed hash under an unchanged name is the trace a hardware swap
+  leaves;
 - the **memory bar** — see below;
 - a **loading line** while a model is being loaded, with the model, its size and
   an estimate of the remaining time;
-- six **metrics** of equal width: `inflight` against `max_inflight` (and the
-  threshold from which new threads spill to another node), `thread slots` against
+- six **metrics** of equal width: `inflight` against `max_inflight` — the cap
+  **in effect**, resolved in one place: a written `hosts[].max_inflight` wins,
+  else the node's own `scheduler.max_concurrent_requests`, else RIPPLE's default
+  8; `/healthz → hosts[].max_inflight_source` says which (`config`, `node`,
+  `default`), and `hosts[].scheduler` carries `max_concurrent_requests` and
+  `embedding_batch_size` beside the hardware. A `spill_threshold` above the node's
+  cap is reported once in the log and never rewritten — the host counts as full
+  at the cap. The cell's tooltip names the threshold from which new threads spill
+  to another node. Also `thread slots` against
   `max_threads` — with the node's target share on the second line of that cell and its
   **relative load** in the cell's sentence, the number the optimizer decides on (§4.3) — `curve`,
   the concurrency levels this node has a measured decode rate for (`1–4`, `1, 3`, or
@@ -605,8 +699,11 @@ its own under the node name, with the labels of the columns they replace. Not in
 tooltip: on a phone there is no hover, and the hidden cells cannot be tapped at all.
 The actual share is **that model's own**: its slots against its own,
 not the fleet's, so a model that runs on one node only reads 100 % there and 0 %
-on the other. The target has no model dimension — it is the node's weight ratio,
-the same 60/40 in every block, and the column says so. What used to sit in every
+on the other. For a decode-keyed chat model the target is that model's decode
+share (`models[].hosts[].target_share`, from `threads.target_share_tg`), and the
+column's sub-label says `decode share`; a non-decode model — an embedding or a
+reranker — has no per-model target and falls back to the node's weight ratio,
+the same 60/40 in every block, with the sub-label `node weight`. What used to sit in every
 block, the balance of all bound slots across the fleet, stands once above them — as
 a block of its own with one row per node and the same labelled columns as a model
 block, because two percentages in a fixed order name no node and read like a
@@ -622,10 +719,12 @@ nodes themselves reported for that model in the same 900 s window
 (`12 480 tokens`). It is off by default; `dashboard.utility_share: work` turns it
 on, and it is the honest number here because fifty one-document reranks are not
 fifty fifty-document reranks. A model without work data in the window falls back
-to the request key, and the block says so. The target share stays the weight's
-quotient in all three cases, so the difference still means what it says: the
-weights ask for 60/40, the traffic may run 75/25. The note underneath gives each
-node's request count and its share of all requests.
+to the request key, and the block says so. For a decode-keyed chat model the
+target share stays the decode share in all three cases; for a utility model,
+which has no decode share, it stays the weight's quotient — so the difference
+still means what it says: the target asks for 60/40 (or the measured decode
+ratio), the traffic may run 75/25. The note underneath gives each node's request
+count and its share of all requests.
 
 **`dashboard.utility_share`** in `config.yaml` decides which of those keys the
 block speaks: `requests` (the default) or `work`. It is the page's own switch —
@@ -710,20 +809,25 @@ descending, with three columns:
 - `Tokens` — prompt **plus** completion tokens of the same model, in `Mtok`. The
   ledger counts the split per model; the table keeps one column because its
   question is which model carries the load, and the tooltip names both halves.
-- `Σ tok/s` — the model's **capacity**: the sum of the per-node measured decode
-  rates (`tg_tps`) of the hosts that offer it, from `models[].hosts[]`. It
-  answers what the fleet can deliver for this model at once, not what one stream
-  averaged across all nodes and all concurrency: a host that has measured
-  nothing is unknown, not 0, and does not enter the sum, so a model no host has
-  measured shows a dash — never `0`. The total row shows a dash as well,
+- `Σ tok/s` — the model's **capacity**: the sum of the per-node `tok/s now` of
+  the hosts that offer it — `hosts[].series[].total` in the current 5 s bucket,
+  the same number the distribution block prints, i.e. n · per-thread. It
+  answers what the fleet delivers for this model in parallel, not one stream
+  per node added up: a host without a sample in that bucket is unknown, not 0,
+  and does not enter the sum; a node with n = 0 contributes 0.0; a model no host
+  has measured shows a dash — never `0`. The total row shows a dash as well,
   because capacity is a property of one model and two models share the same
-  machines. The rate the period actually delivered sits in the cell's tooltip
-  beside it — `Σ completion_tokens / Σ generation_seconds`, a dash below 30 s of
-  generation, with the sample it was taken from (`from 151 requests, 85 min of
-  generation`): what the cluster can do and what it did are two numbers, and
-  the distance between them is the explanation, not an error. Until #274 the
-  column was `⌀ tok/s`, the quotient of the sums, and read 47.3 for DeepSeek
-  while the cards beside it measured 76.3 and 26.3.
+  machines. `tg_tps` stays where it is — the model cell's `tok/s` and the
+  distribution's `÷ n` — as the rate one thread gets on a node, good for
+  calibration and not a capacity marker. The rate the period actually delivered
+  sits in the cell's tooltip beside it — `Σ completion_tokens / Σ
+  generation_seconds`, a dash below 30 s of generation, with the sample it was
+  taken from (`from 151 requests, 85 min of generation`): what the cluster can
+  do and what it did are two numbers, and the distance between them is the
+  explanation, not an error. Until #274 the column was `⌀ tok/s`, the quotient
+  of the sums, and read 47.3 for DeepSeek while the cards beside it measured
+  76.3 and 26.3; #274 then summed `tg_tps` (one stream per node) until #309
+  replaced the definition with the distribution's `tok/s now`.
 
 The table answers for the same period as the two above it since #259. Before
 that it summed the 900 s window (`hosts[].requests_by_model`,
@@ -990,13 +1094,16 @@ not a node the model is served from.
 | **Node** | The node and the model policy field (`in service` / `disabled` / `hidden` / `not approved`, §6.2) — one control, four target states, and the only control in the row. A sentence in the cell says what this node does with the model right now — `serving here` while a request is running, `resident here` while the weights sit in memory, `listed but not loaded` (the first request pays a load), `not loadable: …` with the reason, `not approved` when neither a rule nor the seed names the model for this node, `paused` when you disabled it, `hidden` when you hid it. Those are different sentences on purpose: one names the memory, one names RIPPLE's missing approval, two name your own decision. |
 | **Loaded** | A filled dot when the model is resident on that node. It blinks orange during prefill and green while tokens stream, so you can see what a node is doing *now* without reading the log. |
 | **tok/s** | The rate oMLX reports for *this model on this node*, smoothed by RIPPLE — and a dash until the first request has measured one. The calibrated capacity from `config.yaml` is a property of the *machine*, not of the model, so it lives in the tooltip (labelled as such) and never in the cell. A falling number under parallel load is normal; "not measured yet" and "measured zero" are different facts and look different. This is the one column that changes second by second, which is why it stands right after *Loaded* and is the only column set in bold. |
+| **PP** | The prefill price and the warm latency of this (model, node) pair, two lines under the header `PP` and sub-label `price · warm TTFT`. The price is `PP {v} tok/s · calibrated` (the prefill tour's cold measurement), `PP cold {v} tok/s · measured` (the estimator's p90 over cold minutes), `PP {v} tok/s · set` (a value from the operator or `config.yaml`), or `—`; its tooltip names the source, and names the measured prefill size curve when one exists. The second line is the warm time to first token (`TTFT warm {v} s`, the median `prompt_eval_duration` over minutes whose prompt came mostly from the prefix cache), or `TTFT warm —` when no warm minute exists; `/healthz → threads.warm_pp` carries it. |
 | **Req** | Requests in flight for *this model on this node*, not for the node as a whole. |
 | **Threads** | Conversation slots this model holds on this node. A utility model (`embedding` or `reranker`) holds none, so the cell is `—`, not `0`: `0` would read as "no thread right now", `—` says the model has no conversation slot by design. |
 | **Size** | `estimated / measured` in GB, per node — the same two bases as the memory bar. |
 | **Context** | The model's context window in tokens. |
 
-The four live numbers come first, the two static ones last: read left to right,
-a row says what is running, how fast, how much, and how big.
+The live numbers come first — `Loaded`, `tok/s`, `PP` and `Req` change with
+traffic — and the thread count and the two static sizes last: read left to right,
+a row says what is running, how fast, at what prefill price and warm latency, how
+many requests, how many conversations, and how big.
 
 **The glyph before the name: seven levels.** The glyph is not a status of the node, it is a count across the fleet: how many nodes
 hold these weights, and whether RIPPLE would give one up. `resident n/m` in its tooltip
@@ -1360,8 +1467,15 @@ last two show the configuration in force and the one action that needs it:
   each host's utility budget: `hosts[].max_inflight_utility` is the hard cap for
   embeddings and reranks alone, separate from `max_inflight`, so a bulk ingest
   fills its own budget instead of the one a conversation waits on. Empty follows
-  `max_inflight`; a value above it is refused when the file is loaded, and the
-  row shows the number in effect, never `null`. A weight change asks first: it
+  the cap in effect for that host — the node's own
+  `scheduler.max_concurrent_requests` at runtime when the file names no
+  `max_inflight`. A value above a written `max_inflight` is refused when the file
+  is loaded (the cross-field check runs only when the file names that cap); when
+  neither the file nor the node names a number, `/config` reports `null` and the
+  page prints `—`, and the utility budget follows the node's cap at runtime.
+  `/healthz → hosts[].max_inflight_source` says where the cap came from
+  (`config`, `node` or `default`), and `hosts[].scheduler` reports the node's
+  `max_concurrent_requests` and `embedding_batch_size`. A weight change asks first: it
   applies to new threads only, and the question names how many running threads
   keep their host until they end, because a weight that shifts under a running
   thread pulls the conversation away from its prefix cache. **Identity,
@@ -1371,9 +1485,10 @@ last two show the configuration in force and the one action that needs it:
   do it. One row is worth reading twice:
   `default_pp_tps: 0` under `placement.rebind` does **not** mean *infinitely
   fast*. 0 means *not measured* — it prices no move by itself — so a node without a
-  configured `pp_tps` is priced from its own last cold prompt, and failing that from
-  a background probe (§4.2), and the decision says `measuring` for the one turn the
-  probe takes. The page shows the rate per node for exactly that reason.
+  configured `pp_tps` is priced from its measured size curve if present, else its own
+  last cold prompt, and failing that from a background probe (§4.2), and the decision
+  says `measuring` for the one turn the probe takes. The page shows the rate per node
+  for exactly that reason.
 
   ![The parameter table, one row per setting](images/manual-params.png)
 
@@ -1452,6 +1567,14 @@ route to.
 | **Memory** | `used / ceiling` in GB, as the machine reports it. |
 | **Round trip** | The measured latency of the probe, in milliseconds. |
 | **Site** | The location the address derives into, e.g. `Hub`. A location, not a routing rule: a node outside every declared site can still be added, and the preview says so instead of refusing. |
+
+**The machine's own identity.** The preview's `node_id` is the cluster id the
+node reports; the machine identity RIPPLE keeps is the `owner_hash` from
+`/admin/api/device-info`, served as `/healthz → hosts[].identity_seen`. It
+survives a rename, an address change and a cluster feature that is switched off.
+A declared `node_id` that can no longer be verified no longer takes the host out
+of the fleet — a wrong one still does; a shared hash across two hosts is a fleet
+warning.
 
 **What it does not do.** It does not write, not even a placeholder: if you close
 the tab after a preview, nothing has happened anywhere. It does not reserve the
@@ -1591,6 +1714,43 @@ are not sure you will come back to it. The card distinguishes `draining (n)` fro
 still running — but a maintenance window ends by itself, while a node that has
 been removed or disabled does not come back on its own.
 
+#### The measurement window — quiet
+
+**What it does.** Serves only the listed client keys for a bounded time, so a
+benchmark's own requests are not mixed with another operator's work. While the
+window is open a request whose client key is not listed is refused at once with
+`503`, `x-ripple-reason: quiet_window` and `Retry-After` in remaining seconds; a
+listed key is served normally. The window ends by itself: it is an end timestamp
+in `placement.quiet_file` (`~/.ripple/quiet.yaml`, issue #281), the check is
+`now < until` on each request, and an unreadable or expired file means "no
+window", never "window forever". `DELETE /admin/quiet` ends it early.
+
+**The interface.** `GET /admin/quiet` returns the window as `/healthz → quiet`
+carries it; `POST /admin/quiet` takes `{minutes, keys, reason, by?}` and answers
+the effective end time; `DELETE /admin/quiet` closes it. `POST` is refused with
+`quiet_window_invalid` for `minutes` above `placement.quiet_max_minutes` (240),
+an empty key list, a key name the key store does not know, or an instance with
+`auth.enabled: false`. The refusal body is
+`{"error":{"code":"quiet_window","reason":"quiet_window","until":…,"retry_after":…}}`
+with headers `x-ripple-reason: quiet_window`, `Retry-After` and
+`Cache-Control: no-store`. `/admin/*`, `/healthz`, the dashboard, `/v1/models`
+and loopback traffic are never affected, so the window cannot lock the operator
+out of his own instance. `/healthz → quiet` carries `open`, `until`,
+`seconds_left`, `minutes_left`, `keys`, `reason`, `since`, `by` and `refused`.
+
+**From the terminal and on the page.** `ripple quiet [open|close|status]` does the
+same from a shell: `--minutes` (default 30), repeatable `--key`, `--all`,
+`--reason` and `--base-url`; the bare command prints the status. The dashboard
+shows `banner.quiet` with a countdown from `seconds_left`, the served keys, the
+refused count and `banner.quiet_reason` when a reason was given; `ripple doctor`
+reports an open window with its remaining time in the `quiet` line (§3.2), read
+from the file even when no proxy is running.
+
+**What it costs.** Every client whose key is not listed is refused for the
+duration of the window; the work of the listed keys is the only work the fleet
+serves. A forgotten window cannot outlive its end timestamp, but a window opened
+with a long duration still holds everyone else off until then.
+
 ### 6.2 Model policy — four states, one control
 
 **One state, four values.** A **(model, node)** pair has exactly one state, and
@@ -1705,7 +1865,9 @@ failed; Ctrl-C cancels the sweep and leaves the file untouched. The two endpoint
 are what it calls. Nothing runs it for you, and nothing needs it to have run — it is the
 command you reach for when you want measured levels instead of interpolated ones.
 
-**What it measures.** For each resident model, the levels `n = 1 …`
+**What it measures.** For each resident model the tour's `has_prefill`
+classifier accepts (`llm` or `vlm`, an empty type counts as chat, a `markitdown`
+converter is excluded — issue #303), the levels `n = 1 …`
 `placement.curve.levels` (default 4). At each level it sends `n` concurrent streaming
 requests of `placement.curve.prompt_tokens` (default 512) prompt tokens asking for
 `placement.curve.max_tokens` (default 128) of completion, `samples_per_level` times
@@ -1737,6 +1899,60 @@ block: the persisted points per model and level, straight from the store and lab
 with their `source` (`calibration` for a sweep, `live` for a point a host tick wrote).
 That is the file, not the merged curve the optimizer reads — the ring's fresher levels
 are added on top of it in memory (§4.2).
+
+#### The prefill tour, the estimator, and the load keys
+
+**The prefill tour prices chat models.** `ripple calibrate --prefill` sends one cold
+prompt of 16 000 tokens to every (node, chat model that at least two nodes offer), one
+node at a time, and writes what it measures as that node's price for that model —
+`load_keys.<host>.models.<model>.pp_tps`, with `source: calibration`. It is the last
+step of `ripple init` (skipped with `--no-tour`) and is bounded by a deadline of 600 s.
+A model that is not resident is skipped unless `--allow-load` says otherwise: a tour
+never costs a load nobody asked for. Utility models — embedding, rerank — are **not**
+visited by design: a rebind moves a thread and these have none, so a prefill price for
+them would price nothing (the tour accepts the engine types `llm` and `vlm`). The log
+line says so; `docs/install.md` describes the tour and its flags in full.
+
+**The estimator prices an embedding from its traffic.** A model the tour does not
+visit is priced by the estimator (`ripple/estimator.py`, `placement.estimator`): every
+300 s it reads the ledger's last 24 h and, per (node, model), takes the p90 of the
+per-minute rates over the **pure-prefill minutes** — an embedding or a rerank has no
+`completion_tokens`, so its minute counts as cold (issue #298) — and writes `pp_tps`
+with `source: estimated`. Fewer than `min_minutes` (5) usable minutes gives no value at
+all. A single run may move an existing rate by at most ×2 (`STEP_LIMIT = 2.0`); a
+value clamped that way is counted in `threads.load_keys.estimator.limited`, and the
+raw value it was computed from is in `estimates.<model>.<host>.<currency>.measured`.
+The estimator never overwrites a rate the operator or a calibration wrote: those
+are counted as skipped (`no_sample`, `operator`, `calibration`, `unchanged`), and
+`/healthz → threads.load_keys.estimates` and `.estimator` say what it last produced
+and whether it is running at all.
+
+**What that means for the share.** `placement.choose()` picks a load key by request
+class: `pp` for a utility request (embedding, rerank), `tg` for a chat turn. A node's
+share in that currency is `rate_i / Σ rate`; a node with no rate for the (host, model)
+pair keeps the share its **weight** says (`weight_i / Σ weight`), and the measured
+nodes divide the remainder in their measured ratio. So until the estimator has five
+cold minutes for an embedding — or the operator sets a rate — that embedding is
+distributed by the weights. The keys, their storage and the `/healthz` fields are in
+`docs/load-keys.md`.
+
+**The offer at runtime.** A chat pair without a price is not silent: `/healthz →
+calibration` carries the offer (`pairs`, `declined`, `consequence`, `tokens`,
+`utility`, `utility_minutes`), and the dashboard shows `banner.calibration` naming
+the pairs with one `Decline <pair>` button per pair. Declining POSTs to
+`/admin/calibration/decline` (`{host, model}`) and records the pair in
+`~/.ripple/runtime.yaml` as `calibration_declined`; the banner stops asking, the
+price stays missing, and `ripple doctor` keeps naming it. `DELETE
+/admin/calibration/decline?host=…&model=…` clears the decline and the offer
+returns. The tour itself is available at `POST /admin/prefill-tour` (query
+`nodes` or `node` repeatable, `allow_load=1`, `deadline` in seconds, `dry_run=1`;
+`202` starts it, `409` while one is already running) and `GET
+/admin/prefill-tour` (progress and the last summary); `ripple calibrate
+--prefill` is the CLI over the same route. A utility model (embedding, reranker)
+is never visited by the tour: its unpriced pairs are named by `/healthz →
+calibration.utility`, `ripple doctor`'s `utility` line and the informational
+`banner.utility_rates` — no button, nothing is sent; until the estimator has
+`min_minutes` cold minutes of its traffic its share falls back to the weight.
 
 ### 6.4 Replication — copy one model to another node
 
@@ -1943,8 +2159,11 @@ its base URL or its path once.
 not a conversation. It holds no thread and no conversation slot, so it does not
 appear in `threads_new` and does not take a slot a chat request is waiting for;
 RIPPLE places it by load and residency alone, and admits it against the host's
-utility budget (`hosts[].max_inflight_utility`, §5.5; it follows `max_inflight`
-when unset) rather than the chat budget. A model the node labels `embedding` or
+utility budget (`hosts[].max_inflight_utility`, §5.5; it follows the cap in
+effect when unset) rather than the chat budget. The placement deficit counts
+both kinds of work as load on the same GPU — `max(weighted_slots + ephemeral,
+inflight + inflight_utility)` — so a chat turn is placed away from a node that
+is embedding and vice versa. A model the node labels `embedding` or
 `reranker` is utility on any path, so a chat-shaped call to such a model gets the
 same treatment. The response carries `x-ripple-reason: utility` and no
 `x-ripple-thread`, and `/stats` counts the call in `requests_utility`. Nothing is
@@ -1988,7 +2207,9 @@ the same vocabulary as the History tab: `resident`, `cold_load`, `evict_idle`,
 `thread`, `new_thread`, `rebind`, `moved`, `fallback`, `model_gone`, `one_shot`,
 `ephemeral`, `slot_evict`, `model_pinned`, `degraded_host`, `utility`. All of
 them have a sentence in the dashboard catalog (`reason.<token>`) and a row in the
-table in §5.4.
+table in §5.4. One refusal token is outside that vocabulary: `quiet_window` is
+carried by the `503` of an open measurement window (§6.1), beside `Retry-After`;
+it is not a History reason and has no `reason.<token>` sentence.
 `model_gone` is the one fallback that is not a failure: the bound node lost the
 model's weights while another node held them, so the thread moved instead of
 paying a cold load (§9.2).
@@ -2065,7 +2286,7 @@ and the origin, never the token.
 **Symptom.** A request comes back `503` or `507`, or the fleet counters show one
 of the two, and the number alone does not say what happened.
 
-**Cause.** A `503` has four causes, and they look identical from the client:
+**Cause.** A `503` has five causes, and they look identical from the client:
 
 - **No healthy node offers the model.** Every node that lists it is down,
   disabled, in maintenance or otherwise out of the pool, so the request never
@@ -2076,6 +2297,9 @@ of the two, and the number alone does not say what happened.
   have fit by unloading a locked model, so RIPPLE refused it (`model_locked`).
 - **A node's model list could not be read.** RIPPLE cannot tell whether that
   node carries the model (`model_list_unavailable` — the entry below).
+- **A measurement window is open and the client key is not listed.** The window
+  refuses at once with `503`, `x-ripple-reason: quiet_window` and `Retry-After`
+  in remaining seconds (§6.1).
 
 Three further tokens answer `503` and stand in the reason table of §5.4:
 `conflict` (no node could take the request without evicting a running thread),
@@ -2097,9 +2321,10 @@ the body; an answer passed through from a node carries the routing reason in
 `x-ripple-reason` and the node's own text in the body. For `no_slot`, wait or
 move the thread; for `model_locked`, unlock the model (§5.2.1) or accept the
 wait; for `model_list_unavailable`, fix that node's admin key — `ripple doctor`
-names it; for no candidate, bring a node back into the pool. A `507` is a memory
-problem on the node: free memory there or use a smaller model — a retry does not
-help until the node can hold the load.
+names it; for no candidate, bring a node back into the pool; for `quiet_window`,
+wait for `Retry-After` or use a listed client key — the window ends by itself. A
+`507` is a memory problem on the node: free memory there or use a smaller model —
+a retry does not help until the node can hold the load.
 
 ### `503 model_list_unavailable`
 
@@ -2245,7 +2470,7 @@ shares; the number of conversations decides whether there is anything to place.
 is the people: five people typing at once are five threads. Nothing needs to be
 configured for this — each person points a client at `http://<host>:8010/v1` with
 their own key, and a new conversation goes to the node furthest below its target
-share (the deficit rule, §7.2).
+share (the deficit rule, §4.1 and §9.2).
 
 **One user with a cluster.** One person, one harness, several Macs. Here the
 parallelism has to be *produced*, because the person is one. The fleet is only as
@@ -2279,9 +2504,10 @@ fleet where no node holds the model, the bound node loads it and the reason stay
 `thread`: a cold start is then the honest answer.
 
 **Why it is not balanced per stream.** A move costs a full re-prefill of the
-prompt on the receiving node — `prompt_tokens / pp_tps`, which is 11 s for a 40 k
-context on the M5 and 41 s on the M3 at the measured prefill rates (3 680 and 970
-tok/s, FA-2). What it buys is one answer at another node's decode rate. The turn
+prompt on the receiving node — `prompt_tokens / pp_tps(dst, prompt_tokens)`, read
+from the measured size curve at the prompt's own size (§4.2): 32.8 s for a 135 k
+context on the M5 and 118 s on the M3, against 34.3 s and 126 s measured cold.
+What it buys is one answer at another node's decode rate. The turn
 after that belongs to the same conversation, so either the thread stays where it
 moved and pays once, or it moves back and pays again. Splitting a conversation
 across nodes per turn is a way to pay a prefill per turn.
@@ -2291,8 +2517,8 @@ is dispatched, `placement.decide_migration` weighs stay against move with the
 sweep's own arithmetic:
 
 ```
-cost          = prompt_tokens / pp_tps(dst)                seconds of prefill
-gain_per_turn = 400 × (1/rate_src(n) − 1/rate_dst(m+1))    seconds per answer
+cost          = prompt_tokens / pp_tps(dst, prompt_tokens)  seconds of prefill (size curve)
+gain_per_turn = 400 × (1/rate_src(n) − 1/rate_dst(m+1))     seconds per answer
 benefit       = turns_left × gain_per_turn
 threshold     = (cost × 1.5 + band) × 2.0 if moving back, else cost × 1.5 + band
 ```
@@ -2367,9 +2593,13 @@ it.
   loses its slot and its cache; a new one takes the slot of an idle thread.
 - **`affinity.ttl_seconds: 1800`** — 30 idle minutes, then the next turn
   re-prefills.
-- **`max_inflight: 6` per host**, 12 requests in flight fleet-wide. That, not the
-  40 slots, is the ceiling on simultaneous work. From `spill_threshold` (4 on the
-  M5, 3 on the M3) new threads stop going to that node and spill to the other.
+- **The node's admission cap**, 6 per host in this example, 12 requests in
+  flight fleet-wide. `max_inflight` in the file is an override and is no longer
+  written by `init`; without it the cap comes from the node's own
+  `scheduler.max_concurrent_requests` (else RIPPLE's default 8), and
+  `hosts[].max_inflight_source` says which. That, not the 40 slots, is the
+  ceiling on simultaneous work. From `spill_threshold` (4 on the M5, 3 on the
+  M3) new threads stop going to that node and spill to the other.
 - **`batch_ttl_seconds: 120`**, and batch threads are never moved
   (`batch_no_rebind`): two minutes cannot amortise a prefill.
 
@@ -2408,9 +2638,10 @@ file produces four threads that collide on the same bytes (§9.6).
 **`delegation.max_concurrent_children`.** In Hermes, the number of children in
 flight is one setting, global to the harness and not per node. Set it to the
 number of independent work units you can name before you start, not to the number
-of machines: eight children are eight concurrent requests against `max_inflight: 6`
-per host, and past twelve concurrent requests the fleet has no `inflight` left at
-all. The number to grow is the number of units, not the number of Macs — a ninth
+of machines: eight children are eight concurrent requests against the node's
+admission cap (`max_inflight`, 6 per host in this example; the node's own number
+unless the file overrides it), and past twelve concurrent requests the fleet has
+no `inflight` left at all. The number to grow is the number of units, not the number of Macs — a ninth
 machine behind a harness that runs one child at a time adds nothing.
 
 ### 9.5 The three regimes
@@ -2482,9 +2713,12 @@ dashboard and translates the entries; this manual and its PDF stay English.
 sites and state. The unit the dashboard shows and the unit placement reasons
 about.
 
-**Node.** One oMLX installation behind RIPPLE, identified by a stable name and
-a `node_id`, reachable through one or more addresses. A node is where a model
-is actually loaded and where the tokens are actually produced.
+**Node.** One oMLX installation behind RIPPLE, identified by a stable name,
+reachable through one or more addresses. The machine identity is the
+`owner_hash` from `/admin/api/device-info` (`/healthz →
+hosts[].identity_seen`); the cluster id is `node_id` and can be `None` when
+the cluster route is 404. A node is where a model is actually loaded and where
+the tokens are actually produced.
 
 **Site.** The place a node stands, named in `config.yaml`
 (`sites[].networks`): the card prints it beside the role, and RIPPLE checks it
@@ -2599,8 +2833,12 @@ conversation can wake it.
 number of the `inflight` cell, against `max_inflight` on the right. It can be
 0 while slots are bound (see **Slot**) and 0 while the curve still shows 1–4
 (see **Series**): a running count says nothing about what the node did before.
-`max_inflight` is the cap on simultaneous work, `spill_threshold` the lower
-number from which new work prefers another node.
+`max_inflight` is the cap in effect on simultaneous work — a written
+`hosts[].max_inflight` wins, else the node's
+`scheduler.max_concurrent_requests`, else RIPPLE's default 8; `/healthz →
+hosts[].max_inflight_source` says which (`config`, `node`, `default`).
+`spill_threshold` is the lower number from which new work prefers another
+node; a threshold above the node's cap is reported once and never rewritten.
 
 **Ephemeral.** A short one-off request — under `affinity.min_prompt_tokens`
 (8192) or sent with a one-shot key — that holds no thread, no slot and no
@@ -2613,28 +2851,36 @@ short calls is not immediately forgotten by placement.
 words — a utility model, so a call to it holds no thread and no slot and is
 placed by load and residency alone, against the node's utility budget. Its
 work is counted in tokens, not in conversation slots, because there is no
-conversation to hold one.
+conversation to hold one. The placement deficit counts utility work beside
+chat work on the same GPU — `max(weighted_slots + ephemeral, inflight +
+inflight_utility)` — so a chat turn is placed away from a node that is
+embedding and vice versa.
 
 **Reranker.** A model that scores a list of documents against a query and
 hands them back in order — utility like an embedding, no thread, no slot,
 admitted against `max_inflight_utility`. Fifty one-document reranks are not
 fifty fifty-document reranks, which is why the Distribution block measures it
-in tokens when work share is on rather than counting calls.
+in tokens when work share is on rather than counting calls. The placement
+deficit counts utility work beside chat work on the same GPU, so a chat turn
+is placed away from a node that is reranking and vice versa.
 
-**Share, target share.** The part of the fleet's thread budget a node *should*
-carry, derived from its weight — weights `3` and `2` mean 60 % and 40 % — and
-printed in the slots cell as `target 60 %`. It is an intention, not a
-measurement. It is a property of the **node**: there is no per-model target,
-so the same 60/40 stands in every block of the Distribution and the column's
-sub-label says `node weight`. What a block measures against it is that model's
-own share of its slots (`Ist %`, from `threads.model_share`); the fleet's own
-split — every bound slot on the node, whatever model it holds — stands once
-above the blocks. The header names the currency the share is measured in,
-because the column beside it counts **requests** — two different quantities
-that read like a contradiction: three slots on each of two nodes is 50 %,
-while the same window may hold 116 requests on one and 6 on the other. And it
-is not the `relative load` the same cell's tooltip carries: the target is
-where the node ought to be, the relative load is what the traffic costs it
+**Share, target share.** The part of the fleet's budget a node or a model
+*should* carry, printed in the slots cell as `target 60 %`. On the card it is
+the node's weight ratio — weights `3` and `2` mean 60 % and 40 % — an
+intention, not a measurement. In the Distribution a decode-keyed chat model's
+block carries that model's own decode share (`models[].hosts[].target_share`,
+from `threads.target_share_tg`) and the column's sub-label says `decode
+share`; a non-decode model — an embedding or a reranker — has no per-model
+target and falls back to the node's weight ratio, the same 60/40 in every
+block, with the sub-label `node weight`. What a block measures against it is
+that model's own share of its slots (`Ist %`, from `threads.model_share`); the
+fleet's own split — every bound slot on the node, whatever model it holds —
+stands once above the blocks. The header names the currency the share is
+measured in, because the column beside it counts **requests** — two different
+quantities that read like a contradiction: three slots on each of two nodes is
+50 %, while the same window may hold 116 requests on one and 6 on the other.
+And it is not the `relative load` the same cell's tooltip carries: the target
+is where the node ought to be, the relative load is what the traffic costs it
 right now.
 
 **Relative load.** The share of its own single-stream speed a node is losing
@@ -2683,7 +2929,12 @@ neighbours. Above the **highest measured** level the *total* is held constant,
 nothing anywhere saturates at 4. It says how fast the node delivers *at that
 load*, not how loaded it is now. Placement reads it to decide whether moving a
 conversation here is worth it, and it is written to `~/.ripple/curve.json`, so
-it survives a restart.
+it survives a restart. The same word is used for the **prefill size curve**,
+`load_keys.<host>.models.<model>.pp_curve`: cold prefill rates at 2k / 8k /
+24k / 64k tokens from `tools/prefill_bench.py`, interpolated at the prompt's
+own size, clamped below the smallest, held constant above the largest and a
+dip repaired by a running maximum of the rate. The `curve` cell on the card is
+the decode curve.
 
 **Calibration.** A measurement run on one node, started with its `Calibrate`
 button or `ripple calibrate`: the *load* half loads the node's own models one
@@ -2698,7 +2949,12 @@ occupies, and the size on the card comes from the node's own report, not from
 here. It needs the node quiet: the button is off while a request runs there, a
 script needs `--force` for a node that still holds a thread, and a model that
 is locked and resident refuses the load half (the sweep evicts nothing, so it
-does not care).
+does not care). Since #291 `ripple calibrate --prefill` is a third kind: the
+prefill tour sends one cold 16 000-token prompt to every chat pair on two
+enabled nodes and writes `pp_tps` with `source: calibration` (utility models
+are skipped by design). A model the tour does not visit is priced by the
+estimator from its own cold minutes (`source: estimated`); the offer, its
+decline and the tour endpoints are in §6.3.
 
 **Node total.** The throughput the fleet card shows for a node: the sum of the
 rates of every model the node ran in the measured bucket, `n · rate` per
@@ -2774,21 +3030,23 @@ skips it.
 `tok/s` number on the cards. Prefill and decode are the two phases the dot
 next to a loaded model blinks for.
 
-**Capacity (Σ tok/s).** The **capacity of the cluster for this model** in
-the load block's model table: the sum of the per-node measured decode rates
-(`tg_tps`) of the hosts that offer it, from `models[].hosts[]` — what the
-fleet can deliver for this model at once, not what one stream averaged across
-all nodes and all concurrency. A host that has measured nothing is unknown,
-not 0, and does not enter the sum; a model no host has measured reads `—`, and
-so does the total row, because capacity is a property of one model and two
-models share the same machines. The rate the period actually delivered —
-`Σ completion_tokens / Σ generation_seconds`, and `—` below 30 s of generation
-— sits in the cell's tooltip beside the capacity, with the sample it was taken
-from: what the cluster can do and what it did are two numbers, and the
+**Capacity (Σ tok/s).** The **capacity of the cluster for this model** in the
+load block's model table: the sum of the per-node `tok/s now` of the hosts that
+offer it — `hosts[].series[].total` in the current 5 s bucket, the same number
+the distribution block prints (n · per-thread). It is what the fleet delivers
+for this model in parallel, not the sum of the per-node decode EMA (`tg_tps`,
+one stream per node) and not what one stream averaged across all nodes and all
+concurrency. A host without a sample in that bucket is unknown, not 0, and does
+not enter the sum; a node with n = 0 contributes 0.0; a model no host has
+measured reads `—`, and so does the total row, because capacity is a property of
+one model and two models share the same machines. The rate the period actually
+delivered — `Σ completion_tokens / Σ generation_seconds`, and `—` below 30 s of
+generation — sits in the cell's tooltip beside the capacity, with the sample it
+was taken from: what the cluster can do and what it did are two numbers, and the
 distance between them is the explanation, not an error. It is not the **Node
-total** (a node's throughput in one 5 s bucket) and not the rate the
-distribution block prints per node, which carries `now` because it is the
-newest bucket.
+total** (a node's aggregate throughput in one 5 s bucket); it is the sum of the
+per-model rates the distribution block prints per node, which carry `now`
+because they are the newest bucket.
 
 **Ledger.** The per-node record of what each machine *did* since the last
 reset: idle, loading, prefill, mixed and decode as exclusive seconds, plus
@@ -2835,26 +3093,30 @@ means nothing was sampled in that window — with idle hidden, that the whole
 window was idle — and not a row of zeros.
 
 **Cross-check.** The second book under the Load block: `RQ`, `PTK` and `CTK`
-read from each node's own SQLite (`GET /admin/api/usage?range=7d`, `?range=30d`),
-printed beside RIPPLE's ledger and never added to it. It is comparable only for
-those two periods: the node knows today, 7 days and 30 days, and today begins at
-midnight rather than at the block's window. It is there to be compared, not
-merged — the gap is the traffic that went past RIPPLE — and it is deliberately
-independent: `POST /admin/stats/reset` zeroes RIPPLE's ledger and leaves the
-node's table counting, so right after a reset the two disagree and both are
-right.
+read from each node's own SQLite (`GET /admin/api/usage?range=7d`,
+`?range=30d`), printed beside RIPPLE's ledger and never added to it. It is
+comparable only for those two periods: the node knows today, 7 days and 30
+days, and today begins at midnight rather than at the block's window. It is
+there to be compared, not merged — the gap is the traffic that went past
+RIPPLE — and it is deliberately independent: `POST /admin/stats/reset` zeroes
+RIPPLE's ledger and leaves the node's table counting, so right after a reset
+the two disagree and both are right.
 
 **Overlay.** The operator state RIPPLE keeps *on top of* oMLX without writing
-into it: maintenance windows, model policy and locks, and the fleet itself —
-`~/.ripple/maintenance.yaml`, `models.yaml`, `runtime.yaml`. It is an overlay
-in the literal sense — RIPPLE reads it before it routes, oMLX never sees it —
-which is why switching a model off, putting a node into maintenance or adding
-a machine is always reversible and never changes the oMLX installation.
-`config.yaml` is the baseline underneath it and is never written back to; a
-node in `runtime.yaml` is one that only exists there, which is why it can be
-removed again and why the fleet card marks it `added at the page` (§5.1). The
-baseline is the one thing that cannot be undone from the page: a node
-`config.yaml` declares answers `DELETE /admin/nodes/{name}` with `409
+into it: maintenance windows, model policy and locks, the fleet itself, and
+the measured load keys — `~/.ripple/maintenance.yaml`, `models.yaml`,
+`runtime.yaml`. `runtime.yaml` also carries `load_keys` (the measured
+`pp_tps`/`tg_tps`, `pp_curve` and their `source`) and `calibration_declined`
+(the declined prefill offers); the measurement window is its own file,
+`~/.ripple/quiet.yaml` (`placement.quiet_file`), not the overlay. It is an
+overlay in the literal sense — RIPPLE reads it before it routes, oMLX never
+sees it — which is why switching a model off, putting a node into maintenance
+or adding a machine is always reversible and never changes the oMLX
+installation. `config.yaml` is the baseline underneath it and is never written
+back to; a node in `runtime.yaml` is one that only exists there, which is why
+it can be removed again and why the fleet card marks it `added at the page`
+(§5.1). The baseline is the one thing that cannot be undone from the page: a
+node `config.yaml` declares answers `DELETE /admin/nodes/{name}` with `409
 config_host` and the words *disable it instead*, because a click must not be
 able to delete a machine from the file — disabled, it stays in the file,
 leaves the pool, and the decision survives a restart.
@@ -2889,6 +3151,64 @@ kept and disabled (`POST /admin/nodes/{name}/disable`). The wait is bounded by
 and the node is left disabled. Draining is the difference between a removal
 and a cut — a request pulled out from under a node answers with a truncated
 stream instead of an error.
+
+**Load key, prefill price.** The two rates a (node, model) pair is priced in:
+`pp_tps` for prefill and `tg_tps` for decode. `pp_tps` is the prefill price —
+seconds of a move are `prompt_tokens / pp_tps` — and its author is kept in
+`source`: `calibration` from the prefill tour's one cold 16 000-token prompt,
+`estimated` from the estimator's p90 over cold minutes, or `operator` from a
+hand-set value, a `config.yaml` line or a hand-edited overlay; the operator's
+value is never overwritten. Since #290 a pair can also carry a measured
+prefill size curve, `load_keys.<host>.models.<model>.pp_curve`, with one rate
+per size (2k/8k/24k/64k), interpolated at the prompt's own size, clamped below
+the smallest, held constant above the largest and a dip repaired by a running
+maximum. The rates are stored in the runtime overlay
+(`~/.ripple/runtime.yaml`) and served by `/healthz → threads.load_keys`
+(rates, `source`, `pp_curve`, `estimates`, `estimator`); the admin API is `GET
+/admin/load_keys` and `POST/DELETE /admin/nodes/{name}/load_keys`.
+
+**Measurement window (quiet).** A bounded time in which RIPPLE serves only the
+listed client keys and refuses every other client with `503`,
+`x-ripple-reason: quiet_window` and `Retry-After`, so a benchmark measures its
+own work and nobody else's. It is an end timestamp in `placement.quiet_file`
+(`~/.ripple/quiet.yaml`): the check is `now < until`, an expired or unreadable
+file means no window, and the window ends by itself — `DELETE /admin/quiet`
+ends it early. `POST /admin/quiet` takes `{minutes, keys, reason, by?}` and
+refuses `minutes` above `placement.quiet_max_minutes` (240), an empty or
+unknown key list, or an instance with `auth.enabled: false`
+(`quiet_window_invalid`). `/admin/*`, `/healthz`, the dashboard, `/v1/models`
+and loopback are never affected. `/healthz → quiet` carries `open`, `until`,
+`seconds_left`, `minutes_left`, `keys`, `reason`, `since`, `by` and `refused`;
+the dashboard shows `banner.quiet`; `ripple quiet [open|close|status]` and
+`ripple doctor`'s `quiet` line are the terminal side.
+
+**Hardware line.** The line under a node card's head that says what machine it
+is: chip and variant, GPU cores, memory, the load rate `1 ÷
+load_seconds_per_gb` in GB/s (one decimal, `—` when missing or non-positive),
+the cache (`Cache 15 GB`, `Cache off`, `—`, SSD cache size and directory in
+the tooltip) and the first eight characters of the node's `node_id` in front
+of it. Its source is `/healthz → hosts[].hardware`: `chip`, `variant`,
+`chip_name`, `gpu_cores`, `memory_gb`, `load_seconds_per_gb`, `load_rate_gbs`,
+`owner_hash`, and `cache` with `enabled`, `hot_cache_max_size_gb`,
+`ssd_cache_max_size_gb` and `ssd_cache_dir`. The hardware is refreshed every
+600 s; a missing value is `—`, never `0`, because an older oMLX without
+`/admin/api/device-info`, a 401 or a timeout is an unknown machine, not an
+empty one. The `owner_hash` is carried for a hardware swap under an unchanged
+name.
+
+**Owner hash, machine identity.** The machine identity RIPPLE keeps for a
+node: the `owner_hash` from `/admin/api/device-info`, an oMLX-computed
+fingerprint of IOPlatformUUID, chip, GPU cores and memory with no version and
+no install id, so it survives restarts, updates, a rename and an address
+change. It is served as `/healthz → hosts[].identity_seen` and is what RB-9
+and the calibration key are built on. It is not the cluster id: `node_id` is
+the cluster's id (it can be `None` when the cluster route answers 404) and
+still feeds `node_id_seen`, the `identity_mismatch` check and the coordinator
+choice. A declared `node_id` that can no longer be verified no longer removes
+the host from the fleet; a wrong one still does. Calibration entries are keyed
+by `owner_hash`, store the configured `host` beside their samples, merge
+rather than overwrite when the hash changes, log the migration, and a shared
+hash is a fleet warning.
 
 ---
 

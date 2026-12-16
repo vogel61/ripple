@@ -17,7 +17,17 @@ model that is not already resident (FA-18: a 400 GB load can evict a session).
 Usage:
     ./.venv/bin/python tools/prefill_bench.py --config config.yaml --dry-run
     ./.venv/bin/python tools/prefill_bench.py --config config.yaml \
-        --model DeepSeek-V4.1-Flash-1017-oQ4e-mtp --sizes 2000 8000 24000 --reps 2
+        --model DeepSeek-V4.1-Flash-1017-oQ4e-mtp --sizes 2000 8000 24000 64000 --reps 2
+    ./.venv/bin/python tools/prefill_bench.py --config config.yaml \
+        --model DeepSeek-V4.1-Flash-1017-oQ4e-mtp --sizes 2000 8000 24000 64000 \
+        --push http://127.0.0.1:8010
+
+`--push URL` posts each host's measured curve (prompt_tokens_median →
+pp_tps_median) to `{URL}/admin/nodes/{host}/load_keys` with
+`{"model": ..., "pp_curve": {...}, "source": "calibration"}` (issue #290). The
+admin key comes from the configuration (`auth.admin_key`, else
+`auth.admin_key_file`, already resolved by `load_config`). A non-2xx answer is
+reported with the response body and exits non-zero.
 """
 
 from __future__ import annotations
@@ -31,6 +41,7 @@ import sys
 import time
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import quote
 
 import httpx
 
@@ -133,6 +144,67 @@ async def run_host(host, model: str, sizes: list[int], reps: int, dry: bool) -> 
                 "overhead_s": round(overhead, 3), "sizes": rows, "dry_run": dry}
 
 
+def curves_from_results(results: list[dict]) -> list[tuple[str, dict[str, float]]]:
+    """Each measured host's size curve, ready for the admin API (#290).
+
+    Keys are the measured `prompt_tokens_median`, values the `pp_tps_median`,
+    as strings because that is the JSON/YAML shape (`load_keys.<host>.models.
+    <model>.pp_curve`). A host with an error or no valid row contributes
+    nothing.
+    """
+    out: list[tuple[str, dict[str, float]]] = []
+    for result in results:
+        if result.get("error"):
+            continue
+        curve: dict[str, float] = {}
+        for row in result.get("sizes") or []:
+            tokens = row.get("prompt_tokens_median")
+            rate = row.get("pp_tps_median")
+            if tokens is None or rate is None:
+                continue
+            try:
+                n = int(tokens)
+                value = float(rate)
+            except (TypeError, ValueError):
+                continue
+            if n >= 1 and value > 0:
+                curve[str(n)] = value
+        if curve:
+            out.append((str(result["host"]), curve))
+    return out
+
+
+async def push_curves(base_url: str, model: str, results: list[dict],
+                      admin_key: str,
+                      client: httpx.AsyncClient | None = None) -> list[tuple[str, str]]:
+    """POST every host's curve; return `[(host, failure)]` for non-2xx/errors."""
+    failures: list[tuple[str, str]] = []
+    root = str(base_url).rstrip("/")
+    headers = {"content-type": "application/json", "accept": "application/json"}
+    if admin_key:
+        headers["authorization"] = f"Bearer {admin_key}"
+    own = client is None
+    client = client or httpx.AsyncClient()
+    try:
+        for host, curve in curves_from_results(results):
+            url = f"{root}/admin/nodes/{quote(host, safe='')}/load_keys"
+            payload = {"model": model, "pp_curve": curve, "source": "calibration"}
+            try:
+                response = await client.post(url, json=payload, headers=headers,
+                                             timeout=30.0)
+            except httpx.HTTPError as exc:
+                failures.append((host, f"{type(exc).__name__}: {exc}"))
+                continue
+            if not (200 <= response.status_code < 300):
+                failures.append((host, f"HTTP {response.status_code}: {response.text}"))
+                continue
+            print(f"[{host}] pushed {len(curve)} curve points to {url}")
+    finally:
+        if own:
+            await client.aclose()
+    return failures
+
+
 async def main_async(args: argparse.Namespace) -> int:
     cfg = load_config(args.config)
     hosts = [h for h in cfg.enabled_hosts() if h.backend == "omlx"]
@@ -165,6 +237,15 @@ async def main_async(args: argparse.Namespace) -> int:
     out = RESULTS / f"prefill-{datetime.now():%Y%m%d-%H%M%S}.json"
     out.write_text(json.dumps({"model": args.model, "hosts": results}, indent=1))
     print(f"raw data: {out}")
+
+    push = getattr(args, "push", None)
+    if push:
+        admin_key = str(getattr(getattr(cfg, "auth", None), "admin_key", "") or "")
+        failures = await push_curves(push, args.model, results, admin_key)
+        if failures:
+            for host, why in failures:
+                print(f"[{host}] PUSH FAILED: {why}", file=sys.stderr)
+            return 1
     return 0
 
 
@@ -173,10 +254,13 @@ def main() -> int:
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-c", "--config", default="config.yaml")
     ap.add_argument("--model", default="DeepSeek-V4.1-Flash-1017-oQ4e-mtp")
-    ap.add_argument("--sizes", type=int, nargs="+", default=[2000, 8000, 24000])
+    ap.add_argument("--sizes", type=int, nargs="+", default=[2000, 8000, 24000, 64000])
     ap.add_argument("--reps", type=int, default=2)
     ap.add_argument("--host", action="append")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--push", metavar="URL", default=None,
+                    help="POST each host's measured curve to {URL}/admin/nodes/"
+                         "{host}/load_keys (admin key from the config)")
     return asyncio.run(main_async(ap.parse_args()))
 
 

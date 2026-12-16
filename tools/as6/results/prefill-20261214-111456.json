@@ -1,0 +1,119 @@
+{
+ "model": "DeepSeek-V4.1-Flash-1017-oQ4e-mtp",
+ "hosts": [
+  {
+   "host": "alpha",
+   "address": "http://127.0.0.1:8000",
+   "model": "DeepSeek-V4.1-Flash-1017-oQ4e-mtp",
+   "overhead_s": 0.104,
+   "sizes": [
+    {
+     "target_tokens": 2000,
+     "prompt_tokens_median": 2030,
+     "pp_tps_median": 3456.2,
+     "pp_tps_min": 3185.9,
+     "pp_tps_max": 3726.5,
+     "valid_runs": 2,
+     "samples": [
+      {
+       "target_tokens": 2000,
+       "prompt_tokens": 1991,
+       "wall_s": 0.638,
+       "prefill_s": 0.534,
+       "pp_tps": 3726.5
+      },
+      {
+       "target_tokens": 2000,
+       "prompt_tokens": 2068,
+       "wall_s": 0.753,
+       "prefill_s": 0.649,
+       "pp_tps": 3185.9
+      }
+     ]
+    },
+    {
+     "target_tokens": 8000,
+     "prompt_tokens_median": 8052,
+     "pp_tps_median": 4404.2,
+     "pp_tps_min": 4180.7,
+     "pp_tps_max": 4627.8,
+     "valid_runs": 2,
+     "samples": [
+      {
+       "target_tokens": 8000,
+       "prompt_tokens": 8042,
+       "wall_s": 1.841,
+       "prefill_s": 1.738,
+       "pp_tps": 4627.8
+      },
+      {
+       "target_tokens": 8000,
+       "prompt_tokens": 8062,
+       "wall_s": 2.032,
+       "prefill_s": 1.928,
+       "pp_tps": 4180.7
+      }
+     ]
+    }
+   ],
+   "dry_run": false
+  },
+  {
+   "host": "beta",
+   "address": "http://192.0.2.9:8000",
+   "model": "DeepSeek-V4.1-Flash-1017-oQ4e-mtp",
+   "overhead_s": 0.161,
+   "sizes": [
+    {
+     "target_tokens": 2000,
+     "prompt_tokens_median": 2044,
+     "pp_tps_median": 940.2,
+     "pp_tps_min": 923.4,
+     "pp_tps_max": 957.0,
+     "valid_runs": 2,
+     "samples": [
+      {
+       "target_tokens": 2000,
+       "prompt_tokens": 2033,
+       "wall_s": 2.363,
+       "prefill_s": 2.202,
+       "pp_tps": 923.4
+      },
+      {
+       "target_tokens": 2000,
+       "prompt_tokens": 2056,
+       "wall_s": 2.31,
+       "prefill_s": 2.148,
+       "pp_tps": 957.0
+      }
+     ]
+    },
+    {
+     "target_tokens": 8000,
+     "prompt_tokens_median": 8020,
+     "pp_tps_median": 1098.2,
+     "pp_tps_min": 1089.0,
+     "pp_tps_max": 1107.5,
+     "valid_runs": 2,
+     "samples": [
+      {
+       "target_tokens": 8000,
+       "prompt_tokens": 8046,
+       "wall_s": 7.55,
+       "prefill_s": 7.388,
+       "pp_tps": 1089.0
+      },
+      {
+       "target_tokens": 8000,
+       "prompt_tokens": 7993,
+       "wall_s": 7.379,
+       "prefill_s": 7.217,
+       "pp_tps": 1107.5
+      }
+     ]
+    }
+   ],
+   "dry_run": false
+  }
+ ]
+}

@@ -55,6 +55,14 @@ TEST_MODEL_POLICY_FILE = str(Path(tempfile.gettempdir()) /
 # write ~/.ripple/maintenance.yaml — the next start would keep a real node out.
 TEST_MAINTENANCE_FILE = str(Path(tempfile.gettempdir()) /
                             f"ripple-test-{os.getpid()}-maintenance.yaml")
+# And for the measurement window (issue #281): while it is open only the listed
+# client keys are served. A test that opens one must not write the operator's
+# `~/.ripple/quiet.yaml` — the next start of the live service would refuse
+# every client but the test's key. One file per config, like the curve: a window
+# left open by one test must not quiet the next one.
+def quiet_file_path() -> str:
+    return str(Path(tempfile.gettempdir()) /
+               f"ripple-test-{os.getpid()}-{uuid.uuid4().hex[:8]}-quiet.yaml")
 # And for the per-host ledger (issue #33): the live file holds the operator's
 # measured history, and a test that wrote it would either inherit a fleet that is
 # not its own or wipe the numbers the dashboard is meant to show.
@@ -167,6 +175,11 @@ class StubState:
     """Everything a test may want to control on one stub upstream."""
 
     node_id: str = field(default_factory=lambda: str(uuid.uuid4()))
+    # The status `/api/cluster/node_id` answers (issue #284). 404 is what both
+    # live nodes answer since the cluster feature was switched off on
+    # 2026-12-14 — a normal answer, and the reason the machine identity moved to
+    # `/admin/api/device-info`.
+    cluster_node_id_status: int = 200
     models: list[StubModel] = field(default_factory=list)
     version: str = "0.8.0rc1"
     health_status: str = "healthy"
@@ -177,15 +190,30 @@ class StubState:
     # call is the case that used to leave a ghost thread behind, so a test has
     # to be able to force it.
     embeddings_status: int = 200
+    # The `usage` an embedding answer carries, or `None` for none at all. The
+    # real backend answers `{"prompt_tokens": 56, "total_tokens": 56}` — tokens
+    # and no `prompt_eval_duration` — and that shape is what the ledger's
+    # prefill fallback has to survive, so a test has to be able to reproduce it.
+    embeddings_usage: dict[str, Any] | None = None
     # The status `/v1/rerank` answers (issue #193). Same reason: the failure
     # case has to be forceable, and a node that rejects the call must leave
     # nothing behind.
     rerank_status: int = 200
+    # The `usage` a rerank answer carries, or `None` for none at all (issue
+    # #308): oMLX 0.8.x answers `{"total_tokens": 164}` — the total and no
+    # `prompt_tokens` — so a test has to be able to reproduce that shape.
+    rerank_usage: dict[str, Any] | None = None
     # What a non-streaming completion answers. Defaults keep the historical
     # fixture; a test that needs an empty answer (a reasoning model that spent
     # its whole budget, issue #82) sets both of these.
     chat_content: str = "stub answer"
     chat_finish_reason: str = "stop"
+    #: The `usage` block a non-streaming completion answers with, when a test
+    #: needs a real measurement instead of the 12-token default: the prefill tour
+    #: (issue #292) persists a rate only from a *cold* prompt of at least
+    #: `COLD_PP_MIN_TOKENS`, so a stub that always says `prompt_tokens: 12` cannot
+    #: produce one.
+    chat_usage: dict[str, Any] | None = None
     delay: float = 0.0
     stream_chunks: int = 3
     usage_chunks_served: int = 0
@@ -230,6 +258,50 @@ class StubState:
     # The Authorization header of every admin call, so a test can prove RIPPLE
     # sent the oMLX admin key and not the client key it passes through.
     admin_auth: list[str] = field(default_factory=list)
+    # The same for `/admin/api/device-info` (issue hw-card), kept apart: that probe
+    # runs once per host at start, and folding it into `admin_auth` would make
+    # every assertion about the *activity* key carry a second entry.
+    device_info_auth: list[str] = field(default_factory=list)
+    # What `GET /admin/api/device-info` answers (issue hw-card). `None` is a node
+    # without the admin route — an older oMLX — and the stub then answers 404,
+    # which is the shape the hardware probe has to survive without a verdict.
+    # The default is the M5 Ultra the fleet really runs on, so a card in a test
+    # shows a chip without every test having to write one.
+    device_info: dict[str, Any] | None = field(
+        default_factory=lambda: {"chip_name": "M5", "chip_variant": "Ultra",
+                                 "memory_gb": 512, "gpu_cores": 80,
+                                 "owner_hash": "f63b5ad7a571566bf73946f9f192a669"
+                                               "25af4d4331d725a152aa8abfada30e30"})
+    # The status `/admin/api/device-info` answers, so a 401 (a node without the
+    # right admin key) or a 500 can be forced.
+    device_info_status: int = 200
+    # How long `/admin/api/device-info` takes to answer. A slow node is the
+    # case the probe's short timeout exists for: the hardware must stay unknown
+    # without the health verdict following it.
+    device_info_delay: float = 0.0
+    # `load_seconds_per_gb_estimate` in `/v1/models/status` — the slope oMLX
+    # measured on its own storage. `None` is a version that does not report it.
+    load_seconds_per_gb: float | None = 0.203
+    # What `GET /admin/api/global-settings` answers (issue omlx-limits). The
+    # `scheduler` block is what RIPPLE reads its admission cap and the embedding
+    # batch size from; `None` is a node without the route (an older oMLX), and the
+    # stub then answers 404 — the shape the probe has to survive without a
+    # verdict. The default is the block the live fleet runs with, so a test that
+    # does not care keeps RIPPLE's historical cap of 8.
+    global_settings: dict[str, Any] | None = field(
+        default_factory=lambda: {"scheduler": {"max_concurrent_requests": 8,
+                                               "embedding_batch_size": 32,
+                                               "chunked_prefill": True}})
+    # The status `/admin/api/global-settings` answers, so a 401 (a node without
+    # the right admin key) or a 500 can be forced.
+    global_settings_status: int = 200
+    # How long `/admin/api/global-settings` takes to answer — the case the
+    # probe's short timeout exists for.
+    global_settings_delay: float = 0.0
+    # The Authorization header of every `/admin/api/global-settings` call, kept
+    # apart from `device_info_auth` because that probe runs once per ten minutes
+    # while this one runs on every tick.
+    global_settings_auth: list[str] = field(default_factory=list)
 
     # observations
     calls: dict[str, int] = field(default_factory=dict)
@@ -304,7 +376,9 @@ def _completion(state: StubState, body: dict[str, Any]) -> dict[str, Any]:
             "message": {"role": "assistant", "content": state.chat_content},
             "finish_reason": state.chat_finish_reason,
         }],
-        "usage": {"prompt_tokens": 12, "completion_tokens": 4, "total_tokens": 16},
+        "usage": (dict(state.chat_usage) if state.chat_usage is not None else
+                  {"prompt_tokens": 12, "completion_tokens": 4,
+                   "total_tokens": 16}),
     }
 
 
@@ -399,7 +473,7 @@ def build_stub_app(state: StubState) -> FastAPI:
         if state.models_status_code >= 400:
             return JSONResponse({"detail": "admin key required"},
                                 status_code=state.models_status_code)
-        return {"models": [
+        body: dict[str, Any] = {"models": [
             {"id": m.id, "loaded": m.loaded, "pinned": m.pinned,
              "estimated_size": m.estimated_size, "actual_size": m.actual_size,
              "max_context_window": m.context_len, "engine_type": m.engine_type,
@@ -417,10 +491,67 @@ def build_stub_app(state: StubState) -> FastAPI:
              **({"cluster": m.cluster} if m.cluster is not None else {})}
             for m in state.models
         ]}
+        # The top-level fields the live answer carries (measured 13.12.2026):
+        # the memory ceiling, the usage and the load slope. The slope is
+        # `None` on a version that does not measure it, so the key is omitted
+        # rather than sent as null — a payload without the field is the shape
+        # the hardware probe has to read as "unknown".
+        body["final_ceiling"] = state.final_ceiling
+        body["current_model_memory"] = state.memory_in_use
+        body["model_count"] = len(state.models)
+        body["loaded_count"] = len([m for m in state.models if m.loaded])
+        if state.load_seconds_per_gb is not None:
+            body["load_seconds_per_gb_estimate"] = state.load_seconds_per_gb
+        return body
+
+    @app.get("/admin/api/device-info")
+    async def device_info(request: Request) -> Any:
+        """The machine itself (issue hw-card): chip, variant, cores, memory, owner.
+
+        A node without the route answers 404 — that is an older oMLX, and the
+        probe must read it as \"no hardware known\", not as a failure of the node.
+        """
+        state.bump("device_info")
+        state.device_info_auth.append(request.headers.get("authorization", ""))
+        if state.device_info_delay:
+            await asyncio.sleep(state.device_info_delay)
+        if state.device_info_status >= 400 or state.device_info is None:
+            return JSONResponse({"detail": "not found"},
+                                status_code=state.device_info_status
+                                if state.device_info_status >= 400 else 404)
+        return dict(state.device_info)
+
+    @app.get("/admin/api/global-settings")
+    async def global_settings(request: Request) -> Any:
+        """The node's own scheduler settings (issue omlx-limits).
+
+        `scheduler.max_concurrent_requests` is oMLX's admission cap and
+        `embedding_batch_size` its batch width; `None` or a 4xx is a node without
+        the route (an older oMLX), which the probe must read as "not known".
+        """
+        state.bump("global_settings")
+        state.global_settings_auth.append(request.headers.get("authorization", ""))
+        if state.global_settings_delay:
+            await asyncio.sleep(state.global_settings_delay)
+        if state.global_settings_status >= 400 or state.global_settings is None:
+            return JSONResponse({"detail": "not found"},
+                                status_code=state.global_settings_status
+                                if state.global_settings_status >= 400 else 404)
+        return dict(state.global_settings)
 
     @app.get("/api/cluster/node_id")
-    async def node_id() -> dict[str, Any]:
+    async def node_id() -> Any:
+        """The cluster's node id — the route the cluster feature used to add.
+
+        With the feature switched off it answers 404 (issue #284: measured on
+        both nodes 2026-12-14), and that is a normal answer: the *machine*
+        identity is `/admin/api/device-info` and does not need this route at all.
+        `cluster_node_id_status` is how a test reproduces the switched-off node.
+        """
         state.bump("identity")
+        if state.cluster_node_id_status >= 400:
+            return JSONResponse({"detail": "not found"},
+                                status_code=state.cluster_node_id_status)
         return {"node_id": state.node_id, "version": state.version}
 
     @app.post("/v1/chat/completions")
@@ -460,9 +591,14 @@ def build_stub_app(state: StubState) -> FastAPI:
         raw = body.get("input")
         texts = [item for item in raw if isinstance(item, str)] if isinstance(raw, list) else []
         count = max(1, len(texts))
-        return {"object": "list",
-                "data": [{"object": "embedding", "index": i,
-                          "embedding": [0.0, 0.1]} for i in range(count)]}
+        answer: dict[str, Any] = {
+            "object": "list",
+            "data": [{"object": "embedding", "index": i,
+                      "embedding": [0.0, 0.1]} for i in range(count)]}
+        if state.embeddings_usage is not None:
+            # The shape the real backend answers: tokens, no durations.
+            answer["usage"] = dict(state.embeddings_usage)
+        return answer
 
     @app.post("/v1/rerank")
     async def rerank(request: Request) -> Any:
@@ -490,7 +626,12 @@ def build_stub_app(state: StubState) -> FastAPI:
         top_n = body.get("top_n")
         if isinstance(top_n, int) and top_n > 0:
             results = results[:top_n]
-        return {"results": results}
+        answer: dict[str, Any] = {"results": results}
+        if state.rerank_usage is not None:
+            # The shape oMLX 0.8.x answers: `{"total_tokens": 164}`, no
+            # `prompt_tokens` and no durations (issue #308).
+            answer["usage"] = dict(state.rerank_usage)
+        return answer
 
     @app.post("/v1/models/{model_id}/load")
     async def load(model_id: str):
@@ -667,6 +808,8 @@ def make_config(hosts: list[HostConfig], *,
         cfg.placement = replace(cfg.placement, model_policy_file=TEST_MODEL_POLICY_FILE)
     if cfg.placement.maintenance_file == PlacementConfig().maintenance_file:
         cfg.placement = replace(cfg.placement, maintenance_file=TEST_MAINTENANCE_FILE)
+    if cfg.placement.quiet_file == PlacementConfig().quiet_file:
+        cfg.placement = replace(cfg.placement, quiet_file=quiet_file_path())
     if cfg.placement.curve_file == PlacementConfig().curve_file:
         cfg.placement = replace(cfg.placement, curve_file=curve_file_path())
     # The per-host ledger (issue #33). Both halves matter: the path, so a test

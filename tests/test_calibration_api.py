@@ -78,7 +78,18 @@ def _three_models() -> list[StubModel]:
 
 
 def _node_id(stub) -> str:
+    """The cluster's id — what a `node_id:` declaration is compared against."""
     return stub.state.node_id
+
+
+def _key(stub) -> str:
+    """The FA-21 key this node's curve is filed under (issue #284).
+
+    The machine identity (`owner_hash`), not the cluster's `node_id`: the
+    cluster feature can be switched off, and a key that disappears with it would
+    orphan every measured curve.
+    """
+    return stub.state.device_info["owner_hash"]
 
 
 async def _get(harness, name: str = "A") -> dict:
@@ -321,7 +332,7 @@ async def test_post_202_names_the_job_models_and_evictions(stub_factory,
     body = started.json()
     assert set(body) == {"job", "node", "node_id", "models", "unloads", "evicts"}
     assert body["node"] == "A"
-    assert body["node_id"] == a.state.node_id
+    assert body["node_id"] == _key(a)
     uuid.UUID(body["job"])                       # a real id, not a counter
     assert body["models"] == ["big", "small"]    # largest first, then smallest
     assert body["unloads"] == []                 # nothing resident, nothing to unload
@@ -362,9 +373,9 @@ async def test_end_to_end_writes_the_measured_curve_to_the_calibration_file(
     assert job["state"] == "done", job
     assert harness.ripple.stats.calibrations_ok == 1
 
-    # the file, keyed by node_id (FA-21), not by host name
+    # the file, keyed by the machine (FA-21, issue #284), not by host name
     stored = engine.load(path)
-    entry = stored.nodes[a.state.node_id]
+    entry = stored.nodes[_key(a)]
     assert entry["source"] == "measured"
     assert entry["calibrated_by"] == "dashboard"
     # ISO-8601 with an offset, so a stored curve says when it was taken
@@ -373,7 +384,7 @@ async def test_end_to_end_writes_the_measured_curve_to_the_calibration_file(
     assert len(entry["samples"]) == 3
     assert sorted(entry["models"]) == ["big", "mid", "small"]
     assert entry["samples"] == sorted(entry["samples"])
-    assert engine.source_for(stored, a.state.node_id) == "measured"
+    assert engine.source_for(stored, _key(a)) == "measured"
 
     # the estimate now comes from this node's own curve
     after = await _get(harness)
@@ -388,7 +399,7 @@ async def test_end_to_end_writes_the_measured_curve_to_the_calibration_file(
     # configuration's safety factor — not that the number happens to differ.
     ld = harness.ripple.cfg.placement.loading
     assert measured_estimate == engine.estimate(
-        stored, a.state.node_id, 100.0,
+        stored, _key(a), 100.0,
         safety_factor=ld.safety_factor, max_seconds=ld.max_seconds)
 
 
@@ -530,6 +541,65 @@ async def test_a_model_the_node_cannot_load_is_skipped_not_fatal(
     assert all(s["seconds"] > 0 for s in samples)
 
 
+async def test_each_measured_model_is_unloaded_before_the_next_load(
+        stub_factory, ripple_factory, tmp_path):
+    """Issue #304: a node whose largest model fills it must still measure two.
+
+    On a fresh M3, `--load` loaded the 453.64 GB model first and never unloaded
+    it, so the 73.07 GB middle candidate was refused for lack of memory and the
+    job failed with "only 1 load(s) could be measured". The drafter is refused
+    on its own (409), which must stay a skip. Each measured model now leaves the
+    node before the next candidate is tried, so every load starts from the same
+    residency and the model we unloaded ourselves is not reported as evicted.
+    """
+    huge = 453_640_000_000
+    middle = 73_070_000_000
+    drafter = 1_270_000_000
+    a = stub_factory(models=[
+        StubModel(id="huge", estimated_size=huge),
+        StubModel(id="drafter", estimated_size=drafter, load_fails=True),
+        StubModel(id="middle", estimated_size=middle),
+    ], load_simulates=True, load_delay=0.02)
+    harness = await ripple_factory(_cfg(tmp_path, [
+        host_config("A", a.url, node_id=_node_id(a))], samples=3))
+
+    # oMLX refuses a load that does not fit beside what is already resident.
+    host = harness.host("A")
+    real_load = host.backend.load
+
+    async def capacity_load(model_id: str, *, timeout: float = 600.0) -> bool:
+        model = a.state.model(model_id)
+        loaded = sum(m.estimated_size for m in a.state.models
+                     if m.loaded and m.id != model_id)
+        if model is not None and loaded + model.estimated_size > a.state.final_ceiling:
+            return False
+        return await real_load(model_id, timeout=timeout)
+
+    host.backend.load = capacity_load        # type: ignore[method-assign]
+
+    started = await _post(harness)
+    assert started.status_code == 202, started.text
+    assert started.json()["models"] == ["huge", "drafter", "middle"]
+
+    job = await _wait_done(harness)
+    assert job["state"] == "done", job
+    assert [s["model"] for s in job["skipped"]] == ["drafter"]
+    samples = (await _get(harness))["samples"]
+    assert [s["model"] for s in samples] == ["middle", "huge"]
+    assert all(s["seconds"] > 0 for s in samples), samples
+
+    # The huge model left the node before the middle candidate was loaded.
+    assert a.state.load_calls == ["huge", "drafter", "middle"]
+    assert a.state.unload_calls.index("huge") < a.state.load_calls.index("middle")
+    # Every calibration model is unloaded again, and our own unloads are not
+    # evictions. Nothing was resident before the job, so nothing is restored.
+    for model in ("huge", "drafter", "middle"):
+        assert a.state.model(model).loaded is False, model
+    assert job["evicted_observed"] == [], job
+    assert job["restore_failed"] == [], job
+    assert host.maintenance is None
+
+
 async def test_the_entry_model_preference_must_not_destroy_the_spread(
         stub_factory, ripple_factory, tmp_path):
     # Live finding, 15.11.2026: on beta the only small model (6,5 GB) was
@@ -577,11 +647,11 @@ async def test_the_curve_follows_the_node_id_not_the_host_name(
         host_config("M3-renamed", a.url, node_id=a.state.node_id)]))
     got = await _get(second, "M3-renamed")
 
-    assert got["node_id"] == a.state.node_id
+    assert got["node_id"] == _key(a)
     assert got["source"] == "measured"
     assert [s["size_gb"] for s in got["samples"]] == [40.0, 400.0]
     assert second.host("M3-renamed").estimate_load_seconds(400.0) == \
-        engine.estimate(engine.load(tmp_path / "calibration.yaml"), a.state.node_id, 400.0)
+        engine.estimate(engine.load(tmp_path / "calibration.yaml"), _key(a), 400.0)
 
 
 async def test_an_unhealthy_node_is_not_calibrated(stub_factory, ripple_factory,

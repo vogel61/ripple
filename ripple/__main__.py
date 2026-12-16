@@ -29,12 +29,18 @@ FIRST_RUN_WORDS = ("init", "discover", "doctor", "calibrate")
 #: `ripple` with no word at all is `start`.
 SERVICE_WORDS = ("start", "status", "shutdown", "restart", "update")
 
+#: `ripple quiet` (#283) — the measurement window from a terminal. The word is
+#: not the module name: `ripple.quiet` is the store the proxy reads, so the CLI
+#: lives in `quiet_cli` and the mapping is explicit.
+QUIET_WORDS = ("quiet",)
+MODULE_OF_WORD = {"quiet": "quiet_cli"}
+
 #: `ripple -perm` (#122) — autostart, which is a flag rather than a word because
 #: it qualifies `shutdown` too. It has to be routed before argparse sees it,
 #: otherwise the foreground parser would answer "unrecognized arguments".
 AUTOSTART_FLAG = "-perm"
 
-SUBCOMMANDS = FIRST_RUN_WORDS + SERVICE_WORDS
+SUBCOMMANDS = FIRST_RUN_WORDS + SERVICE_WORDS + QUIET_WORDS
 
 
 def _same_file(stream: object, path: Path) -> bool:
@@ -215,18 +221,43 @@ autostart — the switch for "runs by itself after a login":
   -perm alone is ON; -perm after `shutdown` is OFF; with start/status/restart/
   update it is refused, because none of them changes autostart.
 
-first-run commands: ripple init, ripple discover, ripple doctor
-  `ripple init` refuses while a config.yaml exists; `ripple init --force`
-  replaces it, and copies the previous configuration and key store aside first
-  (config.yaml.bak-<YYYYmmdd-HHMMSS>, keys.yaml.bak-<YYYYmmdd-HHMMSS>).
-  `ripple calibrate [--curve|--load|--both] [--node NAME]…` calibrates the
-  running instance: the load timing (the default), the decode sweep that fills
-  the migration curve, or both — one line per level, Ctrl-C cancels the sweep.
+first-run commands: ripple init, ripple discover, ripple doctor, ripple calibrate
+  ripple init         write config.yaml and a key store; refuses while a config
+                      exists — --force replaces both, keeping the previous files
+                      as <file>.bak-<YYYYmmdd-HHMMSS>; --yes takes every default
+  ripple discover     find oMLX nodes; sweeps a network only with --scan <cidr>
+  ripple doctor       check the installation: one line per check, exit 0 when
+                      nothing is FAIL
+  ripple calibrate    measure the running instance through the proxy:
+                        --load      the load calibration (the default)
+                        --curve     the decode sweep that fills the curve —
+                                    one line per level, Ctrl-C cancels it
+                        --both      the load calibration, then the decode sweep
+                        --prefill   the prefill tour: one cold 16 000-token
+                                    prompt per node and chat model offered by at
+                                    least two nodes, written as that node's
+                                    pp_tps with source: calibration
+                      --node NAME (repeatable), --deadline SECONDS (default
+                      600), --dry-run (print the pairs, send nothing),
+                      --allow-load (visit a node whose model is not resident —
+                      that request may load it, expensive), --force (calibrate
+                      a node that holds bound threads)
 
-The flags above belong to the foreground run (`ripple` alone, and exactly what
-the launchd job calls). `ripple update` runs the suite named by
-RIPPLE_UPDATE_SUITE (default: `<venv python> -m pytest -q`); RIPPLE_CONFIG and
-RIPPLE_PLIST override the config file and the LaunchAgent path.
+the measurement window — ripple quiet [open|close|status]
+  ripple quiet        print the status (the bare word, no JSON)
+  ripple quiet open   --minutes N --key NAME [--key … | --all] [--reason "…"]
+                      serve only those client keys for that long
+  ripple quiet close  end the window now
+  --base-url URL      another instance (default http://127.0.0.1:8010)
+  exit codes          0 closed, 3 open, 2 usage error (also any failure)
+  the admin key comes from the configuration (auth.admin_key, else
+  auth.admin_key_file) — there is no flag for it
+
+the foreground run (ripple alone — exactly what the launchd job calls):
+  RIPPLE_CONFIG       the configuration file to read
+  RIPPLE_PLIST        the LaunchAgent path
+  RIPPLE_UPDATE_SUITE  the command `ripple update` runs the suite with
+                      (default: `<venv python> -m pytest -q`)
 """
 
 
@@ -250,6 +281,10 @@ def main(argv: list[str] | None = None) -> int:
             return service.main(raw)
         if raw[0] in FIRST_RUN_WORDS:
             module = importlib.import_module(f".{raw[0]}", __package__)
+            return int(module.main(raw[1:]))
+        if raw[0] in QUIET_WORDS:
+            module = importlib.import_module(
+                f".{MODULE_OF_WORD.get(raw[0], raw[0])}", __package__)
             return int(module.main(raw[1:]))
     if not raw:
         # `ripple` alone means start: report a running launchd job, or run in

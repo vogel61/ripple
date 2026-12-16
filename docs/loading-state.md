@@ -217,9 +217,13 @@ Asynchronous: a 453 GB load takes minutes, the HTTP call must not block.
 
 ### 6.4 Storage
 
-`~/.ripple/calibration.yaml`, mode 0600, **keyed by `node_id`** (the FA-21
-identity), not by host name — a node keeps its calibration when it is renamed or
-gets a new address.
+`~/.ripple/calibration.yaml`, mode 0600, **keyed by the machine identity** — the
+`owner_hash` oMLX reports on `GET /admin/api/device-info` (issue #284) — and not
+by host name: a node keeps its calibration when it is renamed or gets a new
+address. Every entry also carries the configured `host` it was measured for,
+because the hash belongs to a foreign product and may change: a *known* host's
+entries are carried to the new key when it does, and an unreadable `device-info`
+(401 after a key rotation) moves and deletes nothing.
 
 ```yaml
 version: 1
@@ -229,9 +233,10 @@ defaults:
     - {size_gb: 111.6, seconds: 24.7}
     - {size_gb: 453.6, seconds: 131.0}
 nodes:
-  22222222-2222-4222-8222-222222222222:
+  f63b5ad7a571566bf73946f9f192a66925af4d4331d725a152aa8abfada30e30:
     calibrated_at: '2026-11-15T07:20:00+01:00'
     calibrated_by: dashboard
+    host: alpha
     source: measured
     samples:
       - {model: 'Qwen3.8-Flash-Next-oQ4e-mtp', size_gb: 111.6, seconds: 24.7}
@@ -320,7 +325,9 @@ Request reason `degraded_host` when a degraded host was chosen — visible in
 10. Calibration measures from `loading_started_at`, not from the request start.
 11. Calibration unloads its models afterwards and reports evictions.
 12. Both endpoints require the admin key.
-13. `~/.ripple/calibration.yaml` is keyed by `node_id` and survives a rename.
+13. `~/.ripple/calibration.yaml` is keyed by the machine identity (`owner_hash`)
+    and survives a rename; a changed hash carries the entry, an unreadable
+    `device-info` carries and deletes nothing (issue #284).
 
 ## 11. Live verification
 

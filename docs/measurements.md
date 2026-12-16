@@ -95,6 +95,34 @@ Its share follows the request pattern, not the decode rate.
    from 1,5, `hosts[].weight` is a configuration value — no code change, one
    restart (FA-3).
 
+### Two rates, one weight — measured 13.12.2026
+
+The 3 : 2 above is a **decode** ratio. Prefill is a different ratio on the same
+pair of machines, and the difference is large enough to matter for work that is
+pure prefill — an embedding or a rerank. Measured directly at the backends, one
+node after the other, without RIPPLE in between (raw data: `kalibrierung.json`
+in the bench directory of the RAG project):
+
+| Work | alpha | beta | Ratio |
+|---|---|---|---|
+| Embedding prefill, batch 16 | **10 668 tok/s** | **2 721 tok/s** | 3.92 : 1 |
+| Embedding prefill, batch 64 | 8 851 | 2 836 | 3.12 : 1 |
+| Chat prefill (7 786 tokens) | 7 240 | 2 097 | 3.45 : 1 |
+| Chat decode (128 tokens) | 51.2 | 38.7 | 1.32 : 1 |
+
+Consequences — the reason RIPPLE carries two load keys next to the weight
+(`docs/load-keys.md`):
+
+1. **Prefill work belongs at 79.7 / 20.3**, decode work at **56.9 / 43.1**. One
+   weight cannot be both; 60 / 40 is only right for neither.
+2. **The prefill rate depends on the batch size** (3.92 : 1 at 16, 3.12 : 1 at
+   64), so it is a value the router re-reads, not a constant of the start-up.
+3. **24 h from the nodes' own counters** (`host_stats`, per minute
+   `prompt_tokens` / `prefill_seconds` / `completion_tokens` /
+   `generation_seconds`): PP 79 152 / 35 220 (2.25 : 1) and TG 50.9 / 41.2
+   (1.24 : 1). Lower than the bench, because real traffic mixes batch sizes —
+   which is why the number has to be recomputed and not written once.
+
 ### Reproducing
 
 ```bash
@@ -138,7 +166,10 @@ to ±1 tok/s across both runs.
 
 Decode is only half of the cost model. `placement.rebind` compares
 `gain = completion × (1/tg_own − 1/tg_target)` against
-`cost = prompt / pp_target`, so the prefill rate per host decides whether a move
+`cost = prompt_tokens / pp_tps(dst, prompt_tokens)`, where the price is read
+from the destination's measured prefill size curve at the prompt's own size
+(with the scalar/default/ledger/probe fallback chain; `proxy.py:3638-3675`,
+`placement.py:1080`), so the prefill rate per host decides whether a move
 pays off. Measured with random-word prompts (no prefix cache can serve them),
 `max_tokens: 1`, fixed overhead per host subtracted (0,11 s / 0,14 s), two
 repetitions each:
@@ -171,6 +202,48 @@ export OMLX_API_KEY=$(cat ~/.omlx/api_key.txt)
 ```
 
 Raw JSON: `tools/as6/results/prefill-<timestamp>.json`.
+
+### Prefill size curve, 15.12.2026 11:58–12:01 — `tools/prefill_bench.py`
+
+One scalar rate cannot price every prompt size. The 8k probe was pricing a
+135 621-token move at 2 038 tok/s (66.6 s on the M5) while the same move measured
+34.3 s cold; prefill rate grows with prompt size (fixed overhead amortises,
+batching kicks in), so the price needs the **size** it is judging. Measured with
+random cold prompts, overhead subtracted, one repetition per size, fleet idle,
+model `DeepSeek-V4.1-Flash-1214-oQ4e-mtp`; raw
+`tools/as6/results/prefill-20261215-120138.json`:
+
+| prompt | alpha | beta |
+|---|---|---|
+| ~2 000 tokens | 3 041,9 tok/s | 1 002,9 tok/s |
+| ~8 000 tokens | 3 688,6 tok/s | 1 108,1 tok/s |
+| ~24 000 tokens | 4 053,8 tok/s | 1 143,2 tok/s |
+| ~64 000 tokens | 4 110,5 tok/s | 1 119,7 tok/s |
+
+Cross-check in the same run: 135 117 tokens → 3 944,2 tok/s (34.26 s) on the M5,
+134 769 → 1 069,6 tok/s (126.0 s) on the M3. With the curve rule — rate held
+constant above the largest measured size, a dip repaired by a running maximum of
+the rate (the M3's 64k point dips to 1 119,7 and is repaired to 1 143,2) —
+135 000 tokens prices at 32.84 s on the M5 (−4.1 % against the measured 34.26 s)
+and 118.1 s on the M3 (−6.3 % against 126.0 s), inside the 10 % acceptance.
+
+**Contention caveat.** Earlier runs on the same day were up to 30 % slower:
+oMLX cuts its prefill chunk from 8192 to 2048 under concurrent load. A curve
+measured while the fleet is busy is not the same machine; measure on an idle
+fleet and do not mix numbers from a loaded one into the overlay. To hold the
+fleet quiet for a run, open the measurement window (#281): `ripple quiet open
+--minutes 30 --key bench --reason "prefill benchmark"` (or `POST /admin/quiet`)
+serves only the listed client keys, refuses everything else with `503`
+(`x-ripple-reason: quiet_window`) and ends by itself at the stored end time.
+
+Reproduce (the `--push` posts each host's curve to the running RIPPLE's admin
+API with `source: "calibration"`):
+
+```bash
+./.venv/bin/python tools/prefill_bench.py --config config.yaml \
+    --model DeepSeek-V4.1-Flash-1214-oQ4e-mtp --sizes 2000 8000 24000 64000 \
+    --reps 1 --push http://127.0.0.1:8010
+```
 
 ### Consequence for choose() — the prefill bias (implemented 14.11.2026)
 

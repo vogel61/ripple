@@ -3,6 +3,365 @@
 All notable changes to this project. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.7.0] - 2026-12-16
+
+### Added
+
+- **A utility model without a prefill rate is named, not silently priced by the weights.** An
+  embedding or a reranker is priced in `pp` — its target share is `pp_tps_i / Σ pp_tps` — and the
+  prefill tour skips every utility model by design (a rebind moves a thread and it has none), so
+  the only author that can produce the rate is the estimator, after
+  `placement.estimator.min_minutes` cold minutes of that model's traffic. Until then the share
+  falls back to the weight, and nothing said so. `ripple doctor` now has a `utility` line after
+  `prefill`: `WARN` naming the `<host>:<model>` pairs without a price, with the consequence (the
+  weight share until the estimator has N cold minutes, `source: estimated`; no tour visits a
+  utility model), `OK` when every utility model on two enabled hosts carries a price, `SKIP` when
+  no service answers to type the models (the same refusal to guess as `prefill`). One predicate,
+  `prefill_tour.unpriced_utility_pairs`, feeds the doctor line and `/healthz → calibration.utility`
+  (with `utility_minutes`), and the page shows an informational banner (new id
+  `banner.utility_rates`, English placeholder in the 14 untranslated catalogs) beside the chat
+  calibration banner — no button, nothing is sent (issue #300).
+
+- **The manual names the prefill tour, the estimator and the load keys.** §6.3 gained a
+  subsection on how a prefill rate comes about — `ripple calibrate --prefill` (one cold
+  16 000-token prompt per chat pair, `source: calibration`, run by `init`, `--no-tour` skips it,
+  utility models skipped by design), the estimator (pure-prefill minutes, p90, `min_minutes`,
+  every 300 s, `source: estimated`, skips named) and the share rule (`pp` for embedding/rerank,
+  `tg` for chat, `rate_i / Σ rate`, the weight as the fallback); §4.2 says where the scalar comes
+  from and points to `docs/load-keys.md`. The install guide's "The prefill tour" says that an
+  embedding or a reranker is not visited and is priced by the estimator from its own traffic
+  (issue #299).
+
+- **The rebind price reads the prompt's own size from a measured prefill curve.** A move was priced
+  `prompt_tokens / pp_tps` with one scalar rate, but prefill rate grows with prompt size: measured
+  on 2026-12-14, a 135 621-token move was priced with a 1 038-token probe rate of 2 038 tok/s
+  (66.6 s on the M5) while the same move measured 34.3 s cold. Each (host, model) can now carry a
+  measured **size curve** — 2k / 8k / 24k / 64k cold prompts from `tools/prefill_bench.py`, stored
+  in the runtime overlay as `load_keys.<host>.models.<model>.pp_curve` with its source mark
+  (`calibration` / `estimated` / `operator`). The price is interpolated linearly at the thread's
+  own `prompt_tokens`: clamped to the smallest rate below the smallest measured size, held constant
+  above the largest (so cost stays linear in tokens), a dip repaired by a running maximum of the
+  rate. The scalar `pp_tps`, configured `default_pp_tps`, ledger `cold_pp_tps` and the 8k probe stay
+  as the fallback chain for a pair without a curve, and the decision / `rebind` log line names the
+  source it used (`pp_source=curve`, `pp=curve`). The admin API accepts and reports `pp_curve`
+  (`POST/GET/DELETE /admin/nodes/{name}/load_keys`, `/healthz`), `tools/prefill_bench.py --push
+  URL` posts a measured curve, and the dashboard's pp tooltip names the curve when one exists
+  (issue #290).
+
+- **The admission cap comes from the node, not from a hand-written number.** `max_inflight: 8` in
+  `config.yaml` was right by accident: oMLX runs that limit itself and publishes it on
+  `GET /admin/api/global-settings` (`scheduler.max_concurrent_requests`, with
+  `embedding_batch_size` beside it, same Bearer key as `/v1/models`). Raised to 16, the written 8
+  threw half the machine away; lowered to 4, it overbooked the node and earned `503`s RIPPLE could
+  not classify, because it never knew the limit it was crossing. The number now belongs to the
+  **node**: `HostRuntime.max_inflight` resolves the operator's `max_inflight` (an explicit statement
+  about this machine, so it wins — 6 stays 6 against a node that says 16), else the node's
+  `scheduler.max_concurrent_requests`, else RIPPLE's default 8 for a node that says nothing (an
+  older oMLX without the route, a foreign backend, a timeout). The probe is one GET on the
+  **existing** tick — no second cycle, a two-second read budget, its own try block — so a change on
+  the node applies on the next probe instead of after a restart, and every failure is a missing
+  field, never a verdict: the last known number stands, so a transient timeout cannot re-open a node
+  that admits 4 to 8. `max_inflight` gained a "not set" state (`None`, what an absent or `null` key
+  means now) that is resolved in exactly one place and is therefore never read as `0` (a node that
+  takes nothing) or as unlimited; `ripple init` no longer writes the key at all. `/healthz` carries
+  the cap in effect plus `max_inflight_source` (`config` / `node` / `default`), because two nodes
+  showing 8 are not the same statement, and a `scheduler` block beside the hardware with
+  `embedding_batch_size` — the batch width the node's embedding engine takes in one pass, which a
+  client (the ingest, at 16 texts) has to stay under instead of guessing. `max_inflight_utility`
+  stays a budget of its own and follows whatever cap is in effect; `spill_threshold` and the thread
+  affinity are untouched — a threshold above the node's cap is reported once, never rewritten
+  (issue omlx-limits).
+
+- **The node card says what machine it is: chip, GPU cores, memory and the load rate.** Both Macs
+  answer `MacStudio-von-the operator.local` (alpha was cloned from beta), so "which node is this?"
+  was answered only by RIPPLE's own name, and nothing on the card said whether it is the M5 or the
+  M3. oMLX knows: `GET /admin/api/device-info` carries `chip_name`, `chip_variant`, `memory_gb`,
+  `gpu_cores` and `owner_hash`, and `GET /v1/models/status` carries
+  `load_seconds_per_gb_estimate` — the slope its own measurements produced. One line under the
+  card's head now shows chip and variant, GPU cores, memory and that slope as a rate (`1 ÷ seconds
+  per GB`, one decimal: 0.203 s/GB is 4.9 GB/s on the M5, 0.548 s/GB is 1.8 GB/s on the M3), with
+  the first eight characters of the `node_id` in front of it — the name does not identify a node,
+  the id does. Both are **new probes** and ride on the existing path (`_relearn()`: start-up and
+  the transition into a healthy verdict) plus a ten-minute interval, never on the 10 s tick, with a
+  two-second read budget; every failure is a **missing field**, not a verdict — an older oMLX
+  without the admin route, a 401 and a timeout each leave `—` on the card and the host as healthy
+  as it was. A missing value is never a `0`: `0 GB RAM` would be a measurement nobody made, and
+  `0 GB/s` would read as an infinitely slow node. `/healthz → hosts[].hardware` carries the same
+  figures per node, `owner_hash` included — it is not shown, but a changed hash under an unchanged
+  name is the only trace a hardware swap leaves. The card keeps its grid: the machine is one line
+  of text beside the existing cells, not a sixth one (issue hw-card).
+- **The two load keys now derive themselves from the fleet's own counters.** `pp_tps` and `tg_tps`
+  were measurements the operator had to take by hand — and a measurement taken once is wrong as soon
+  as a node joins, a model switches, or the batch sizes of the day move. `ripple/estimator.py` reads
+  `host_stats` on a timer (`placement.estimator`, 5 min) and writes both rates through
+  `set_load_keys(..., auto=True)`; the next placement already uses them, no restart and no button.
+  Four things make the number honest, and each is a way to get a plausible-looking rate that is
+  wrong. **(1) A quantile, not a sum:** `prefill_seconds` contains the node's queue, so summing over
+  a day prices the *busy* node down — the node that does more work — and the error feeds back, since
+  a node that looks slow gets less traffic and looks slower still. The rate is p90 of the per-minute
+  rates, the least-stalled minutes (measured over a day of real traffic: sum 2.25 : 1, p90 2.14 : 1
+  between the two nodes). **(2) No value without a sample:** minutes under 256 prompt tokens or 32
+  completion tokens are dropped, and a pair with fewer than `min_minutes` (5) usable minutes keeps
+  the share its weight says (`Config._split_share`) instead of a number invented from three minutes
+  — the second half of the anti-feedback rule. **(3) Per (node, model):** the ledger grew a fourth
+  dimension (`HostCounters.models_m` / `models_h`, charged from the *same* delta as the node row), so
+  a model switch has its own rate from the first request and an old model cannot colour a new one's
+  for 24 h; a file written before the section existed still loads, no warning, no version bump.
+  **(4) The operator wins:** a rate set by hand — admin POST without `auto`, a line in `config.yaml`,
+  a hand edit of the overlay — is `source: operator` and is never overwritten; the estimator marks
+  its own values `estimated` in `runtime.yaml` (`load_keys.<host>.models.<model>.source`), so a
+  restart does not turn its own number into the operator's and freeze it. The overlay is rewritten
+  at most hourly or when a rate moved by more than 10 % (`persist: false` in between), and
+  `/healthz → threads.load_keys` now carries `source`, `estimates` (rate, minutes, source per model,
+  node and currency) and `estimator` (enabled, interval, window, `last_run_at`, `last_write_at`), so
+  a silent estimator is visible instead of looking like a rate that did not move.
+
+- **An embedding is pure prefill, so its runtime is its prefill time.** The embedding backend answers
+  plain usage — `{"prompt_tokens": 56, "total_tokens": 56}` — and no `prompt_eval_duration`, so the
+  ledger held the tokens and no seconds: 17.8 M embedding tokens against 0.0 prefill seconds, and
+  the prefill rate derived from that pair is a division by zero. The proxy knows both ends of the
+  request, so it uses the wall clock from dispatch to last byte as the prefill time when the backend
+  reported none (`Ripple._prefill_from_clock`), and 0 s of generation. Only for prefill-only work
+  (embedding, rerank) and only when nothing was reported: a real `prompt_eval_duration` always wins,
+  and a chat turn whose split is missing stays `requests_without_usage` — unknown is a statement, a
+  guess is not.
+
+- **A measurement window: serve only the listed client keys, and end by itself.** A load benchmark of
+  the embedding path could not tell its own requests from another operator's — the measurement
+  contained work nobody asked for, and the other operator got a slow answer for a reason he could not
+  see. Node maintenance is the wrong tool (it takes the node out of the pool and blocks our own load
+  generator with it), so the window is the opposite: `POST /admin/quiet {"minutes": 30, "keys":
+  ["bench"], "reason": "embedding benchmark"}` answers with the effective end time, and while it is
+  open a request whose client key is not listed is refused at once with `503`,
+  `x-ripple-reason: quiet_window` and `Retry-After` in remaining seconds. `DELETE /admin/quiet` ends
+  it early. The return path is the whole feature, because the failure mode is the maintenance
+  incident of 06.12.2026 — state that outlives the process which set it: the window is an **end
+  timestamp** in `~/.ripple/quiet.yaml` (`placement.quiet_file`), the check is `now < until` on the
+  request, an unreadable or expired file means "no window" and never "window forever", and nothing
+  has to run in a `finally` for it to expire. A window longer than `placement.quiet_max_minutes`
+  (240 by default), an empty key list and a name the key store does not know are refused at
+  creation, and so is a window on an instance with `auth.enabled: false` (there would be no key to
+  serve). Admin endpoints, `/healthz`, the dashboard, `/v1/models` and loopback traffic are never
+  affected, so the window cannot lock the operator out of his own instance. `/healthz → quiet`
+  carries `open`, `until`, `seconds_left`, `minutes_left`, `keys`, `reason`, `since`, `by` and
+  `refused`, and `ripple doctor` reports an open window with its remaining time (issue #281).
+
+### Changed
+
+- **The prefill probe measures at 8 000 tokens, not at 1 000 — and it sizes its own prompt from a
+  measured ratio.** A move is priced `prompt_tokens / pp_tps` with prompts around 135 000 tokens, and
+  the probe measured 1 038: on the same M5 in the same hour that was 2 038 tok/s against 4 404 at
+  8 052 (`tools/prefill_bench.py`), so every move was priced about twice too high, in the direction
+  that refuses work. `PP_PROBE_TOKENS = 8000` (the size the bench reports, ~1.8 s of prefill on an M5
+  and ~7.3 s on an M3, well inside `PROBE_TIMEOUT_SECONDS = 60`), with 5 000 as the floor below which
+  the fixed cost of the request still shows in the rate. The word count that produces it is no longer
+  a belief: the docstring's "roughly 1.3 tokens each" was false by a factor of two on these tokenizers
+  (409 words → 1 038 tokens, i.e. 2.54), so `PP_PROBE_TOKENS_PER_WORD` is only the first guess and
+  `_record_pp_probe` keeps `prompt_tokens / words` from the probe it just filed — the next prompt is
+  sized by that measurement. The `pp_probe` line still names the size it measured (`prompt_tokens=`,
+  now with `words=` beside it), so a probe that comes back too small stays visible in the log instead
+  of silently pricing a 135k move. Cooldown and cadence untouched; the size curve of issue #290 is a
+  later wave.
+
+- **The node identity no longer depends on the cluster feature: `owner_hash` is the machine.** The
+  cluster feature was switched off on both nodes on 2026-12-14 (it burned ~26 % of a core idle), and
+  `GET /api/cluster/node_id` — the route `OmlxBackend.identity()` read — went to 404 on both. Every
+  host then reported no identity, `capabilities.identity` was empty and the page said "the address
+  counts as identity (RB-9 violated)" — for two machines that were born as clones, with one mDNS name
+  and overlapping address aliases. The identity is now the `owner_hash` from
+  `GET /admin/api/device-info` (same Bearer key as `/v1/models`; `hardware()` already parsed that
+  answer), an oMLX-computed fingerprint of IOPlatformUUID, chip, GPU cores and memory: no version, no
+  install id, stable across restarts and updates, measured distinct on both nodes
+  (`f63b5ad7…` M5, `231f4588…` M3). The two concepts stay apart, because collapsing them would break
+  every host that declares a `node_id:`: `identity()` still answers the cluster id and still feeds
+  `node_id_seen`, the `identity_mismatch` check and the coordinator choice, while the new
+  `HostRuntime.identity_seen` (`/healthz → hosts[].identity_seen`) carries the machine and is what
+  RB-9 and the FA-21 calibration key are built on. A declared `node_id:` that can no longer be
+  verified (the route is gone) no longer takes the host out of the fleet — a *wrong* id still does —
+  because the declaration is a claim and the machine identity is the evidence. Three guards keep a
+  changed hash from silently orphaning a measured curve: every calibration entry now stores the
+  configured `host` beside its samples, a known host's entries are carried to the new key (merged,
+  never overwritten) and the event is logged; two hosts reporting one hash is a fleet warning, not
+  silence; and an unreadable `device-info` (a 401 after a key rotation) is "unknown", not "a
+  different machine" — nothing is moved and nothing is deleted, and the curve is still found by the
+  host association. `version()` is untouched and stays unknown, because the cluster route was its
+  only source (issue #284).
+
+### Fixed
+
+- **README: what success looks like after `ripple doctor` and `ripple init`, and the way in for an
+  agent.** The Installation section listed the commands and stopped: a fresh installer had to open
+  `docs/install.md` §4 to learn that `doctor` ends with `Result: OK — warnings only, nothing is
+  broken.` (exit 0, a WARN line is something to know, not a failure), that `init` runs the prefill
+  tour by default (one cold 16 000-token prompt per chat model on two or more nodes, `pp_tps` with
+  `source: calibration`, `--no-tour` skips it) and that the proxy answers on the configured port
+  afterwards. The README now says all three, and names `AGENTS.md` for agents (issue #307).
+
+- **`ripple init` no longer dies on Python 3.9 at the prefill-tour step.** `ripple/prefill_tour.py`'s
+  module-level type aliases (`Send`, `Record`) used `X | None` (PEP 604, 3.10+) and were evaluated at
+  import; on 3.9 `init` wrote config and keys and then crashed with `TypeError: unsupported operand
+  type(s) for |: 'types.GenericAlias' and 'NoneType'`, before the configuration check and the test
+  request. The aliases are `Optional[...]` now, the `install_tour` import sits inside the tour step's
+  `try` (an import failure is the step's WARN, not a crash), and `tests/test_py39.py` scans every
+  module for `|` in import-time expressions — not only route annotations (issue #306).
+
+- **`ripple init --home-dir` now writes `placement.quiet_file` and `placement.curve_file` under that
+  home** — it wrote every other store there, these two stayed at `~/.ripple/quiet.yaml` and
+  `~/.ripple/curve.json`. A fresh install under `--home-dir` read the production instance's quiet
+  window and wrote its decode sweep into the production's curve file, where the next save of the
+  production instance dropped it again (issue #302).
+
+- **`ripple calibrate --curve` no longer treats a `markitdown` converter as a chat candidate.** The
+  sweep's filter (`not is_utility_type(...)`) let a converter through: 4
+  `calibration_curve_level_skipped … reason=no sample` WARNs per node and a misleading `models` list.
+  The filter is the tour's `has_prefill` classifier (`llm`/`vlm`, an empty type still counts as chat)
+  (issue #303).
+
+- **`ripple calibrate --load` finishes on a node whose largest model fills it.** The job loaded the
+  largest candidate first and kept it loaded while it tried the next; on a 512 GB node the 453 GB
+  model left no room, both remaining candidates were refused and the job failed with `only 1 load(s)
+  could be measured; a curve needs two`. Each measured model is now unloaded before the next load —
+  every load starts from the same residency (issue #304).
+
+- **Docs: the allow-list default is every offered model since #193** — `docs/install.md` §3.1 (sample
+  transcript and the "Name, weight, models" paragraph), `docs/install-de.md` and `docs/manual-en.md`
+  still described the chat-capable default (`empty = the chat-capable ones`, `all = every model`).
+  They now show the current prompt (`empty = every model the node offers`, `all` = leave the list
+  open) and the current allow-list sentence; the admin-key footnote names `secrets.yaml`
+  (issue #305).
+
+- **`ripple doctor`'s completion probe no longer picks `models[0]` and so asks for a cold load
+  nobody wanted.** `/v1/models` is sorted and lists everything a healthy node offers and the policy
+  permits, cold loads included; its first entry on this fleet was a runtime-approved
+  `…1017-Uncensored-oQ4e-mtp` that is not loaded and cannot be (`needs memory that is held by a
+  locked model`), so the probe's single chat completion ended in a 503 and doctor reported `FAILED`
+  for a model it was never asked to use. The probe now chooses from `/healthz → models[]`: a chat
+  model some node holds now (`routable`) first — no load at all —, else a **locked** chat model (its
+  load is wanted anyway), else the first chat model `/v1/models` names; utility models (embedding,
+  reranker) are never candidates, and a fleet with no chat model, or one where every chat model is
+  `blocked`, gets a sentence instead of an unrelated 503 (issue #301).
+
+- **The estimator can price an embedding: a pure-prefill minute without `cached_tokens` counts as cold.**
+  Embedding and rerank endpoints report no cache counters, so their minute rows never carry
+  `cached_tokens`; the #289 rule skipped every one of them and `minute_rates(..., cold_only=True)`
+  could never produce a `pp` rate for a utility model — after the laser ingest the estimator wrote
+  nothing for `Qwen3-Embedding-4B-4bit-DWQ` (`skipped {"no_sample": 6, ...}`) and the target share
+  stayed on the weights (M5 3.0 : M3 2.0 = 60:40) instead of the measured ratio. A minute that is
+  pure prefill (`tokens == "prompt_tokens"`, no `completion_tokens`) now reads an absent
+  `cached_tokens` as cold — the field cannot exist on that endpoint, the same reading
+  `is_cold_prompt` gives a live observation — while chat minutes without the field keep the #289
+  rule and are still skipped. From the 15:00 ingest ledger this prices M5 ~6 900 and M3 ~1 380
+  tok/s, and `target_share(host, "pp", model)` follows the rate ratio instead of the weights
+  (issue #298).
+
+- **`ripple doctor`'s name column overflowed and its §4 sample was stale.** `calibration` (11
+  characters) was wider than `_NAME_WIDTH = 10`, so its line started its description one column
+  late; the check is now `prefill` (7 characters), which also says what it is about (the prefill
+  price, not the load/decode calibration file). `policy-seed` (11) is `policy` for the same reason.
+  The sample output in `install.md` §4 and its German mirror now carries the real 18-check output
+  of a single-node install — including `quiet`, `prefill`, `seed` and `policy` — and the check
+  table lists every row (issue #295).
+
+- **`ripple doctor` asked an embedding for a prefill price.** The `calibration` line (#292) treated
+  every pair named in `config.yaml` as a chat model, because `_DeclaredHost.model_type()` answered
+  `""` — "the file names models, it does not type them" — and `utility.is_utility_type("")` is
+  `False` by design. Measured on production 2026-12-14, the WARN named
+  `beta:Qwen3-Embedding-4B-4bit-DWQ`, `alpha:Qwen3-Embedding-4B-4bit-DWQ` and both
+  `Qwen3-Reranker-4B-mxfp8` pairs: a rebind moves a *thread*, and those engines have none. The type
+  now comes from the one place that has it — the port line's own `/healthz` payload, whose
+  `models[].hosts[].type` is read once and passed to the check — and is judged by the classifier the
+  dispatcher and the dashboard banner already use, so doctor and the banner cannot disagree about
+  what a pair is. With no service answering there is no type to read, so the line is a `SKIP` that
+  says why ("the configuration does not type models, and no service is running to ask") instead of a
+  WARN naming pairs it cannot judge; doctor still needs no service to run. The non-resident pairs
+  stay in the list — a pair without a price is still a pair without a price — and the line now names
+  which of them need a load first, the reason the banner leaves them out (issue #294).
+
+- **A ledger minute written before `cached_tokens` existed was read as a cold minute, so the filter
+  from #285 passed everything it was built to remove.** `host_stats.is_cold_prompt` answers "cold"
+  for an absent `cached_tokens`, and for the caller it was written for that is right:
+  `proxy.cold_pp_tps` reads a live observation, and a server that reports no cache evaluates the
+  whole prompt, so its rate *is* the cold rate. A **ledger** minute without the field is a different
+  statement — it predates the counter — and the estimator read it as cold too. Measured on the live
+  ledger right after #285 (`f95b76b`): M5 showed 117 usable minutes, cold=117, warm=0, p90 260 489
+  tok/s; M3 35 minutes, cold=35, p90 85 881. The estimator re-persisted 260 177.958 within five
+  minutes of the restart. `minute_rates(cold_only=True)` now requires the row to state the field
+  (`"cached_tokens" in row`) and skips it otherwise; `is_cold_prompt`, `COLD_PP_CACHE_RATIO`,
+  `COLD_PP_MIN_TOKENS` and `proxy._cold_pp` are untouched, because the live path still needs
+  "absent = cold". The intended outcome is the one the docstring already promised: the `pp` estimate
+  answers `no_sample` on the current ledger until enough **new** cold minutes exist, the pair keeps
+  the operator value or none, and placement falls back to `hosts[].pp_tps` or the weight. A foreign
+  backend that never reports the field gets no ledger-derived `pp`; the operator value and the
+  rebind path still work (issue #289).
+
+- **The load key priced cache hits as capacity, so `pp_tps` came out at 265 804 tok/s.** The
+  estimator takes a p90 of the per-minute `prompt_tokens / prefill_seconds`, and oMLX reports the
+  prompt in full but `prompt_eval_duration` only for the part it actually evaluated: a chat minute
+  with prefix-cache hits divided a whole prompt by a fraction of its prefill. One real ledger minute
+  on M5 (514 111 prompt tokens, 1.52 s) read 338 000 tok/s against the 3 900 the machine does, and
+  `source: estimated` persisted 265 804.83 (M5) and 16 490.116 (M3) against 3 900 / 2 097 measured.
+  A minute now only counts when its `cached_tokens` is ~0 — the rule RIPPLE already prices a cold
+  prefill with (`proxy.cold_pp_tps`, #98) — and it is **one definition**: `COLD_PP_CACHE_RATIO`
+  (0.02), `COLD_PP_MIN_TOKENS` (256) and `is_cold_prompt()` moved from `proxy.py` into
+  `ripple/host_stats.py`, which both sides reach (`proxy` imports `estimator`, so the estimator
+  cannot import `proxy`). The ledger carries `cached_tokens` per host, per model and per minute —
+  read from `usage.prompt_tokens_details.cached_tokens` and the top-level shape — and a
+  `host_stats.json` written before the field existed loads as 0 with no warning and no version bump.
+  The throughput bound for prefill-only minutes stays: that one is about the queue, not the cache.
+  The consequence is written down where the number is made: cold minutes are rare on this fleet, so
+  `no_sample` is the normal outcome for hours and the pair keeps the operator's value or none — never
+  a value invented to fill the gap (issue #285).
+
+- **Embeddings and reranks were invisible to the placement rule, so a bulk ingest pinned itself to one
+  node.** `_deficit()` counted a node's load as `max(weighted_slots + ephemeral, inflight)` — and
+  `inflight` counts chat. A utility request increments `inflight_utility` instead, which the rule never
+  read, so for every embedding both nodes looked idle, the deficit scores came out equal, and the
+  tie-break `-c.host.cfg.weight` sent the whole run to the heavier machine until its budget was spent.
+  Measured on a real ingest: 573 of 573 requests on alpha, beta idle for 535 s at weight 2 of 5;
+  the only mechanism that ever moved utility traffic was `max_inflight_utility`. The two counters are
+  disjoint (a utility request is deliberately not ephemeral), so the load term is their sum — the node's
+  real concurrency — with the `+1.0` cap on the claim unchanged. A chat turn is now also placed away
+  from a node that is embedding, and vice versa: the GPU is shared, which is what the docstring always
+  said (issue #282).
+
+- **The documentation matches the code again — a full audit against every change since 0.6.1
+  (issues #310–#313).** `docs/manual-en.md` and `docs/glossary.json` (mirrored into §10, four new
+  terms: load key/prefill price, measurement window, hardware line, owner hash) now carry the
+  measurement window and `ripple quiet`, the node-supplied `max_inflight` cap and `scheduler`, the
+  machine line with its cache, `owner_hash` as the machine identity, the calibration offer with its
+  decline endpoints and banner, the utility rate line and banner, the model row's PP column with
+  warm TTFT, the shared `inflight + inflight_utility` load term, the estimator's ×2 step clamp, the
+  probe sizing and the curve's dip repair — plus corrected target-share, 503 and banner sentences
+  and two wrong § references. `docs/load-keys.md` gained `pp_curve`, the third `source`
+  (`calibration`) and the missing estimator fields; `docs/measurements.md`, `docs/routing-state.md`,
+  `docs/concurrency.md`, `docs/requirements.md`, `docs/utility-models-plan.md` and
+  `docs/dashboard-design.md` no longer describe the old price chain, the `node_id` identity, the
+  removed migration banner or five tabs; `docs/loading-state-contract.md` carries an erratum.
+  `docs/install.md`, `docs/install-de.md`, README, AGENTS.md and CONTRIBUTING.md name `ripple quiet`
+  and `ripple calibrate`, the `utility` doctor line (19 checks, not 18), `--no-tour`, the 8 000-token
+  probe, `secrets.yaml#admin` and the `--url` derivation. The 22 new sentence ids added since 0.6.1
+  are translated in all 14 catalogs, `tip.node_id` / the `max_inflight` help texts are corrected for
+  `owner_hash` and the node-sourced cap, and the calibration/utility banner variants have CSS.
+
+- **A rerank's tokens are priced now — oMLX reports them in `total_tokens` only.** `/v1/rerank`
+  answers `usage: {"total_tokens": 164}`: no `prompt_tokens`, no durations. `work_delta()` read
+  `prompt_tokens`, so every rerank landed as `requests_without_usage` (the live ledger: 105
+  requests, 0 tokens, 0 seconds) and the estimator could never price a reranker — the utility
+  share stayed on the weight for ever. `_prefill_from_clock` now fills `prompt_tokens` from
+  `total_tokens` for prefill-only work (embedding, rerank) when the backend named none, and takes
+  the prefill seconds from the request's own wall clock as it already did for an embedding; a
+  chat turn with the same usage shape stays `requests_without_usage` (issue #308).
+
+- **The Σ tok/s cell is the cluster's parallel throughput again, not the sum of per-thread
+  rates.** `capacityOf()` summed `models[].hosts[].tg_tps` — the per-request decode EMA, which
+  falls as streams run in parallel, so 58.1 stood where the two node cards read 83.4 and 61.6
+  (n = 3 and 2). The cell now sums the same number the distribution prints as `tok/s now`
+  (`hosts[].series[].total`, n × per_thread, current bucket): a host without a sample is left
+  out, n = 0 contributes 0.0, no host with a number is `—`. `tg_tps` stays where it is (the model
+  cell's `tok/s`, the distribution's ÷ n) — the rate one thread gets on a node, good for
+  calibration, not a capacity marker. Manual, glossary (16 files), `dashboard-design.md` and the
+  tooltip follow (issue #309).
+
 ## [0.6.1] - 2026-12-13
 
 ### Changed

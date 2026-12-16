@@ -19,6 +19,11 @@ One maintainer, one live deployment, MIT. There is no team to absorb a broad ref
 ```bash
 python3 -m venv .venv
 ./.venv/bin/python -m pip install .          # `pip install .`, not `-e` (see README)
+./.venv/bin/python -m ripple discover        # which oMLX nodes are there?
+./.venv/bin/python -m ripple init            # write config.yaml and keys
+./.venv/bin/python -m ripple doctor          # check the installation
+./.venv/bin/python -m ripple calibrate --prefill   # price moves (prefill tour; --curve the decode sweep)
+./.venv/bin/python -m ripple quiet           # measurement window status (open|close)
 ./.venv/bin/python -m ripple --config config.yaml --check   # validate a config, no server
 ./.venv/bin/python -m ripple --config config.yaml           # the proxy itself
 ```

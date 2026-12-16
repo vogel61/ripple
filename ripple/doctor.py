@@ -49,13 +49,18 @@ import httpx
 from . import __version__
 from .backends import (Backend, Health, ModelInfo, OmlxBackend,
                        OpenAICompatibleBackend)
-from .config import (Config, ConfigError, HostConfig, default_config_path,
-                     empty_env_warning, load_config)
+from .config import (Config, ConfigError, FleetOverlay, HostConfig,
+                     default_config_path, empty_env_warning, load_config,
+                     load_overlay, parse_pp_curve)
 from .curve import CurveStore, seed_report
 from .hosts import ordered_addresses
 from .keys import KeyStore, KeyStoreError
 from .model_policy import load as load_model_policy
+from .prefill_tour import (CALIBRATION_CONSEQUENCE, unpriced_pairs,
+                           unpriced_utility_pairs)
+from .quiet import load as load_quiet
 from .sites import is_local_address, network_summary
+from .utility import is_utility_type
 
 # The floor measured on the cold-start machine (Python 3.9.6: every module
 # imports). Deliberately a constant and not read from `pyproject.toml`: a bundle
@@ -425,7 +430,7 @@ def _check_policy_seed(cfg: Config) -> Check:
         "in_force": "store",
     }
     if not approved and not denied:
-        return Check("policy-seed", OK,
+        return Check("policy", OK,
                      "the store and `hosts[].models` agree — no rule contradicts "
                      "the seed", detail)
     parts: list[str] = []
@@ -439,7 +444,7 @@ def _check_policy_seed(cfg: Config) -> Check:
         parts.append(f"{len(denied)} model(s) the seed names but the store marks "
                      f"`unlisted` ({pairs}{' …' if len(denied) > 3 else ''})")
     return Check(
-        "policy-seed", WARN,
+        "policy", WARN,
         "; ".join(parts) + ". The store wins — the seed applies only where no "
         "rule exists. `DELETE /admin/nodes/<node>/models/<model>` drops a rule "
         "and hands the pair back to `hosts[].models`", detail)
@@ -530,6 +535,334 @@ def _check_rebind(cfg: Config) -> Check:
                  "no node has a configured prefill rate — the first move probes "
                  "one (~2 s) and says `measuring` until it has the number",
                  {"unpriced": unpriced})
+
+
+# ---------------------------------------------------------------------------
+# 2c. The prefill calibration (issues #292, #294)
+# ---------------------------------------------------------------------------
+class _NodeWords:
+    """What the running fleet says each (node, model) is — issue #294.
+
+    A model's type exists nowhere else: `hosts[].models` names a model and never
+    types it, and a type is the node's own claim (`/healthz → models[].hosts[].type`,
+    issue #193). Holding it as the service said it — no defaulting, no guessing —
+    is what lets the prefill check use `utility.is_utility_type`, the same
+    classifier the dispatcher and the dashboard banner use, instead of a second
+    opinion that could disagree with them.
+    """
+
+    def __init__(self, rows: Dict[str, Dict[str, Dict[str, Any]]],
+                 models: Optional[Dict[str, Dict[str, Any]]] = None) -> None:
+        self.rows = rows
+        # The model-level rows `/healthz → models[]` carries, keyed by id: the
+        # completion probe picks from them (issue #301) — the same payload the
+        # types come from, so there is no second reader to disagree with it.
+        self.models = models or {}
+
+    def type_of(self, host: str, model: str) -> str:
+        """The node's word, or `""` when it was never asked or did not say."""
+        return str(((self.rows.get(host) or {}).get(model) or {}).get("type") or "")
+
+    @property
+    def untyped(self) -> bool:
+        """The service answered and typed nothing — no fact to judge a pair with.
+
+        True when `/healthz` lists no model, and true when it lists models but
+        labels none of them: a proxy that has just started has not probed its
+        nodes, and an oMLX that never reports `model_type` never will. Either
+        way doctor is in the same position as with no service at all — it would
+        have to read every `""` as "chat", which is the bug (#294).
+        """
+        return not any(entry.get("type")
+                       for row in self.rows.values() for entry in row.values())
+
+    def resident(self, host: str, model: str) -> Optional[bool]:
+        """Whether the node holds the model now; `None` when it said nothing."""
+        entry = (self.rows.get(host) or {}).get(model)
+        return None if entry is None else bool(entry.get("loaded"))
+
+    def model_type(self, model: str) -> str:
+        """The fleet's word for a model's type, or `\"\"` when nobody said."""
+        entry = self.models.get(model) or {}
+        if entry.get("type"):
+            return str(entry["type"])
+        for host_row in entry.get("hosts") or []:
+            if host_row.get("type"):
+                return str(host_row["type"])
+        return ""
+
+    def model_routable(self, model: str) -> bool:
+        """Whether any node holds the model now — a probe costs no load."""
+        entry = self.models.get(model) or {}
+        return bool(entry.get("routable")
+                    or any(h.get("routable") for h in entry.get("hosts") or []))
+
+    def model_locked(self, model: str) -> bool:
+        """Whether the model is locked, at model level or on any host."""
+        entry = self.models.get(model) or {}
+        return bool(entry.get("lock")
+                    or any(h.get("lock") for h in entry.get("hosts") or []))
+
+    def model_blocked(self, model: str) -> bool:
+        """Whether `/healthz` marks the model `blocked` — no node can load it."""
+        return (self.models.get(model) or {}).get("level") == "blocked"
+
+
+def _node_words(payload: Any) -> Optional[_NodeWords]:
+    """Read `/healthz → models[].hosts[]` into a `_NodeWords`; `None` if absent.
+
+    A payload with no model rows is still an *answer* (`_NodeWords({})`): the
+    difference between "nobody to ask" and "asked, and the fleet lists nothing"
+    is exactly the difference between a SKIP and a real check, so the two are
+    never folded together.
+    """
+    if not isinstance(payload, dict):
+        return None
+    rows = payload.get("models")
+    if not isinstance(rows, list):
+        return None
+    words: Dict[str, Dict[str, Dict[str, Any]]] = {}
+    models: Dict[str, Dict[str, Any]] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        model = str(row.get("id") or "")
+        if not model:
+            continue
+        host_rows: List[Dict[str, Any]] = []
+        for host_row in row.get("hosts") or []:
+            if not isinstance(host_row, dict):
+                continue
+            name = str(host_row.get("host") or "")
+            if not name:
+                continue
+            entry = {
+                "type": str(host_row.get("type") or ""),
+                "loaded": bool(host_row.get("loaded")),
+                "lock": bool(host_row.get("lock")),
+                "routable": bool(host_row.get("routable")),
+            }
+            words.setdefault(name, {})[model] = {
+                "type": entry["type"], "loaded": entry["loaded"],
+            }
+            host_rows.append({"host": name, **entry})
+        models[model] = {
+            "type": str(row.get("type") or ""),
+            "lock": bool(row.get("lock")),
+            "routable": bool(row.get("routable")),
+            "level": str(row.get("level") or ""),
+            "hosts": host_rows,
+        }
+    return _NodeWords(words, models)
+
+
+class _DeclaredHost:
+    """One configured node as `unpriced_pairs` reads it — the file, plus the node.
+
+    What the operator declared (`hosts[].models`) is what makes a model a pair:
+    two enabled nodes naming it. What the file cannot say is a model's *type*,
+    so the running fleet is asked once (`_NodeWords`, issue #294) and its answer
+    is passed through untouched. With no service, `words` is `None` and
+    `model_type` is `""` — "the node did not say", which `is_utility_type` reads
+    as not-utility by design; that is why the check SKIPs in that case instead
+    of warning about pairs it cannot judge.
+    """
+
+    def __init__(self, cfg: HostConfig, words: Optional[_NodeWords] = None) -> None:
+        self.cfg = cfg
+        self.words = words
+        self.resolved_address = cfg.addresses[0] if cfg.addresses else None
+        # `loaded=True` for every declared model on purpose: `unpriced_pairs`
+        # drops a pair a tour would have to load first (the banner offers only
+        # what a tour would do now), and doctor's job is the opposite — keep
+        # listing every pair, resident or not, and say which need a load
+        # (`_NodeWords.resident`, read beside the list and never as a filter).
+        self.models = {model: ModelInfo(id=model, loaded=True)
+                       for model in cfg.models}
+
+    def model_type(self, model: str) -> str:
+        return "" if self.words is None else self.words.type_of(self.cfg.name, model)
+
+
+def _pair_price(cfg: Config, overlay: FleetOverlay, host: HostConfig,
+                model: str) -> float | None:
+    """This pair's prefill price as a start would see it, or `None`.
+
+    Three sources, in the order `_pp_price` reads them: the **runtime overlay**
+    (where the tour and the estimator write) — the measured size curve or the
+    scalar rate — and then `config.yaml`. Doctor loads
+    the configuration with `load_config`, which deliberately does not merge the
+    overlay (`Ripple.__init__` does that), so the file has to be read here or the
+    check would call every calibrated pair unpriced.
+    """
+    entry = overlay.load_keys.get(host.name) or {}
+    model_entry = (entry.get("models") or {}).get(model) or {}
+    own = model_entry.get("pp_tps")
+    if own and float(own) > 0:
+        return float(own)
+    # A measured prefill size curve prices every prompt size (issue #290), so
+    # the pair has a price even without the scalar rate.
+    curve = model_entry.get("pp_curve")
+    if isinstance(curve, dict) and curve:
+        try:
+            parsed = parse_pp_curve(curve, f"load_keys.{host.name}.models.{model}.pp_curve")
+        except ConfigError:  # an invalid curve is not a price
+            parsed = {}
+        if parsed:
+            return float(next(iter(parsed.values())))
+    node = entry.get("pp_tps")
+    if node and float(node) > 0:
+        return float(node)
+    return cfg.load_key_rate(host, "pp", model)
+
+
+def _check_calibration(cfg: Config, overlay: FleetOverlay,
+                       words: Optional[_NodeWords] = None) -> Check:
+    """Which (node, model) pairs have no prefill price — a WARN (issues #292, #294).
+
+    The offer's own sentence, and the same definition the dashboard banner uses
+    (`prefill_tour.unpriced_pairs`): a chat model on two enabled nodes without a
+    price is a pair that can move and cannot be priced. A decline silences the
+    banner and **not** this line — the pair still has no price, and doctor is the
+    place that says so.
+
+    A pair is only a pair if its model is chat work, and *that* is not in the
+    configuration: `hosts[].models` names a model and never types it. So the
+    type comes from the running fleet (`words`, `/healthz → models[].type`,
+    issue #294) and is judged by `utility.is_utility_type` — the classifier the
+    dispatcher and the banner use, so the two cannot disagree about what a pair
+    is. They may disagree about *residency*, and each says so: the banner offers
+    only what a tour would measure now, while this line keeps every pair and
+    names the ones that need a load first.
+
+    `SKIP` when the configuration cannot answer it (fewer than two enabled
+    nodes, or no model declared on two of them), and when no service is running
+    to ask for the types — a WARN that named an embedding as an unpriced chat
+    model was the bug (#294). `OK` when every pair is priced; `WARN` otherwise,
+    with `CALIBRATION_CONSEQUENCE` quoted verbatim.
+    """
+    hosts = [_DeclaredHost(host, words) for host in cfg.hosts if host.enabled]
+    if len(hosts) < 2:
+        return Check("prefill", SKIP,
+                     "one enabled node — a move needs a destination, so no pair "
+                     "has a price to lose")
+    if words is None:
+        # No service answered. `model_type` would be "" for every model, and ""
+        # is "the node did not say" — not a classification — so every pair would
+        # be treated as chat, including the embeddings and rerankers that have
+        # no thread to move and no prefill to price. Naming those was the bug;
+        # a guess is worse than a sentence that says why doctor cannot answer.
+        return Check("prefill", SKIP,
+                     "the configuration does not type models, and no service is "
+                     "running to ask — a pair is only a pair if its model is "
+                     "chat work, and doctor will not guess that about an "
+                     "embedding or a reranker")
+    if words.untyped:
+        # A service answered but typed nothing: `/healthz` carries no model at
+        # all (a proxy that has just started has not probed its nodes), or it
+        # carries them with an empty `type`. Same missing fact as above, said
+        # with the one that differs — and the same refusal to guess.
+        return Check("prefill", SKIP,
+                     "the configuration does not type models, and the service "
+                     "reports no type for any model — `/healthz → models[].type` "
+                     "is empty, so doctor cannot tell a chat model from an "
+                     "embedding or a reranker")
+    priced = lambda host, model: _pair_price(cfg, overlay, host.cfg, model) is not None
+    # The pairs that exist, before the decline filter: a declined pair still has
+    # no price, and this line is where that stays visible.
+    unpriced = unpriced_pairs(hosts, priced=priced)
+    if not unpriced:
+        if not any(priced(host, model)
+                   for host in hosts for model in host.cfg.models):
+            # Nothing to price *and* nothing priced: the configuration does not
+            # name a model on two nodes, so doctor has no pair to look at. Not a
+            # finding — the dashboard reads the real pairs from the nodes.
+            return Check("prefill", SKIP,
+                         "no model is declared on two enabled nodes — doctor "
+                         "cannot read the pairs offline; the dashboard reads "
+                         "them from the nodes")
+        return Check("prefill", OK,
+                     "every (node, model) pair with two providers carries a "
+                     "prefill price")
+    declined = sorted(f"{pair.host}:{pair.model}" for pair in unpriced
+                      if pair.model in overlay.calibration_declined_for(pair.host))
+    open_pairs = [pair for pair in unpriced
+                  if f"{pair.host}:{pair.model}" not in declined]
+    named = ", ".join(f"{pair.host}:{pair.model}" for pair in open_pairs or unpriced)
+    reason = f"no prefill price for {named} — {CALIBRATION_CONSEQUENCE}"
+    if declined:
+        reason += (f" (declined at the page: {', '.join(declined)} — the banner "
+                   f"stays quiet, the price is still missing)")
+    # Which of them a tour could not measure as it stands (issue #294): the
+    # banner leaves those out because it offers only what a tour would do now,
+    # and this line keeps them — with the reason they are not offered, so the
+    # two surfaces read as one story instead of two.
+    need_load = [pair for pair in open_pairs
+                 if words.resident(pair.host, pair.model) is False]
+    if need_load:
+        reason += (f"; {len(need_load)} of them need a load first "
+                   f"({', '.join(f'{p.host}:{p.model}' for p in need_load)}) — a "
+                   f"tour never loads a model it was not asked for")
+    return Check("prefill", WARN, reason,
+                 {"unpriced": [pair.as_dict() for pair in open_pairs],
+                  "declined": declined,
+                  "need_load": [pair.as_dict() for pair in need_load],
+                  "typed_by": "service"})
+
+
+def _check_utility(cfg: Config, overlay: FleetOverlay,
+                   words: Optional[_NodeWords] = None) -> Check:
+    """Which utility models have no prefill price — a WARN (issue #300).
+
+    An embedding or reranker is priced in `pp`, and its target share falls
+    back to the weights until a pp rate exists. The prefill tour skips every
+    utility model by design (`prefill_tour.select_pairs`), so the only author
+    that can produce the rate is the estimator — and only after
+    `placement.estimator.min_minutes` cold minutes of its traffic.
+
+    The predicate is `prefill_tour.unpriced_utility_pairs`, the same one
+    `/healthz → calibration.utility` reads: enabled hosts, the node's own type
+    judged by `utility.is_utility_type`, a model on at least two enabled
+    hosts, and a host without a price in the same chain as `_pair_price`.
+
+    `SKIP` uses the same two reasons as the `prefill` check: fewer than two
+    enabled nodes, or no service / no type to judge a pair with. `OK` when
+    every utility pair on two providers carries a price; `WARN` otherwise,
+    naming the pairs and the consequence.
+    """
+    hosts = [_DeclaredHost(host, words) for host in cfg.hosts if host.enabled]
+    if len(hosts) < 2:
+        return Check("utility", SKIP,
+                     "one enabled node — a share needs a second provider, so no "
+                     "utility rate is missing")
+    if words is None:
+        return Check("utility", SKIP,
+                     "the configuration does not type models, and no service is "
+                     "running to ask — doctor will not guess whether a model is "
+                     "a utility one")
+    if words.untyped:
+        return Check("utility", SKIP,
+                     "the configuration does not type models, and the service "
+                     "reports no type for any model — `/healthz → models[].type` "
+                     "is empty, so doctor cannot tell a chat model from an "
+                     "embedding or a reranker")
+    priced = lambda host, model: _pair_price(cfg, overlay, host.cfg, model) is not None
+    pairs = unpriced_utility_pairs(hosts, priced=priced)
+    detail: Dict[str, Any] = {
+        "pairs": [pair.as_dict() for pair in pairs],
+        "typed_by": "service",
+    }
+    if not pairs:
+        return Check("utility", OK,
+                     "every utility model on two enabled nodes carries a "
+                     "prefill price", detail)
+    minutes = int(cfg.placement.estimator.min_minutes)
+    named = ", ".join(f"{pair.host}:{pair.model}" for pair in pairs)
+    reason = (
+        f"no prefill price for {named} — the share falls back to the weight "
+        f"share until the estimator has {minutes} cold minutes of that "
+        f"model's traffic (source `estimated`); no tour visits a utility model")
+    return Check("utility", WARN, reason, detail)
 
 
 # ---------------------------------------------------------------------------
@@ -625,23 +958,64 @@ def _check_curve(cfg: Config) -> Check:
                  {"levels": total, "by_host": levels})
 
 
+def _check_quiet(cfg: Config) -> Check:
+    """Is a measurement window open, and for how much longer (issue #281)?
+
+    Read from the file, not from the running proxy: doctor must answer this
+    question on a machine whose proxy is stopped, and it must answer the one
+    question that matters after a forgotten window — *how long is left*. `WARN`,
+    never `FAIL`: a window is a deliberate state, and a doctor that fails on it
+    would turn a measurement into a broken installation. A file that cannot be
+    read is a `WARN` too, because that is exactly the state in which the operator
+    believes a window is open and it is not.
+    """
+    path = Path(cfg.placement.quiet_file).expanduser()
+    try:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8")) if path.is_file() else None
+    except (OSError, yaml.YAMLError) as exc:
+        return Check("quiet", WARN,
+                     f"{path} cannot be read ({type(exc).__name__}) — treated as "
+                     f"no window", {"path": str(path)})
+    if raw is None:
+        return Check("quiet", OK, "no measurement window open", {"path": str(path)})
+    if not isinstance(raw, dict):
+        return Check("quiet", WARN,
+                     f"{path} is not a mapping — treated as no window",
+                     {"path": str(path)})
+    store = load_quiet(path, max_minutes=cfg.placement.quiet_max_minutes)
+    window = store.active()
+    if window is None:
+        return Check("quiet", OK,
+                     f"no measurement window open (the stamp in {path.name} has "
+                     f"expired)", {"path": str(path), "until": raw.get("until")})
+    detail = {"path": str(path), "until": window.until.isoformat(timespec="seconds"),
+              "seconds_left": window.seconds_left(), "keys": list(window.keys),
+              "reason": window.reason}
+    return Check("quiet", WARN,
+                 f"measurement window open for {window.minutes_left():g} more "
+                 f"minute(s) — keys {' '.join(window.keys)}"
+                 + (f", {window.reason}" if window.reason else ""), detail)
+
+
 # ---------------------------------------------------------------------------
 # 3. Port
 # ---------------------------------------------------------------------------
 async def _check_port(client: httpx.AsyncClient, url: str,
-                      timeout: float) -> Tuple[Check, bool]:
+                      timeout: float) -> Tuple[Check, bool, Optional[Dict[str, Any]]]:
     """Free, serving RIPPLE, or held by someone else.
 
-    Returns the check and whether a RIPPLE answers at `url` — the two later
-    checks (dashboard, completion) need that answer to decide between a real
-    check and a `SKIP`.
+    Returns the check, whether a RIPPLE answers at `url`, and the `/healthz`
+    payload that answered — the later checks (dashboard, completion) need the
+    verdict to decide between a real check and a `SKIP`, and the prefill
+    check needs the payload's `models[].type` (issue #294). One probe, three
+    answers: a second request for the same payload would be a second opinion.
     """
     host, port = _host_port(url)
     base = url.rstrip("/")
     if not _listening(host, port, timeout):
         return Check("port", OK,
                      f"port {port} on {host} is free — RIPPLE can bind it",
-                     {"port": port}), False
+                     {"port": port}), False, None
 
     payload: Optional[Dict[str, Any]] = None
     try:
@@ -658,7 +1032,7 @@ async def _check_port(client: httpx.AsyncClient, url: str,
         version = str(payload.get("version") or __version__)
         return Check("port", OK,
                      f"port {port} is already serving RIPPLE {version}",
-                     {"port": port, "ripple": True}), True
+                     {"port": port, "ripple": True}), True, payload
 
     owner: Optional[str] = None
     if _is_local(host):
@@ -668,7 +1042,7 @@ async def _check_port(client: httpx.AsyncClient, url: str,
         who = "another process on that host"
     return Check("port", FAIL,
                  f"port {port} is held by {who} — RIPPLE cannot bind it",
-                 {"port": port, "owner": owner}), False
+                 {"port": port, "owner": owner}), False, None
 
 
 # ---------------------------------------------------------------------------
@@ -1084,9 +1458,63 @@ _PROBE_WORD = "ok"
 _PROBE_MAX_TOKENS = 64
 
 
+def _choose_probe_model(models: List[str],
+                        words: Optional[_NodeWords]) -> Tuple[Optional[str], str, str]:
+    """Which model the completion probe should ask — issue #301.
+
+    `/v1/models` is sorted and lists everything a healthy node offers and the
+    policy permits, cold loads included; its first entry is not a model anyone
+    asked for. The probe is an end-to-end proof of a *chat completion*, so it
+    picks from what `/healthz` says about the fleet, in this order:
+
+    (a) a chat model some node holds now (`routable`) — the probe costs no load;
+    (b) else a chat model that is `locked` and not `blocked` — its load is
+        wanted anyway, and the lock is the operator's own promise that it
+        belongs;
+    (c) else the first chat model `/v1/models` names that is not `blocked`;
+    (d) no chat model at all (an embeddings/reranker-only fleet), or every chat
+        model is `blocked` by the memory guard — `(None, status, reason)` says
+        so in the check's own words instead of reporting an unrelated 503.
+
+    Utility models (embedding, reranker) are never candidates: the probe sends a
+    chat completion and `utility.is_utility_type` is the classifier the
+    dispatcher uses. With no `/healthz` answer (`words is None`) the old
+    behaviour is kept: the first model `/v1/models` names.
+
+    Returns `(model, "", "")` to probe, or `(None, status, reason)` to stop.
+    """
+    if words is None:
+        return models[0], "", ""
+    chat = [m for m in models if not is_utility_type(words.model_type(m))]
+    if not chat:
+        return (None, FAIL,
+                "no chat model — the fleet offers only utility models "
+                "(embedding or reranker), so nothing can answer a chat "
+                "completion probe")
+    for pick in (lambda m: words.model_routable(m),
+                 lambda m: words.model_locked(m) and not words.model_blocked(m)):
+        chosen = [m for m in chat if pick(m)]
+        if chosen:
+            return chosen[0], "", ""
+    loadable = [m for m in chat if not words.model_blocked(m)]
+    if loadable:
+        return loadable[0], "", ""
+    return (None, SKIP,
+            "no chat model is routable and none can be loaded — every node "
+            "refuses the load (the memory is held by a locked model or the "
+            "ceiling is full); nothing was probed")
+
+
 async def _check_completion(client: httpx.AsyncClient, url: str,
                             cfg: Optional[Config], store: Optional[KeyStore],
-                            serving: bool, timeout: float) -> Check:
+                            serving: bool, timeout: float,
+                            words: Optional[_NodeWords] = None) -> Check:
+    """Send one chat completion through the proxy as an end-to-end proof.
+
+    The model is chosen by `_choose_probe_model` (issue #301): a routable chat
+    model first, so the probe costs no load; a locked one next; never a utility
+    model; and never an unrelated 503 for a cold model nobody asked for.
+    """
     base = url.rstrip("/")
     if not serving:
         return Check("completion", SKIP, f"no RIPPLE on {base} — skipped")
@@ -1115,7 +1543,9 @@ async def _check_completion(client: httpx.AsyncClient, url: str,
         return Check("completion", FAIL,
                      "no routable model — no configured node offers one")
 
-    model = models[0]
+    model, stop_status, stop_reason = _choose_probe_model(models, words)
+    if model is None:
+        return Check("completion", stop_status, stop_reason)
     body = {"model": model,
             "messages": [{"role": "user", "content": _PROBE_PROMPT}],
             "max_tokens": _PROBE_MAX_TOKENS}
@@ -1203,6 +1633,24 @@ async def diagnose(config_path: str, url: Optional[str],
     report = Report(config_path=config_path, url=effective_url)
     report.add(_check_python())
     report.add(config_check)
+
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        # The port line is asked first and *added* at its pinned position, after
+        # the configuration lines: the order of the report is a contract
+        # (`test_json_report_is_machine_readable`), and its answer is needed
+        # before them — `serving` decides whether the model types exist to be
+        # read (issue #294) and whether the proxy checks can run at all. Its own
+        # client, so the report's order does not force one giant block around
+        # the configuration lines; the probe block below opens the one that
+        # carries the rest.
+        port_check, serving, health = await _check_port(client, effective_url, timeout)
+        # What each node calls each model (issue #294): a type exists only at the
+        # node (`/healthz → models[].type`), and the prefill line is the one
+        # configuration check that cannot be answered without it. No payload is
+        # `None`, which that check answers with a SKIP and its reason — never a
+        # failure of its own, and never a guess.
+        words = _node_words(health) if serving else None
+
     if cfg is not None:
         # Each empty `${VAR}` as its own line (issue #153) — before the probes,
         # so "the variable is empty" is read before their 401.
@@ -1214,6 +1662,19 @@ async def diagnose(config_path: str, url: Optional[str],
         # …and does the measured curve carry the levels that price is read at
         # (issue #210)? Right after `rebind`: the two answer one question.
         report.add(_check_curve(cfg))
+        # …and does every pair that can move carry a prefill price at all
+        # (issue #292)? A pair without one is the offer the dashboard makes, and
+        # a declined offer still has no price — this line keeps saying so.
+        overlay = load_overlay(cfg.fleet.file)
+        report.add(_check_calibration(cfg, overlay, words))
+        # …and do utility models (embeddings, rerankers) have a pp price
+        # (issue #300)? No tour visits them, so the estimator is the only
+        # author until cold minutes of their traffic exist — say so.
+        report.add(_check_utility(cfg, overlay, words))
+        # …and is a measurement window open right now (issue #281)? A window is
+        # the state that outlives the process which set it, so the tool an
+        # operator already runs is where a forgotten one has to show up.
+        report.add(_check_quiet(cfg))
         # …and would this file be safe to share? (issue #179)
         report.add(_check_secrets(cfg))
         # …and does this file give the default-deny guard a seed at all (issue
@@ -1225,10 +1686,8 @@ async def diagnose(config_path: str, url: Optional[str],
         # …and does the installed job still carry a key it no longer needs? (#185)
         report.add(_check_plist(config_path))
 
+    report.add(port_check)
     async with httpx.AsyncClient(timeout=timeout) as client:
-        port_check, serving = await _check_port(client, effective_url, timeout)
-        report.add(port_check)
-
         store: Optional[KeyStore] = None
         if cfg is not None:
             # Concurrently: one dead node must not add its timeout to the next.
@@ -1247,6 +1706,12 @@ async def diagnose(config_path: str, url: Optional[str],
                              "no configuration — nothing to price"))
             report.add(Check("curve", SKIP,
                              "no configuration — nothing to calibrate"))
+            report.add(Check("prefill", SKIP,
+                             "no configuration — no pair to price"))
+            report.add(Check("utility", SKIP,
+                             "no configuration — no pair to price"))
+            report.add(Check("quiet", SKIP,
+                             "no configuration — no window file to read"))
             report.add(Check("node", SKIP, "no configuration — nothing to probe"))
             report.add(Check("identity", SKIP,
                              "no configuration — nothing to verify"))
@@ -1257,7 +1722,7 @@ async def diagnose(config_path: str, url: Optional[str],
 
         report.add(await _check_dashboard(client, effective_url, serving, timeout))
         report.add(await _check_completion(client, effective_url, cfg, store,
-                                           serving, timeout))
+                                           serving, timeout, words))
     return report
 
 

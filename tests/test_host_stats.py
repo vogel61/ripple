@@ -155,6 +155,64 @@ def test_prefill_and_decode_come_from_what_omlx_measured():
     assert row["requests_without_usage"] == 0
 
 
+def test_the_cached_part_of_the_prompt_is_counted_where_it_arrives():
+    """`cached_tokens` is part of the prompt, and the ledger has to keep it.
+
+    Without the number a minute that measured a prefix cache is
+    indistinguishable from one that measured the machine: oMLX reports the
+    prompt in full and only the uncached part's evaluation time (issue #285).
+    Read in the shape oMLX sends it (`prompt_tokens_details.cached_tokens`) and
+    in the top-level one, nested first — `stats.usage_observation` reads both
+    for the same reason.
+    """
+    ledger = HostStats(["A"])
+    ledger.record("A", usage={**OMLX_USAGE, "prompt_tokens": 4540,
+                              "prompt_tokens_details": {"cached_tokens": 4538}},
+                  client_seconds=0.11, model=MODEL, at=1000.0)
+    ledger.record("A", usage={**OMLX_USAGE, "prompt_tokens": 4540},
+                  client_seconds=1.23, model=MODEL, at=1060.0)
+    ledger.record("A", usage={**OMLX_USAGE, "prompt_tokens": 1000,
+                              "cached_tokens": 990},
+                  client_seconds=0.2, model=MODEL, at=1120.0)
+
+    row = ledger.host("A")
+    assert row.cached_tokens == 4538 + 990
+    assert row.prompt_tokens == 4540 + 4540 + 1000
+    # per minute and per model: a row that states nothing counts as 0
+    minutes = row.model_minutes(MODEL, start=0, end=1200)
+    assert [m.get("cached_tokens", 0) for m in minutes] == [4538, 0, 990]
+    # and in the payload the page reads
+    assert ledger.snapshot()["hosts"][0]["cached_tokens"] == 4538 + 990
+
+
+def test_a_ledger_from_before_cached_tokens_loads_as_zero(tmp_path, caplog):
+    """A file without the field is not a finding: absent reads as 0.
+
+    There is no version bump for a new ledger field in this project, and none is
+    wanted: a `host_stats.json` written before issue #285 loads, keeps its
+    numbers, logs nothing, and starts counting the cache from the next request.
+    """
+    path = tmp_path / "host_stats.json"
+    path.write_text(json.dumps({
+        "version": 1, "started_at": 1000.0, "reset_at": None,
+        "sampled_seconds": 600.0,
+        "hosts": [{"name": "A", "requests": 2, "prompt_tokens": 900,
+                   "completion_tokens": 40, "prefill_seconds": 0.9,
+                   "generation_seconds": 0.5,
+                   "buckets_m": {"16": {"requests": 2, "prompt_tokens": 900}}}],
+    }), encoding="utf-8")
+    ledger = HostStats(["A"], path=path, persist=True)
+
+    with caplog.at_level("INFO"):
+        ledger.load()
+
+    assert [r for r in caplog.records if r.levelname in ("WARNING", "ERROR")] == []
+    row = ledger.host("A")
+    assert row.prompt_tokens == 900 and row.cached_tokens == 0
+    assert row.buckets_m[16].get("cached_tokens", 0) == 0
+    assert ledger.snapshot()["hosts"][0]["cached_tokens"] == 0
+
+
 def test_a_response_without_usage_is_counted_and_never_split():
     """No usage object (client abort, error, a backend that does not measure) or
     a plain OpenAI usage without the two durations: the tokens may be known, the
@@ -676,3 +734,88 @@ def test_the_config_reads_the_stats_block(tmp_path):
     assert defaults.file == StatsConfig().file
     assert defaults.persist is True
     assert defaults.flush_seconds == 30.0
+
+
+# ---------------------------------------------------------------------------
+# The warm half: a latency, never a rate (issue #288)
+# ---------------------------------------------------------------------------
+# The same prompt twice on M5, 14.12.2026: cold 4 540 tokens in 1.23 s
+# (3 677 tok/s), warm 4 540 tokens in 0.11 s with 4 538 of them from the prefix
+# cache. The warm minute measures the cache, not the machine — `4540 / 0.11` is
+# 41 000 tok/s and `(4540 - 4538) / 0.11` is 18 tok/s, both overhead. So a warm
+# minute is read for the time to the first token and for nothing else.
+
+def _warm_ledger() -> HostStats:
+    """Three minutes of one (node, model): one warm, one cold, one half-cached."""
+    ledger = HostStats(["A"])
+    ledger.record("A", usage={**OMLX_USAGE, "prompt_tokens": 4540,
+                              "prompt_tokens_details": {"cached_tokens": 4538},
+                              "prompt_eval_duration": 0.11},
+                  client_seconds=0.11, model=MODEL, at=1000.0)
+    ledger.record("A", usage={**OMLX_USAGE, "prompt_tokens": 4540,
+                              "prompt_tokens_details": {"cached_tokens": 0},
+                              "prompt_eval_duration": 1.23},
+                  client_seconds=1.23, model=MODEL, at=1060.0)
+    ledger.record("A", usage={**OMLX_USAGE, "prompt_tokens": 1000,
+                              "cached_tokens": 990,
+                              "prompt_eval_duration": 0.2},
+                  client_seconds=0.2, model=MODEL, at=1120.0)
+    return ledger
+
+
+def test_the_warm_median_counts_only_minutes_the_cache_held():
+    """The cold minute is the price of the machine, not the warm latency.
+
+    Median over the *warm* minutes only: 0.11 s and 0.2 s → 0.155 s. The cold
+    minute's 1.23 s is not in it, and the sums `cached`/`prompt` belong to the
+    two minutes the median rests on.
+    """
+    warm = _warm_ledger().host("A").warm_prefill(MODEL, start=0, end=2000)
+    assert warm["minutes"] == 2
+    assert warm["ttft_s"] == pytest.approx(0.155)
+    assert warm["cached"] == 4538 + 990
+    assert warm["prompt"] == 4540 + 1000
+
+
+def test_a_pair_without_a_warm_minute_has_no_number():
+    """No warm minute is `None`, not 0 s: the two are different claims.
+
+    A pair nobody has asked twice has no latency to report, and a zero would
+    read as "instant" — the one thing a cold first turn is not.
+    """
+    ledger = HostStats(["A"])
+    ledger.record("A", usage={**OMLX_USAGE, "prompt_tokens": 4540,
+                              "prompt_tokens_details": {"cached_tokens": 0},
+                              "prompt_eval_duration": 1.23},
+                  client_seconds=1.23, model=MODEL, at=1000.0)
+    assert ledger.host("A").warm_prefill(MODEL, start=0, end=2000) is None
+    assert ledger.warm_report(now=2000.0) == {}
+
+
+def test_a_minute_without_the_counter_is_not_a_warm_minute():
+    """A minute written before #285 states no `cached_tokens` — it is unknown.
+
+    Reading the absence as "cold" is what `is_cold_prompt` does for a live
+    observation; in the ledger it means the counter did not exist yet (issue
+    #289). Either way it is not a warm minute, so it cannot lift a median.
+    """
+    ledger = HostStats(["A"])
+    ledger.host("A").add_model_work(MODEL, {"requests": 1, "prompt_tokens": 4540,
+                                            "prefill_seconds": 0.11},
+                                    at=1000.0)
+    assert ledger.host("A").warm_prefill(MODEL, start=0, end=2000) is None
+
+
+def test_the_warm_report_is_keyed_by_model_then_node():
+    """`{model: {host: {...}}}` — the shape `/healthz → threads.warm_pp` serves.
+
+    Two nodes, one of them with a warm minute: the pair with data appears, the
+    other pair is absent instead of carrying a zero.
+    """
+    ledger = _warm_ledger()
+    ledger.add_host("B")
+    report = ledger.warm_report(now=2000.0)
+    assert list(report) == [MODEL]
+    assert list(report[MODEL]) == ["A"]
+    assert report[MODEL]["A"]["ttft_s"] == pytest.approx(0.155)
+    assert set(report[MODEL]["A"]) == {"ttft_s", "minutes", "cached", "prompt"}

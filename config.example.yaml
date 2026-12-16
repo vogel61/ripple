@@ -21,7 +21,11 @@ defaults:
   api_key_file: ~/.ripple/secrets.yaml#omlx.fleet
   # A literal still works — ${OMLX_API_KEY} comes from the environment:
   # api_key: ${OMLX_API_KEY}
-  max_inflight: 8              # hard limit of concurrent requests (FA-5)
+  # The hard cap on concurrent requests. **Leave it out** and the node decides:
+  # oMLX publishes its own `scheduler.max_concurrent_requests` and RIPPLE reads it
+  # on the probe tick (8 is only the fallback for a node that cannot say). Write a
+  # number and it overrides the node — an operator who wrote 6 meant 6.
+  # max_inflight: 8
   max_threads: 20              # thread slots on this host (FA-19)
   spill_threshold: 3           # "full" for new threads from here on (FA-5)
   hard_threshold: 0.95         # oMLX memory.hard_threshold — admission target (FA-18)
@@ -158,6 +162,21 @@ placement:
                                # conversation; smaller = stricter
     max_slots: 3.0             # cap, so a 1M-token prompt cannot dominate
     min_prompt_tokens: 4096    # below this: zero bias, behaviour as before
+  estimator:                   # derive both load keys from the ledger's counters
+                               # (docs/load-keys.md). No button: every few minutes
+                               # the per-(node, model) minute rates are read at a
+                               # high quantile — a sum would price a busy node's
+                               # queue as slowness — and set through
+                               # `set_load_keys(auto=true)`. A hand-set rate
+                               # (`source: operator`) is never overwritten.
+    enabled: true
+    interval_seconds: 300      # how often it looks; the ledger's tick is seconds
+    window_seconds: 86400      # rolling span, the minute map's own 24 h (max)
+    min_minutes: 5             # fewer usable minutes than this → no rate, the
+                               # weight keeps the share (never starve a node)
+    quantile: 0.9              # of the per-minute rates, not of the sum
+    write_seconds: 3600        # the overlay is rewritten at most hourly…
+    write_share: 0.10          # …or when a rate moved by more than 10 %
   # A host becomes `down` only after this many consecutive SOFT probe failures
   # (timeouts). A hard failure — connection refused, identity mismatch — still
   # drops it at once, otherwise a stopped node would keep receiving requests for
@@ -170,6 +189,14 @@ placement:
   model_policy_file: ~/.ripple/models.yaml       # (host, model) switched off:
                                                  # `disabled` (no dispatch) or
                                                  # `hidden` (gone from /v1/models)
+  # The measurement window (issue #281): while it is open only the client keys it
+  # lists are served, everything else gets `503` + `x-ripple-reason: quiet_window`
+  # + `Retry-After`. Opened with `POST /admin/quiet {"minutes": 30, "keys":
+  # ["bench"], "reason": "…"}`, ended with `DELETE /admin/quiet`. The file holds
+  # the *end stamp*, so the window expires without a process; a window longer
+  # than `quiet_max_minutes` is refused at creation.
+  quiet_file: ~/.ripple/quiet.yaml
+  quiet_max_minutes: 240
   loading:                     # a cold load RIPPLE caused itself: probes are
                                # suspended, the host keeps its last health and
                                # stays in the pool (docs/loading-state.md)

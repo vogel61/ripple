@@ -44,10 +44,15 @@ VERSION = 1
 
 @dataclass
 class Calibration:
-    """Samples per node, keyed by `node_id` (FA-21), never by host name.
+    """Samples per node, keyed by the machine's identity (FA-21, issue #284).
 
     A node keeps its calibration when it is renamed or gets a new address; a host
-    name is a label an operator may change at any time.
+    name is a label an operator may change at any time. The key is the
+    `owner_hash` the node reports for itself (`/admin/api/device-info`) — the
+    hardware fingerprint — and every entry also carries the configured host it
+    was measured for, because the hash belongs to a foreign product and may
+    change: the association is what lets a *known* host's entries be carried to
+    a new key instead of being orphaned by it.
     """
 
     defaults: list[tuple[float, float]] = field(
@@ -94,6 +99,11 @@ def load(path: str | Path) -> Calibration:
                 "source": str(entry.get("source") or "measured"),
                 "samples": samples,
                 "models": [str(m) for m in (entry.get("models") or [])],
+                # The configured host this was measured for (issue #284). Empty
+                # for an entry written before the field existed — the one-time
+                # migration then has only the key to go on, which is exactly what
+                # `adopt()` gets from the host's own cluster id.
+                "host": str(entry.get("host") or ""),
             }
     return cal
 
@@ -117,6 +127,9 @@ def save(path: str | Path, cal: Calibration) -> None:
             "calibrated_at": entry.get("calibrated_at"),
             "calibrated_by": entry.get("calibrated_by"),
             "source": entry.get("source") or "measured",
+            # Which configured host this was measured for (issue #284). Written
+            # as an empty string rather than omitted, so the file has one shape.
+            "host": str(entry.get("host") or ""),
             "models": list(entry.get("models") or []),
             "samples": [{"size_gb": size, "seconds": seconds}
                         for size, seconds in entry.get("samples") or []],
@@ -140,7 +153,8 @@ def save(path: str | Path, cal: Calibration) -> None:
 
 
 def record(cal: Calibration, node_id: str, samples: Iterable[tuple[float, float]],
-           *, by: str, when: str, models: Iterable[str] = ()) -> None:
+           *, by: str, when: str, models: Iterable[str] = (),
+           host: str = "") -> None:
     """Store a completed calibration for one node (in memory; call save())."""
     usable = [(float(s), float(t)) for s, t in samples if float(s) > 0 and float(t) > 0]
     cal.nodes[str(node_id)] = {
@@ -149,7 +163,154 @@ def record(cal: Calibration, node_id: str, samples: Iterable[tuple[float, float]
         "source": "measured",
         "samples": sorted(usable),
         "models": [str(m) for m in models],
+        # Which configured host was measured (issue #284): the key is a hash a
+        # foreign product owns, and this is what keeps a changed hash from
+        # orphaning the entry it just wrote.
+        "host": str(host or ""),
     }
+
+
+def entry_for(cal: Calibration, node_id: str | None,
+              host: str | None = None) -> dict[str, Any] | None:
+    """This node's entry: under its key, else the one filed for this host.
+
+    The key is the machine identity, and it is the *fast* path. The fallback is
+    the association (issue #284): while `device-info` is unreadable the identity
+    is unknown, the key degenerates to the cluster id — or to nothing — and an
+    entry that was already carried to the hash key must still be found. That is
+    the difference between "a 401 costs the curve" and "a 401 costs nothing".
+    """
+    if node_id:
+        entry = cal.nodes.get(str(node_id))
+        if entry:
+            return entry
+    if host:
+        for entry in cal.nodes.values():
+            if entry.get("host") == host and entry.get("samples"):
+                return entry
+    return None
+
+
+def adopt(cal: Calibration, *, host: str, identity: str | None,
+          legacy: Iterable[str] = (), owned_elsewhere: bool = False,
+          configured: Iterable[str] = ()) -> list[str]:
+    """File this host's entries under its machine identity (issue #284).
+
+    Returns the keys that were carried over (empty when nothing moved), so the
+    caller can log the event and save the file.
+
+    The rules, in order:
+
+    * **No identity, no touch.** An unreadable `device-info` (a 401 after a key
+      rotation, a timeout) means the identity is *unknown*, not that this is a
+      different machine. Nothing is moved and nothing is deleted — the store is
+      left exactly as it was, and the next readable answer decides.
+    * **The host is the association.** An entry is this host's when its `host`
+      says so, or when it sits under a key this host is known by (`legacy`: its
+      configured `node_id` and the cluster id it last reported). That second
+      clause is what carries the two entries that were written before the field
+      existed — the cluster ids they are keyed by are exactly what the host still
+      declares.
+    * **Two hosts, one identity, no move.** `owned_elsewhere` is the fleet's
+      answer to "does another configured host report this same hash?". If it
+      does, this is the collision case (two identically cloned machines produce
+      the same hash): the entry is left where it is and the caller reports it.
+      Taking it would hand one machine's measurements to the other, which is
+      worse than a missing curve. If it does not, the name on the entry is just
+      the old label of this very machine — a rename, and the entry follows it.
+    * **Merge, never overwrite.** A host that reports a new identity while an
+      entry already exists under it keeps both measurements: the samples are
+      united and `_monotone()` keeps the slower one per size, so the merged curve
+      can still only err long — the one error this module is allowed to make.
+    """
+    if not identity:
+        return []
+    identity = str(identity)
+    legacy_keys = {str(k) for k in legacy if k}
+    configured_names = {str(c) for c in configured if c}
+    target = cal.nodes.get(identity)
+    if target is not None:
+        owner = str(target.get("host") or "")
+        changed: list[str] = []
+        if owner and owner != host:
+            # The name on the entry is authoritative while that host is still
+            # configured. `owned_elsewhere` only knows about hosts that have
+            # *already* reported the hash, so relying on it alone makes the
+            # owner a race between two concurrent resolves — the first one to
+            # answer takes the entry from the machine that measured it.
+            if owned_elsewhere or owner in configured_names:
+                log.warning("calibration_collision host=%s identity=%s held_by=%s — "
+                            "left where it is", host, identity[:12], owner)
+                return []
+            log.info("calibration_renamed identity=%s old=%s new=%s",
+                     identity[:12], owner, host)
+            target["host"] = host
+            # A rename changes the entry without moving it: reported as a change
+            # so the caller writes the new name to the file instead of meeting
+            # the old one again on the next start.
+            changed.append(identity)
+        if not target.get("host"):
+            target["host"] = host
+            changed.append(identity)
+        moved_from = [k for k, e in list(cal.nodes.items())
+                      if k != identity and (e.get("host") == host or k in legacy_keys)]
+        for key in moved_from:
+            _merge_into(cal, key, identity, host=host)
+        return moved_from or changed
+
+    candidates = [k for k, e in list(cal.nodes.items())
+                  if k != identity and (e.get("host") == host or k in legacy_keys)]
+    if not candidates:
+        return []
+    moved: list[str] = []
+    for key in candidates:
+        if _merge_into(cal, key, identity, host=host):
+            moved.append(key)
+    return moved
+
+
+def _merge_into(cal: Calibration, key: str, identity: str, *, host: str) -> bool:
+    """Move one entry from `key` to `identity`, uniting it with what is there."""
+    entry = cal.nodes.get(key)
+    if entry is None:
+        return False
+    target = cal.nodes.get(identity)
+    samples = _monotone(sorted(set(entry.get("samples") or [])
+                              | set((target or {}).get("samples") or [])))
+    models = list((target or {}).get("models") or []) or list(entry.get("models") or [])
+    merged = dict(target or entry)
+    merged["host"] = host
+    merged["samples"] = samples
+    merged["models"] = models
+    # The later measurement is the one whose `calibrated_at` describes the
+    # united sample set; a missing stamp never wins over a present one.
+    stamps = [s for s in ((target or {}).get("calibrated_at"),
+                          entry.get("calibrated_at")) if s]
+    if stamps:
+        merged["calibrated_at"] = max(str(s) for s in stamps)
+    cal.nodes[identity] = merged
+    if key != identity:
+        del cal.nodes[key]
+    log.warning("calibration_migrated host=%s from=%s to=%s samples=%d",
+                host, key, identity[:12], len(samples))
+    return True
+
+
+def collisions(identities: dict[str, str]) -> dict[str, list[str]]:
+    """Identities reported by more than one host, `identity -> [host, …]`.
+
+    Two machines on one `owner_hash` is not a normal state (issue #284): oMLX
+    hashes the IOPlatformUUID with the chip, the GPU core count and the memory,
+    so two identically cloned Mac Studios answer the same. The consequence is
+    real — RB-9 sees one machine where there are two, and the calibration of one
+    is read for the other — so it is reported, never smoothed over.
+    """
+    seen: dict[str, list[str]] = {}
+    for host, identity in identities.items():
+        if identity:
+            seen.setdefault(str(identity), []).append(host)
+    return {identity: sorted(hosts) for identity, hosts in seen.items()
+            if len(hosts) > 1}
 
 
 def lock_refusal(node: str, locked: list[str]) -> str:
@@ -221,23 +382,23 @@ def _monotone(samples: list[tuple[float, float]]) -> list[tuple[float, float]]:
 # ---------------------------------------------------------------------------
 # Fit and estimate
 # ---------------------------------------------------------------------------
-def samples_for(cal: Calibration, node_id: str | None) -> list[tuple[float, float]]:
+def samples_for(cal: Calibration, node_id: str | None,
+                host: str | None = None) -> list[tuple[float, float]]:
     """This node's samples, else the defaults. `source` follows from it."""
-    if node_id:
-        entry = cal.nodes.get(str(node_id))
-        if entry:
-            samples = _monotone(sorted(entry.get("samples") or []))
-            if samples:
-                return samples
+    entry = entry_for(cal, node_id, host)
+    if entry:
+        samples = _monotone(sorted(entry.get("samples") or []))
+        if samples:
+            return samples
     return _monotone(sorted(cal.defaults))
 
 
-def source_for(cal: Calibration, node_id: str | None) -> str:
+def source_for(cal: Calibration, node_id: str | None,
+               host: str | None = None) -> str:
     """`measured` only when this node was calibrated, otherwise `default`."""
-    if node_id:
-        entry = cal.nodes.get(str(node_id))
-        if entry and entry.get("samples"):
-            return str(entry.get("source") or "measured")
+    entry = entry_for(cal, node_id, host)
+    if entry and entry.get("samples"):
+        return str(entry.get("source") or "measured")
     return "default"
 
 
@@ -299,7 +460,8 @@ def fit(samples: list[tuple[float, float]]) -> dict[str, Any]:
 
 
 def estimate(cal: Calibration, node_id: str | None, size_gb: float | None, *,
-             safety_factor: float = 1.3, max_seconds: float = 900.0) -> float:
+             safety_factor: float = 1.3, max_seconds: float = 900.0,
+             host: str | None = None) -> float:
     """Seconds this node needs to load `size_gb`.
 
     Piecewise-linear and monotone between the samples, extrapolated outside the
@@ -308,7 +470,7 @@ def estimate(cal: Calibration, node_id: str | None, size_gb: float | None, *,
     ceiling is a probe suspension, and guessing small is the only error that
     costs correctness.
     """
-    points = samples_for(cal, node_id)
+    points = samples_for(cal, node_id, host)
     ceiling = max(float(max_seconds), MIN_ESTIMATE_SECONDS)
     factor = max(float(safety_factor), 1.0)
     if not points:

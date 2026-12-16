@@ -192,8 +192,12 @@ unique text per request so no prefix cache could answer:
 The M3 is 4–7× slower at prefill and only 1.4× slower at decode. Consequences:
 
 1. `hosts[].pp_tps` prices a rebind's prefill (see `placement.rebind`), but it is
-   only the first of three sources: since #218 the price falls back to the node's
-   own last cold prompt and then to a 512-token background probe, and the
+   now the second step of a five-step chain: the measured size curve of this
+   (host, model) at the prompt's own size → the persisted scalar rate
+   (model-level from the prefill tour, #291, or the node-level
+   `hosts[].pp_tps`) → the configured `placement.rebind.default_pp_tps` → the
+   node's own last cold prompt in the ledger → an 8 000-token background probe
+   since #290 (it was 512 tokens before; `proxy.py:125, 3832-3843`). The
    decision says `measuring` for the one turn that takes. A configured rate is
    still worth having — it prices the first move from the first request.
 2. `tg_tps` in `/healthz` was wrong before: it divided completion tokens by the

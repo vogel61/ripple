@@ -343,9 +343,25 @@ def residency_tier(host: HostRuntime, model: str, cfg: Config,
 # Binding
 # --------------------------------------------------------------------------
 def _deficit(cand: Candidate, cfg: Config, registry: ThreadRegistry,
-             model: str, fleet: Fleet) -> float:
+             model: str, fleet: Fleet, currency: str = "slots") -> float:
     """How far below its target share a host is, in slots — with running work
     counted for as long as it runs (issue #14).
+
+    `currency` is the **load key** the share is measured in:
+    `slots` is the hand-written weight, `pp` the prefill key and `tg` the decode
+    key (`Config.target_share`). The caller picks it by request class —
+    `choose()` passes `pp` for utility work and `tg` for chat — because the two
+    keys are different ratios on the same machines: measured 13.12.2026,
+    embedding prefill runs 3.92 : 1 and chat decode 1.32 : 1. A single weight
+    can only be right for one of them. `slots` stays the default so a caller
+    that predates the keys reads exactly what it read before.
+
+    The share is read **for `model`**, not for the node: the rates are measured
+    per (node, model) and a share derived from another model's number would be
+    the mixing this change exists to remove. A model without a rate of its own
+    falls back to its node's, and a node without one to its weight — both
+    inside `target_share`, on every call, so a rate that an estimator replaced a
+    second ago is the one this decision uses.
 
     Two corrections to the plain thread count:
 
@@ -358,6 +374,18 @@ def _deficit(cand: Candidate, cfg: Config, registry: ThreadRegistry,
       `weighted_slots`, and the same work must not be counted twice. `inflight`
       is per host, not per model: a host that is busy with another model is
       busy for this one too — the GPU is the shared resource.
+    * **Utility work is load on the same GPU** (issue #282). An embedding or a
+      rerank increments `inflight_utility`, never `inflight` (`hosts.py`
+      `acquire`), and a utility request is deliberately not ephemeral — so the
+      two counters are disjoint and their **sum** is the node's real
+      concurrency. Reading `inflight` alone made every embedding look like an
+      idle node: the scores of two resident hosts came out equal and the
+      tie-break `-c.host.cfg.weight` pinned a whole ingest to the heavier one
+      until its `utility_budget` was spent (measured: 573 of 573 requests on
+      alpha, 0 on beta). The class is not asked here on purpose — the
+      deficit prices a *node*, and a node at work is at work for either class.
+      This does mean a chat turn is placed away from a node that is embedding
+      and vice versa; that is the intent, not a side effect.
     * **One decision places one thread.** A host that is many threads behind
       may claim at most one thread's worth of deficit
       (`on_node + 1.0`): one placement closes one thread, and a host that is
@@ -377,11 +405,14 @@ def _deficit(cand: Candidate, cfg: Config, registry: ThreadRegistry,
         # host. Ephemeral short requests count fully inside their 60 s window.
         slots = (registry.weighted_slots(h.cfg.name, model, decay)
                  + registry.ephemeral_count(h.cfg.name, model))
-        slots = max(slots, float(h.inflight))
+        # Chat and utility requests are counted in separate counters and both
+        # hold the node (issue #282); a bound thread is already in `slots`, so
+        # `max` keeps one request from being charged twice.
+        slots = max(slots, float(h.inflight) + float(h.inflight_utility))
         active += slots
         if h.cfg.name == host.cfg.name:
             on_node = slots
-    share = cfg.target_share(host.cfg)
+    share = cfg.target_share(host.cfg, currency, model)
     claim = min(share * (active + 1), on_node + 1.0)
     return claim - on_node
 
@@ -531,12 +562,17 @@ def _admission_load(host: HostRuntime, is_utility: bool) -> tuple[int, int]:
     counts embeddings and reranks. One number cannot say which class holds it,
     so a shared counter would either let a bulk ingest fill the chat budget or
     let chat eat the utility one — both are the 503 this split exists to stop.
-    The cap is read through `utility_budget`, which resolves `None` to
-    `max_inflight`, so an unconfigured host behaves exactly as before.
+
+    The cap is read through `HostRuntime.utility_budget` / `HostRuntime.max_inflight`,
+    never through the file: those resolve the three sources of the admission
+    limit once (the operator's override, the node's own
+    `scheduler.max_concurrent_requests`, RIPPLE's default 8) and never return
+    `None`, so a host that declares nothing is still bounded — and a node that
+    admits 4 is not admitted to 8 (issue omlx-limits).
     """
     if is_utility:
-        return host.inflight_utility, host.cfg.utility_budget
-    return host.inflight, host.cfg.max_inflight
+        return host.inflight_utility, host.utility_budget
+    return host.inflight, host.max_inflight
 
 
 def _at_cap(host: HostRuntime, is_utility: bool) -> bool:
@@ -566,7 +602,10 @@ def choose(fleet: Fleet, cfg: Config, registry: ThreadRegistry, model: str, *,
     caller: an embedding or a rerank is admitted against its own budget, so a
     bulk ingest never makes the host look full to a conversation. The same flag
     must reach `admit()` — two predicates would answer two different things
-    about one host.
+    about one host. It also picks the **load key** the deficit is measured in:
+    utility work in the prefill key `pp`, chat in the decode key `tg`; see the
+    comment at the scores below for why chat is a whole-class choice and what
+    that means for long prompts.
     """
     # The policy state is part of the contract, not decoration (§5.1): a host may
     # only serve the models it is permitted for, otherwise the eviction
@@ -756,7 +795,27 @@ def choose(fleet: Fleet, cfg: Config, registry: ThreadRegistry, model: str, *,
             + registry.ephemeral_count(c.host.cfg.name, model),
             -c.host.cfg.weight, c.host.inflight))
     else:
-        scores = {c.host.cfg.name: _deficit(c, cfg, registry, model, fleet)
+        # Which load key the deficit is measured in. Utility work —
+        # an embedding, a rerank — is pure prefill, so its share is
+        # `pp_tps / Σ pp_tps`; chat is priced in the decode key, `tg_tps`.
+        #
+        # Chat gets `tg` wholesale, and that is a known approximation, not an
+        # oversight: a chat request is *both*, one prefill of the whole prompt
+        # and then a decode of the answer, and the mix moves with the prompt
+        # length (a 200 k-token prompt is almost all prefill, a four-word
+        # question almost all decode). The keys are a per-node property and the
+        # deficit is a per-request decision, so a correct answer would need a
+        # third currency computed from this request's prompt size and its
+        # `max_tokens` — a model of the turn, not a measurement. What the fleet
+        # does have for that case is `_prefill_bias` below: a long prompt is
+        # charged its extra cold prefill on the slower node, in slots, on top of
+        # this share. So the long-prompt end is covered by a term that prices
+        # exactly the part the decode key ignores, and the decode key covers the
+        # steady state (many short turns on a warm prefix) that the weights were
+        # never able to express. Without a calibration both are the weight
+        # quotient, i.e. the behaviour before this change.
+        currency = "pp" if is_utility else "tg"
+        scores = {c.host.cfg.name: _deficit(c, cfg, registry, model, fleet, currency)
                   for c in considered}
         # The prefill bias belongs to the deficit only: consistent_hash and
         # least_threads do not weigh the deficit at all, so a penalty in slots
@@ -907,6 +966,11 @@ class RebindPlan:
     delta_total: float | None = None
     gain_seconds: float = 0.0
     cost_seconds: float = 0.0
+    #: The prefill rate and its provenance the move was priced with (issue
+    #: #290): `pp_source` is `curve`, `calibration`, `estimated`, `operator`,
+    #: `ledger` or `default` — the same vocabulary `Ripple._pp_price` returns.
+    pp_rate: float | None = None
+    pp_source: str | None = None
     reason: str = "no_target"
     detail: str | None = None
     # The thread itself, so the caller can move it without a second lookup.
@@ -1013,6 +1077,66 @@ def _curve_rates(curve: dict[float, float],
     return rates, None
 
 
+def _pp_rate_at(curve: dict, tokens: int) -> tuple[float | None, str]:
+    """The prefill rate of a **size curve** at `tokens`, and its provenance (#290).
+
+    A prefill size curve is `prompt_tokens → tok/s` (not a concurrency curve):
+    each point is already a per-token rate, so the decode rule `T(k) = k·rate(k)`
+    does not apply — holding `T` constant above `k_max` would make a 135k price
+    quadratic (67 s instead of 34 s). The five rules, in order:
+
+    *a) Isotonic repair.* Prefill rate grows with prompt size (fixed overhead
+      amortises, batching kicks in), so a larger prompt is never prefilled
+      slower per token than a smaller one; a dip is noise. A running maximum of
+      the **rate** over ascending size repairs it.
+    *b) Below the smallest measured size* the rate is clamped to that point's
+      rate — the curve cannot support a number for a smaller prompt.
+    *c) Above the largest measured size* the rate is held constant
+      (`saturated`), so cost stays linear in tokens and a 135k move is priced
+      from the 64k point.
+    *d) An exact measured size* returns that point (`measured`).
+    *e) Between two measured sizes* the **rate** is interpolated linearly
+      (`interpolated`).
+
+    `(None, "empty")` when the curve holds no usable point at all: a size below
+    1, a rate of zero or below, a non-finite number or a non-numeric key is not
+    a measurement.
+    """
+    points: dict[int, float] = {}
+    for size, rate in (curve or {}).items():
+        try:
+            n = int(str(size).strip())
+            value = float(rate)
+        except (TypeError, ValueError):
+            continue
+        if n < 1 or not math.isfinite(value) or value <= 0.0:
+            continue
+        points[n] = value
+    if not points:
+        return None, "empty"
+
+    ordered: list[tuple[int, float]] = []
+    running = 0.0
+    for n in sorted(points):
+        running = max(running, points[n])
+        ordered.append((n, running))
+
+    level = int(tokens)
+    lowest, highest = ordered[0][0], ordered[-1][0]
+    if level < lowest:
+        return ordered[0][1], "clamped"
+    if level > highest:
+        return ordered[-1][1], "saturated"
+    for n, rate in ordered:
+        if n == level:
+            return rate, "measured"
+    for (lo, rate_lo), (hi, rate_hi) in zip(ordered, ordered[1:]):
+        if lo < level < hi:
+            rate = rate_lo + (rate_hi - rate_lo) * (level - lo) / (hi - lo)
+            return rate, "interpolated"
+    return ordered[-1][1], "saturated"          # pragma: no cover - defensive
+
+
 def _delta_total(src_curve: dict[float, float], dst_curve: dict[float, float],
                  n: int, m: int) -> tuple[float | None, str | None]:
     """`[(m+1)·rate_dst(m+1) + (n−1)·rate_src(n−1)] − [m·rate_dst(m) + n·rate_src(n)]`.
@@ -1046,7 +1170,9 @@ def _delta_total(src_curve: dict[float, float], dst_curve: dict[float, float],
 
 def plan_rebind(fleet: Fleet, cfg: Config, registry: ThreadRegistry, *,
                 now: float | None = None,
-                pp_tps_of: Callable[[HostRuntime, str], float | None] | None = None,
+                pp_tps_of: Callable[[HostRuntime, str, int],
+                                    tuple[float | None, str | None] | float | None]
+                           | None = None,
                 ) -> RebindPlan:
     """Which idle thread should move, and where to — the fleet-wide question.
 
@@ -1076,19 +1202,34 @@ def plan_rebind(fleet: Fleet, cfg: Config, registry: ThreadRegistry, *,
     `pp_tps` on the destination (#81: a host without one is never a destination).
     `Δtotal ≤ 0` is a decision too, and the reason names the number.
 
-    `pp_tps_of(host, model)` is the **one** prefill-price chain (issue #218):
-    configured `pp_tps` → the ledger's cold measurement → a probe that is being
-    run. The proxy passes its own resolver in, so this function never grows a
-    second copy of that order; without one, the configured value and
-    `rebind.default_pp_tps` are the whole chain.
+    `pp_tps_of(host, model, tokens)` is the **one** prefill-price chain (issues
+    #218, #290): the size curve at the thread's `prompt_tokens` → the persisted
+    scalar rate → the configured default → the ledger's cold measurement → a
+    probe that is being run. The proxy passes its own resolver in, so this
+    function never grows a second copy of that order; without one, the config's
+    size curve, its scalar rate and `rebind.default_pp_tps` are the whole chain.
     """
     rb = cfg.placement.rebind
     opt = cfg.placement.optimizer
     now = now if now is not None else time.time()
     if pp_tps_of is None:
-        def _configured_pp_tps(host: HostRuntime, model: str) -> float | None:
-            return host.cfg.pp_tps or rb.default_pp_tps
-        pp_tps_of = _configured_pp_tps
+        def _configured_pp_tps(host: HostRuntime, model: str, tokens: int
+                               ) -> tuple[float | None, str | None]:
+            curve = cfg.load_key_curve(host.cfg, model)
+            if curve:
+                rate, _prov = _pp_rate_at(curve, tokens)
+                if rate is not None:
+                    return float(rate), "curve"
+            persisted = cfg.load_key_rate(host.cfg, "pp", model)
+            if persisted:
+                return (float(persisted),
+                        cfg.load_key_source(host.cfg, "pp", model) or "operator")
+            if rb.default_pp_tps:
+                return float(rb.default_pp_tps), "default"
+            return None, None
+        resolve_pp = _configured_pp_tps
+    else:
+        resolve_pp = pp_tps_of
     if not opt.enabled:
         return RebindPlan(reason="disabled", detail="placement.optimizer.enabled is false")
     if not rb.enabled:
@@ -1168,7 +1309,7 @@ def plan_rebind(fleet: Fleet, cfg: Config, registry: ThreadRegistry, *,
                               registry.weighted_slots(src.cfg.name, model, decay))
         remaining = registry.ttl_of(thread) - idle
 
-        best: tuple[float, HostRuntime, float, float] | None = None
+        best: tuple[float, HostRuntime, float, float, float, str | None] | None = None
         for host in fleet.hosts:
             if host.cfg.name == src.cfg.name or not host.cfg.enabled:
                 continue
@@ -1185,7 +1326,11 @@ def plan_rebind(fleet: Fleet, cfg: Config, registry: ThreadRegistry, *,
                 continue
             if registry.slots_on_host(host.cfg.name) >= host.cfg.max_threads:
                 continue
-            pp_tps = pp_tps_of(host, model)
+            priced = resolve_pp(host, model, tokens)
+            if isinstance(priced, tuple):
+                pp_tps, pp_source = priced
+            else:
+                pp_tps, pp_source = priced, None
             if not pp_tps:
                 # No price model *yet* — the chain has asked the node to
                 # measure one (issue #218). An unmeasured prefill cannot be
@@ -1224,14 +1369,15 @@ def plan_rebind(fleet: Fleet, cfg: Config, registry: ThreadRegistry, *,
                 detail = f"gain {gain:.1f}s < {cost:.1f}s × {rb.safety_factor:g}"
                 continue
             if best is None or delta > best[0]:
-                best = (delta, host, gain, cost)
+                best = (delta, host, gain, cost, float(pp_tps), pp_source)
 
         if best is None:
             continue
-        delta, dst, gain, cost = best
+        delta, dst, gain, cost, pp_rate, pp_source = best
         return RebindPlan(src=src.cfg.name, dst=dst.cfg.name, thread_key=thread.key,
                           model=model, delta_total=delta,
                           gain_seconds=round(gain, 1), cost_seconds=round(cost, 1),
+                          pp_rate=pp_rate, pp_source=pp_source,
                           reason="ok", detail=f"{src.cfg.name}->{dst.cfg.name}",
                           thread=thread)
 
@@ -1359,6 +1505,9 @@ class MigrateHost:
 
     name: str
     pp_tps: float = 0.0            # prefill price; 0 = not measured (yet), never infinite
+    #: Where the prefill price came from (issue #290): `curve`, `calibration`,
+    #: `estimated`, `operator`, `ledger`, `default` or `None`.
+    pp_source: str | None = None
     tg_tps: float = 0.0            # what the node delivers now, for the log line
     curve: dict[float, float] = field(default_factory=dict)   # rate_h(n), this model
     threads: int = 0               # `m`: effective streams of this model here,
@@ -1609,7 +1758,11 @@ def _price_move(*, src: MigrateHost, dst: MigrateHost, tokens: int, turns_left: 
     (guard off, the node decides) both leave the question unanswered, and an
     unanswered question must not become a "no".
     """
-    priced: dict[str, float | str | None] = {"dst": dst.name}
+    priced: dict[str, float | str | None] = {
+        "dst": dst.name,
+        "pp_rate": float(dst.pp_tps) if dst.pp_tps > 0 else None,
+        "pp_source": dst.pp_source,
+    }
     if (dst.ceiling_bytes and dst.used_bytes is not None and dst.hard_threshold > 0):
         target = dst.hard_threshold * dst.ceiling_bytes
         if dst.used_bytes >= target:
@@ -1866,6 +2019,8 @@ def fleet_view(fleet: Fleet, cfg: Config, registry: ThreadRegistry, model: str, 
         hosts[host.cfg.name] = MigrateHost(
             name=host.cfg.name,
             pp_tps=float(host.cfg.pp_tps or rb.default_pp_tps or 0.0),
+            pp_source=("operator" if host.cfg.pp_tps
+                       else ("default" if rb.default_pp_tps else None)),
             tg_tps=float((host.metrics.get(model) or {}).get("tg_tps") or 0.0),
             curve=dict(host.curve(model=model)),
             threads=effective_streams(inflight, weighted, arriving=1),

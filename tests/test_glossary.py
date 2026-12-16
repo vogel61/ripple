@@ -386,7 +386,7 @@ def translation_files() -> list[pathlib.Path]:
 
 
 def test_every_translation_file_is_complete(entries):
-    """All 45 entries or none — a half-translated language is the failure.
+    """All 49 entries or none — a half-translated language is the failure.
 
     The key is the English term, so a missing entry is a missing key and not an
     empty body; an entry in only one direction fails here.
@@ -400,7 +400,7 @@ def test_every_translation_file_is_complete(entries):
         assert payload["source"] == "docs/glossary.json", path.name
         got = payload["entries"]
         assert set(got) == {entry["term"] for entry in entries}, path.name
-        assert len(got) == 45, (path.name, len(got))
+        assert len(got) == 49, (path.name, len(got))
         for key, value in got.items():
             assert set(value) == {"term", "body"}, (path.name, key)
             assert value["term"].strip() and value["body"].strip(), (path.name, key)
@@ -462,11 +462,11 @@ def test_the_page_renders_the_translated_entry_and_its_see_list():
     assert '<li><a href="#node">Knoten</a></li>' in body
     assert "Alle Knoten, die eine RIPPLE-Instanz kennt" in body
     assert 'class="untranslated-mark"' not in body
-    assert "45 Einträge" in body
+    assert "49 Einträge" in body
 
 
 def test_a_language_without_a_file_is_named_not_served_as_english(monkeypatch):
-    """A language with no file: 45 of 45 are named, and every entry is marked.
+    """A language with no file: 49 of 49 are named, and every entry is marked.
 
     The absence is simulated, not borrowed from a language that happens to be
     untranslated: this test used `it` until `it` was translated, and would then
@@ -478,8 +478,8 @@ def test_a_language_without_a_file_is_named_not_served_as_english(monkeypatch):
     monkeypatch.setattr(glossary_page, "translation_path", lambda lang: None)
     body = render_glossary_page("it")
     catalog = json.loads((I18N / "it.json").read_text(encoding="utf-8"))
-    assert catalog["glossary.untranslated"].format(n=45, total=45) in body
-    assert body.count('class="untranslated-mark"') == 45
+    assert catalog["glossary.untranslated"].format(n=49, total=49) in body
+    assert body.count('class="untranslated-mark"') == 49
     assert 'untranslated-note"' in body
 
 
@@ -492,7 +492,7 @@ def test_one_missing_entry_is_counted_and_marked(monkeypatch, entries):
 
     body = render_glossary_page("de")
     catalog = json.loads((I18N / "de.json").read_text(encoding="utf-8"))
-    assert catalog["glossary.untranslated"].format(n=1, total=45) in body
+    assert catalog["glossary.untranslated"].format(n=1, total=49) in body
     assert body.count('class="untranslated-mark"') == 1
     # the gap keeps the English text, marked — it is not dropped and not invented
     assert "The place a conversation keeps on one node" in body
@@ -515,5 +515,5 @@ def test_the_english_page_is_the_source_unchanged(entries):
     assert translation_path("en") is None
     body = render_glossary_page("en")
     assert 'class="untranslated-mark"' not in body and 'untranslated-note"' not in body
-    assert "45 entries" in body
+    assert "49 entries" in body
     assert re.findall(r'<h2 id="[^"]+">([^<]+)</h2>', body) == [entry["term"] for entry in entries]

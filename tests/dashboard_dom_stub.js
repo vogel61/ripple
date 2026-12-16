@@ -464,6 +464,29 @@ function rendered() {
     parts['banners_' + name] = api.renderBanners(view);
   }
 
+  /* The measurement window (#283): `fixture.quiet` maps a name to a `quiet`
+     object, and the stub writes it on to the payload the way `/healthz` carries
+     it. One run per name, so a test reads the banner of an open window, of one
+     without a reason and of a closed one from the same page — and two runs with
+     the same `until` but different `seconds_left` show that the countdown comes
+     from the payload and not from a timer of the page's own. */
+  for (const [name, q] of Object.entries(fixture.quiet || {})) {
+    const view = JSON.parse(JSON.stringify(fixture.healthz));
+    view.quiet = q;
+    parts['banners_' + name] = api.renderBanners(view);
+  }
+
+  /* The calibration offer (#292): `fixture.calibration` maps a name to a
+     `calibration` object, written on to the payload the way `/healthz` carries
+     it. One run per name, so a test reads the banner of an offered fleet, of one
+     with a declined pair and of a fully priced one from the same page — the page
+     computes nothing, it draws what the server answered. */
+  for (const [name, c] of Object.entries(fixture.calibration || {})) {
+    const view = JSON.parse(JSON.stringify(fixture.healthz));
+    view.calibration = c;
+    parts['banners_' + name] = api.renderBanners(view);
+  }
+
   /* A load RIPPLE did not start (#249): `fixture.foreign` maps a name to a list
      of `{host, load}` entries, and the stub writes them on to the host rows the
      way `/healthz` carries them (`hosts[].load`). One run per name, so a test
@@ -578,6 +601,18 @@ function rendered() {
   parts.models_collapsed = document.getElementById('models').__html;
   api.setDim(true);
   parts.models_expanded = document.getElementById('models').__html;
+
+  /* Die Modelltabelle in beiden Sprachen (#293): die breiteste Zeile der
+     Preis-Zelle entscheidet, ob die Spalte ihre 186 px trägt, und sie ist in
+     `de` eine andere als in `en`. Gerendert mit demselben Payload, danach
+     steht die Sprache wieder wie vorher. */
+  const modelsLang = api.lang;
+  parts.models_langs = {};
+  for (const code of ['en', 'de']) {
+    api.chooseLang(code);
+    parts.models_langs[code] = api.renderModels(fixture.healthz);
+  }
+  api.chooseLang(modelsLang);
 
   /* A language switch must change the words, not the markup (issue #17): the
      same render functions, run in the other language on the same payload, have

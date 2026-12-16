@@ -32,6 +32,7 @@ import pytest
 
 from ripple.config import DiscoveryConfig, FIELD_HELP, PlacementConfig
 from ripple.dashboard import render_dashboard
+from ripple.prefill_tour import CALIBRATION_CONSEQUENCE
 from ripple.proxy import (INHERITED_LABEL_REASON, QUERY_FAILED_REASON,
                           UNOWNED_LABEL_REASON, UNSUPERVISED_REASON)
 from ripple.stats import BUCKET_SECONDS, Stats, node_series, series_path
@@ -117,6 +118,10 @@ def _host(name: str, *, role: str, site: str, address: str, ceiling: int,
         "load": None,
         "node_id": f"node-{name}", "node_id_expected": f"node-{name}",
         "identity_ok": True, "version": "0.8.0rc1", "guard_enabled": True,
+        # The machine itself (issue hw-card). The base row carries an empty object —
+        # the shape an older oMLX answers — so the default fixture renders the
+        # dash; the two fleet rows below fill it with what their node said.
+        "hardware": {},
         "hard_threshold": 0.95, "ceiling_bytes": ceiling,
         "used_bytes": used, "used_bytes_measured": measured,
         "used_ratio": round(used / ceiling, 4),
@@ -153,6 +158,27 @@ M3_CEILING = 528_201_093_960
 M3_USED = 460_177_761_039
 M3_MEASURED = 442_072_859_304
 DEEPSEEK = "DeepSeek-V4.1-Flash-1017-oQ4e-mtp"
+
+# What each node answered on `/admin/api/device-info` and `/v1/models/status`
+# (issue hw-card, measured 13.12.2026). Two different machines with two different
+# measured slopes: 0.203 s/GB → 4.9 GB/s on the M5, 0.548 s/GB → 1.8 GB/s on
+# the M3. The card has to show each node its own.
+M5_HW = {"chip": "M5", "variant": "Ultra", "chip_name": "M5 Ultra",
+         "gpu_cores": 80, "memory_gb": 512,
+         "load_seconds_per_gb": 0.20331452752688645, "load_rate_gbs": 4.9,
+         "owner_hash": "f63b5ad7a571566bf73946f9f192a66925af4d4331d725a152aa8abfada30e30",
+         "cache": {"enabled": True, "hot_cache_max_size_gb": 15.0,
+                   "ssd_cache_max_size_gb": 133.0,
+                   "ssd_cache_dir": "/Volumes/CACHE/.omlx/cache"}}
+M3_HW = {"chip": "M3", "variant": "Ultra", "chip_name": "M3 Ultra",
+         "gpu_cores": 80, "memory_gb": 512,
+         "load_seconds_per_gb": 0.548, "load_rate_gbs": 1.8,
+         "owner_hash": "231f45882491b06776d01d82c1b9f0ae06232bb1b53d8551523fbec1d433c8ab",
+         "cache": {"enabled": False, "hot_cache_max_size_gb": None,
+                   "ssd_cache_max_size_gb": None, "ssd_cache_dir": None}}
+# The two node ids the machines report — a clone keeps the *name*, never the id.
+M5_NODE = "11111111-1111-4111-8111-111111111111"
+M3_NODE = "22222222-2222-4222-8222-222222222222"
 
 # The instant the DOM stub's browser clock stands at (`clockMs` in
 # tests/dashboard_dom_stub.js). `_healthz()["server_time"]` is the same number,
@@ -301,6 +327,13 @@ def _healthz() -> dict:
                          "lifecycle": True, "identity": True, "prefix_cache": True,
                          "eviction_guard": True},
         "warnings": [],
+        # The calibration offer (issue #292): the server decides which pairs are
+        # unpriced, the page only draws them. Empty here — the base fixture is a
+        # priced fleet, and a banner nobody asked for would break every
+        # `banners == ""` measurement below.
+        "calibration": {"pairs": [], "declined": {},
+                        "consequence": CALIBRATION_CONSEQUENCE, "tokens": 16000,
+                        "utility": [], "utility_minutes": 5},
         # The drain deadline a removal waits out (#70), read by the node tab's
         # removal dialog (#71) — `/healthz → fleet.drain_seconds`.
         "fleet": {"overlay_file": None, "overlay_persist": False, "overlay_error": None,
@@ -316,6 +349,45 @@ def _healthz() -> dict:
             "target": {"alpha": 0.6, "beta": 0.4},
             "target_share": {"alpha": 0.6, "beta": 0.4},
             "actual_share": {"alpha": 1.0, "beta": 0.0},
+            # Der effektive Prefill-Preis je (Modell, Knoten) samt Herkunft
+            # (#288). Drei Zustände in einem Payload, weil genau das die Zelle
+            # unterscheiden muss: zwei kalibrierte Paare (die Tour, #291), ein
+            # geschätztes (der Estimator, p90 über 188 kalte Minuten — der
+            # 3 677-tok/s-Wert des Issues), und Paare ohne jeden Preis
+            # (MarkItDown, Qwen3.5-9B) — die tragen keinen Eintrag, weder in
+            # `models` noch in `source`.
+            "load_keys": {
+                "pp": {"calibrated": False, "rates": None},
+                "tg": {"calibrated": False, "rates": None},
+                "models": {
+                    DEEPSEEK: {"pp": {"alpha": 4543.23, "beta": 1089.43}},
+                    "GLM-5.2-oQ4": {"pp": {"alpha": 3677.0}},
+                },
+                "source": {
+                    DEEPSEEK: {"pp": {"alpha": "calibration", "beta": "calibration"}},
+                    "GLM-5.2-oQ4": {"pp": {"alpha": "estimated"}},
+                },
+                "estimates": {
+                    DEEPSEEK: {"alpha": {"pp": {"rate": None, "minutes": 1,
+                                                   "source": "calibration"}}},
+                    "GLM-5.2-oQ4": {"alpha": {"pp": {"rate": 3677.0, "minutes": 188,
+                                                        "source": "estimated"}}},
+                },
+            },
+            # Die warme Hälfte (#288): Median von prompt_eval_duration über die
+            # Minuten, deren Prompt überwiegend aus dem Prefix-Cache kam. Die
+            # Summen `cached`/`prompt` gehören zu denselben Minuten — sie sind
+            # die Zahl im Tooltip, keine zweite Auswahl. Qwen3.5-9B fehlt
+            # absichtlich: für das Paar gibt es keine warme Minute, und dann
+            # steht dort ein Strich mit Grund, keine erfundene Null.
+            "warm_pp": {
+                DEEPSEEK: {
+                    "alpha": {"ttft_s": 0.803, "minutes": 71,
+                                 "cached": 322_398, "prompt": 325_000},
+                    "beta": {"ttft_s": 2.35, "minutes": 35,
+                                "cached": 265_300, "prompt": 274_400},
+                },
+            },
             "registry": [{
                 "key": "4b17eecc4cf0a8a5", "model": DEEPSEEK, "host": "alpha",
                 "source": "new", "kind": "interactive", "key_name": "alice",
@@ -333,6 +405,9 @@ def _healthz() -> dict:
                   ceiling=M5_CEILING, used=M5_USED, measured=M5_MEASURED,
                   weight=3.0, target_share=0.6, thread_slots=1, requests_total=310,
                   models_loaded=[DEEPSEEK, "MarkItDown"], models_available=23,
+                  # The machine it runs on (hw-card): chip, cores, memory and the
+                  # load rate its own storage measured.
+                  hardware=dict(M5_HW),
                   # Two models, two phases: the aggregate of the node is prefill
                   # (issue #18). The card blinks, the two dots blink in their own
                   # colour.
@@ -356,6 +431,10 @@ def _healthz() -> dict:
                   weight=2.0, target_share=0.4, requests_total=103,
                   models_loaded=[DEEPSEEK, "MarkItDown", "Qwen3.5-9B-oQ4e-mtp"],
                   models_available=6,
+                  # The other machine (hw-card): the same name in the OS
+                  # (`MacStudio-von-the operator.local`, M5 was cloned from M3), a
+                  # different chip and half the load rate.
+                  hardware=dict(M3_HW),
                   # The 9B model of issue #91: loaded, answering 56 requests in
                   # the window, and holding no thread — it must still have a row.
                   requests_by_model={DEEPSEEK: 24, "Qwen3.5-9B-oQ4e-mtp": 56},
@@ -2156,6 +2235,118 @@ def test_the_stripe_hangs_on_the_node_id_not_on_the_position(tmp_path):
         {s["host"] for s in _stripes(forward["parts"]["dist"])}
 
 
+# -- Die Maschine (issue hw-card) ----------------------------------------------
+def test_the_fleet_card_shows_the_machine_the_node_runs_on(rendered, en):
+    """Chip and variant, GPU cores, memory and the load rate the node measured.
+
+    One line under the card's head, fed by `/healthz → hosts[].hardware`. The
+    rate is the node's own measurement (`1 ÷ load_seconds_per_gb_estimate`) and
+    not an estimate of ours: 0.203 s/GB is 4.9 GB/s, 0.548 s/GB is 1.8 GB/s.
+    Each card carries the machine of *its* row.
+    """
+    fleet = rendered["parts"]["fleet"]
+    card = _card(fleet, "alpha")
+    assert 'class="host-hw' in card
+    assert "M5 Ultra" in card
+    assert en["fleet.hw_gpu"].replace("{v}", "80") in card
+    assert en["fleet.hw_ram"].replace("{v}", "512") in card
+    assert en["fleet.hw_rate"].replace("{v}", "4.9") in card
+    # the cache is the machine's, not the model's (issue #286)
+    assert en["fleet.hw_cache"].replace("{v}", "15") in card
+    # the id of that node, short enough for the line
+    assert "node-M5-" in card
+
+    other = _card(fleet, "beta")
+    assert "M3 Ultra" in other
+    assert en["fleet.hw_rate"].replace("{v}", "1.8") in other
+    assert en["fleet.hw_cache_off"] in other
+    assert "M5 Ultra" not in other and "4.9" not in other
+
+
+def test_a_node_without_hardware_shows_a_dash_and_never_a_zero(tmp_path, en):
+    """An older oMLX or a foreign backend answers neither endpoint.
+
+    Then the four labels stay and every value is `—`. `0 GB RAM` would be a
+    measurement nobody made, and `0 GB/s` would read as an infinitely slow node
+    instead of as "not reported".
+    """
+    data = _stub_fixture()
+    for host in data["healthz"]["hosts"]:
+        host["hardware"] = {}
+    card = _card(_run_stub(tmp_path, data)["parts"]["fleet"], "alpha")
+
+    assert "Chip —" in card
+    assert en["fleet.hw_gpu"].replace("{v}", "—") in card
+    assert en["fleet.hw_ram"].replace("{v}", "—") in card
+    assert en["fleet.hw_rate"].replace("{v}", "—") in card
+    # a node without the cache block shows a dash, never "Cache off"
+    assert en["fleet.hw_cache_off"] not in card
+    assert re.search(r'<span class="num tip" data-tip="[^"]*hosts\[\]\.hardware\.cache'
+                     r'[^"]*">—</span>', card)
+    assert "0 GB RAM" not in card and "0.0 GB/s" not in card
+    # the identity does not depend on the hardware: the id is still there
+    assert "node-M5-" in card
+
+
+def test_the_cache_span_carries_the_ssd_details_and_the_source(rendered, en):
+    """Issue #286: the machine line carries the cache, the tooltip the details.
+
+    One number on the line (`Cache 15 GB`), the SSD size and directory in the
+    tooltip beside the source path that names the field.
+    """
+    card = _card(rendered["parts"]["fleet"], "alpha")
+    found = re.search(
+        r'<span class="num tip" data-tip="([^"]*hosts\[\]\.hardware\.cache[^"]*)">([^<]*)</span>',
+        card)
+    assert found, "the cache span or its source tooltip is missing"
+    tip = html.unescape(found[1])
+    assert found[2] == en["fleet.hw_cache"].replace("{v}", "15")
+    assert "/Volumes/CACHE/.omlx/cache" in tip
+    assert "133" in tip
+    assert "hosts[].hardware.cache" in tip
+
+
+def test_two_nodes_with_one_name_show_their_own_machine(tmp_path):
+    """The name is not an identity — the `node_id` is.
+
+    alpha was cloned from beta, and both machines are called
+    `MacStudio-von-the operator.local` at the OS level. A payload with two rows of
+    one name must not merge them: both cards stay, each with its own chip, its
+    own rate and its own id, and the id is what a reader tells them apart by.
+    """
+    data = _stub_fixture()
+    name = "MacStudio-von-the operator.local"
+    first, second = data["healthz"]["hosts"]
+    for host, node, hardware in ((first, M5_NODE, M5_HW), (second, M3_NODE, M3_HW)):
+        host["name"] = name
+        host["node_id"] = host["node_id_expected"] = node
+        host["hardware"] = dict(hardware)
+
+    fleet = _run_stub(tmp_path, data)["parts"]["fleet"]
+    cards = fleet.split('<article class="card host"')[1:]
+    assert len(cards) == 2
+    assert "M5 Ultra" in cards[0] and "4.9 GB/s load" in cards[0]
+    assert M5_NODE[:8] in cards[0]
+    assert "M3 Ultra" in cards[1] and "1.8 GB/s load" in cards[1]
+    assert M3_NODE[:8] in cards[1]
+    # nothing bled from one card into the other
+    assert "M3 Ultra" not in cards[0] and "M5 Ultra" not in cards[1]
+    assert M3_NODE[:8] not in cards[0] and M5_NODE[:8] not in cards[1]
+
+
+def test_the_hardware_line_is_one_row_and_not_a_new_raster(css):
+    """The card keeps its grid: the machine is a line of text like the foot.
+
+    No new column, no second bar — one flex row at the smallest type size, the
+    same tone as the card's other side notes.
+    """
+    rule = re.search(r"\.host-hw\{([^}]*)\}", css)
+    assert rule, "the hardware line has no rule"
+    body = rule[1]
+    assert "display:flex" in body and "font-size:var(--t-xs)" in body
+    assert "grid" not in body
+
+
 def test_two_hosts_stay_apart_without_the_colour_channel(rendered, css):
     """The grey-scale check of §6, as three measurable facts.
 
@@ -2456,9 +2647,9 @@ def test_the_disclosure_triangle_is_three_to_four_times_bigger(css):
 # -- what the JavaScript renders -------------------------------------------
 def test_the_model_table_head_matches_its_body(rendered):
     table = _table(rendered["parts"]["models"])
-    assert len(table.head) == 8
+    assert len(table.head) == 9
     assert table.body, "the model table is empty"
-    assert set(_effective_columns(table.body)) == {8}
+    assert set(_effective_columns(table.body)) == {9}
 
 
 def test_the_decision_log_head_matches_its_body(rendered):
@@ -2488,6 +2679,294 @@ def test_every_number_in_the_model_table_has_a_source(rendered):
     # named only in the tooltip
     assert "measured here" in heads
     assert "capability" not in heads
+
+
+# -- der Prefill-Preis und die warme Latenz je (Modell, Knoten) — #288 -------
+# Die Zelle trägt zwei Aussagen in zwei Einheiten: was ein **kalter** Prefill
+# dieses Paares kostet (tok/s, mit seiner Herkunft) und wie lange derselbe
+# Prompt **warm** bis zum ersten Token braucht (Sekunden). Eine Rate aus einer
+# warmen Minute gibt es nicht: 4 540 Token in 0,11 s sind 41 000 tok/s, die zwei
+# nicht gecachten Token darin 18 tok/s — beides Overhead, nicht Kapazität.
+def _pp_lines(markup: str, model: str, host: str) -> list[tuple[str, str]]:
+    """Die zwei Zeilen der Prefill-Zelle: `(tooltip, text)`, in Reihenfolge."""
+    row = _row_markup(markup, model, host)
+    found = re.search(r'<td class="num dpp"[^>]*>(.*?)</td>', row, re.S)
+    assert found, "no prefill cell in the row %s|%s" % (model, host)
+    return [(html.unescape(tip), re.sub(r"<[^>]+>", "", text).strip())
+            for tip, text in re.findall(
+                r'data-tip="([^"]*)"[^>]*>(.*?)</span>', found[1], re.S)]
+
+
+def test_a_calibrated_pair_shows_its_rate_and_says_kalibriert(rendered):
+    """Der Preis steht da, und **ohne Hover** steht daneben, woher er kommt.
+
+    Die zwei kalibrierten Paare der Tour (#291): DeepSeek 4 543,23 tok/s auf M5
+    und 1 089,43 auf M3. `kalibriert` ist eine andere Behauptung als `gemessen`
+    — eine 16k-Messung gegen einen p90 über whatever Minuten der Verkehr
+    hergab —, deshalb trägt die Zelle das Wort und nicht nur die Zahl.
+    """
+    for host, rate in (("alpha", "4,543"), ("beta", "1,089")):
+        lines = _pp_lines(rendered["parts"]["models"], DEEPSEEK, host)
+        assert lines[0][1] == _en()["models.pp_calibrated"].replace("{v}", rate), lines
+        # der kalte Preis und die warme Latenz, in dieser Reihenfolge
+        assert lines[1][1].startswith("TTFT warm ")
+
+
+def test_an_estimated_pair_is_measured_and_names_its_minutes(rendered):
+    """`estimated` heißt `gemessen`, und der Tooltip nennt die Minuten.
+
+    GLM-5.2-oQ4 auf M5: 3 677 tok/s aus 188 kalten Minuten — genau der kalte
+    Wert des Issues. Eine Zahl ohne ihre Probenzahl wäre die Behauptung, der
+    p90 ruhe auf dem ganzen Tag.
+    """
+    lines = _pp_lines(rendered["parts"]["models"], "GLM-5.2-oQ4", "alpha")
+    assert lines[0][1] == _en()["models.pp_measured"].replace("{v}", "3,677"), lines
+    assert "188" in lines[0][0]
+    assert "cached_tokens" in lines[0][0]
+
+
+def test_a_pair_without_a_price_shows_a_dash_and_the_reason(rendered):
+    """Kein Preis ist nicht `0` und nicht leer, sondern `—` mit Grund.
+
+    Qwen3.5-9B auf M3 hat weder eine Kalibrierung noch einen Schätzer-Wert: der
+    Grund ist `no_sample` — keine kalte Minute im Fenster. MarkItDown (ein
+    oMLX-Werkzeug) hat gar keinen Preis.
+    """
+    for model, host in (("Qwen3.5-9B-oQ4e-mtp", "beta"), ("MarkItDown", "alpha")):
+        lines = _pp_lines(rendered["parts"]["models"], model, host)
+        assert lines[0][1] == "—", (model, host, lines)
+        assert "no_sample" in lines[0][0], (model, host, lines[0][0])
+
+
+def test_a_hand_set_price_shows_its_number_and_says_gesetzt(tmp_path):
+    """`source: operator` ist keine Messung — steht aber als Zahl da, mit Wort.
+
+    Der Betreiber kann einen Preis von Hand setzen (oder er kommt aus
+    `config.yaml`); der ist konfiguriert, nicht effektiv gemessen. Bis #293
+    stand dafür `—` in der Zelle — dasselbe Zeichen wie „es gibt keinen Preis",
+    während der eigene Tooltip die Zahl nannte. Vier Herkünfte, vier Wörter:
+    `gesetzt` ist die vierte, und sie braucht keinen Hover.
+    """
+    data = _stub_fixture()
+    keys = data["healthz"]["threads"]["load_keys"]
+    keys["models"]["GLM-5.2-oQ4"]["pp"]["alpha"] = 4000.0
+    keys["source"]["GLM-5.2-oQ4"]["pp"].pop("alpha")
+    run = _run_stub(tmp_path, data)
+    lines = _pp_lines(run["parts"]["models"], "GLM-5.2-oQ4", "alpha")
+    assert lines[0][1] == _en()["models.pp_operator"].replace("{v}", "4,000"), lines
+    assert lines[0][1] != "—"
+    # der Tooltip bleibt der des Betreibers: die Zahl und ihre Herkunft
+    assert "4,000" in lines[0][0] and "operator" in lines[0][0]
+
+
+# -- die Breite der Preis-Zelle (#293) ---------------------------------------
+# Die Spalte ist 186 px fest (#288) und `#models th,#models td` polstert 8 px je
+# Seite: der Inhalt der Zelle ist 170 px. Der DOM-Stub hat keinen Layout-Motor,
+# deshalb wird die Zeile gemessen wie in #77/#145 — die Textbreite aus dem
+# Katalog, mal der Breite eines Zeichens der 12-px-Systemschrift.
+#
+# Am 14.12.2026 im Browser nachgemessen (Chromium, 1440 px, `table-layout:fixed`,
+# das gerenderte Markup dieser Fixture in beiden Sprachen):
+#   `PP 4.543 tok/s · kalibriert` 153,6 px   `PP 4,543 tok/s · calibrated` 160,8 px
+#   `PP 4.000 tok/s · gesetzt`    146,0 px   `PP 4,000 tok/s · set`        119,2 px
+# Zelle 186 / 186 und Zeile 170 / 170 (`scrollWidth` gegen `clientWidth`) in
+# jeder der sechs Preis-Zellen beider Läufe: kein Umbruch, keine zweite Zeile,
+# die Spalte bleibt bei 186 px. Die neue Zeile ist in beiden Sprachen kürzer als
+# `kalibriert`, sie verschiebt also keine Spalte.
+PP_CELL_CONTENT = 170          # 186 px Spalte minus 2 × 8 px Polsterung
+PP_CHAR_PX = 5.96              # 12 px System-UI: 160,8 px / 27 Zeichen (en, #293)
+
+
+def _pp_price_texts(markup: str) -> list[str]:
+    """Die erste Zeile jeder Preis-Zelle — die Zeile, die den Preis trägt."""
+    out = []
+    for cell in re.findall(r'<td class="num dpp"[^>]*>(.*?)</td>', markup, re.S):
+        found = re.search(r'<span class="tip pp-line"[^>]*>(.*?)</span>', cell, re.S)
+        assert found, cell[:200]
+        out.append(html.unescape(re.sub(r"<[^>]+>", "", found[1])).strip())
+    return out
+
+
+def test_the_set_label_fits_the_price_column_without_a_second_line(tmp_path):
+    """`gesetzt` passt in die 170 px, die die Spalte hergibt — in de und in en.
+
+    Die Spalte trägt ihr Maß aus der breitesten Zeile, die sie je zeigt, und das
+    war `kalibriert`. Die vierte Herkunft ist kürzer, also darf die Spalte ihre
+    186 px behalten: gemessen wird jede Preiszeile der Tabelle, in beiden
+    Sprachen, damit die Zahl daneben mitzählt (4 000 hier, 4 543 dort). Und der
+    Strich steht nur noch, wo es wirklich keinen Preis gibt.
+    """
+    data = _stub_fixture()
+    keys = data["healthz"]["threads"]["load_keys"]
+    keys["models"]["GLM-5.2-oQ4"]["pp"]["alpha"] = 4000.0
+    keys["source"]["GLM-5.2-oQ4"]["pp"].pop("alpha")
+    run = _run_stub(tmp_path, data)
+    for lang in ("en", "de"):
+        cat = _catalog(lang)
+        texts = _pp_price_texts(run["parts"]["models_langs"][lang])
+        assert texts, lang
+        rate = "4.000" if lang == "de" else "4,000"
+        operator = cat["models.pp_operator"].replace("{v}", rate)
+        assert operator in texts, (lang, operator, texts)
+        # der Strich gehört zum Zustand `none`, nie neben eine Zahl
+        assert all(t == "—" or "tok/s" in t for t in texts), (lang, texts)
+        # die breiteste Zeile der Zelle, gegen das, was die Spalte hergibt
+        widest = max(texts, key=len)
+        assert len(widest) * PP_CHAR_PX <= PP_CELL_CONTENT, (lang, widest)
+        # und die neue Zeile ist nicht die breiteste: `kalibriert` bleibt es
+        calib = [t for t in texts
+                 if t.endswith(cat["models.pp_calibrated"].split("· ")[-1])]
+        assert calib, (lang, texts)
+        assert len(operator) <= len(max(calib, key=len)), (lang, operator)
+
+
+def test_the_warm_latency_is_a_time_and_never_a_rate(rendered):
+    """`TTFT warm 0,80 s` — und in dieser Zelle steht kein `tok/s`.
+
+    Der Median aus 71 warmen Minuten auf M5, mit dem Anteil, den der Cache
+    gehalten hat, im Tooltip. Eine Rate aus derselben Minute wäre 41 000 tok/s;
+    die Seite darf sie nicht einmal errechnen können.
+    """
+    lines = _pp_lines(rendered["parts"]["models"], DEEPSEEK, "alpha")
+    assert lines[1][1] == _en()["models.ttft_warm"].replace("{v}", "0.80"), lines
+    assert "tok/s" not in lines[1][1]
+    assert "71" in lines[1][0]
+    assert "322,398" in lines[1][0] and "325,000" in lines[1][0]
+
+
+def test_a_pair_without_a_warm_minute_says_so_instead_of_zero(rendered):
+    """Keine warme Minute heißt `TTFT warm —` mit Grund, nicht `0,00 s`.
+
+    Qwen3.5-9B auf M3 wurde nie zweimal mit demselben Prefix gefragt; eine Null
+    läse sich als „sofort", und das ist das Gegenteil eines kalten ersten Turns.
+    """
+    lines = _pp_lines(rendered["parts"]["models"], "Qwen3.5-9B-oQ4e-mtp", "beta")
+    assert lines[1][1] == _en()["models.ttft_none"], lines
+    assert "cache" in lines[1][0]
+
+
+def test_a_payload_without_the_two_blocks_keeps_the_column_and_says_why(tmp_path):
+    """Ein Server vor #288 trägt weder `load_keys` noch `warm_pp`.
+
+    Dann steht die Spalte trotzdem da und sagt `—` — eine verschwundene Spalte
+    sähe aus, als hätte das Paar keinen Preis, und ein geratener Wert wäre
+    schlimmer als der Strich.
+    """
+    data = _stub_fixture()
+    data["healthz"]["threads"].pop("load_keys", None)
+    data["healthz"]["threads"].pop("warm_pp", None)
+    run = _run_stub(tmp_path, data)
+    table = _table(run["parts"]["models"])
+    assert len(table.head) == 9
+    for row in table.body:
+        if len(row) < 9:
+            continue
+        assert row[4]["text"].strip() == "—" + _en()["models.ttft_none"], row[4]
+        assert row[4]["tip"], row[4]
+
+
+def test_the_calibrated_tooltip_names_the_size_the_tour_measures():
+    """Die 16 000 Token im Tooltip sind die Zahl der Tour, keine Erinnerung.
+
+    `prefill_tour.TOUR_TOKENS` ist die Größe, bei der die Kalibrierung misst;
+    steht im Katalog eine andere, behauptet der Tooltip eine Messung, die es so
+    nicht gab.
+    """
+    from ripple.prefill_tour import TOUR_TOKENS
+
+    assert TOUR_TOKENS == 16_000
+    assert "16 000" in _en()["models.pp_tip_calibrated"]
+    assert "16 000" in _de()["models.pp_tip_calibrated"]
+
+
+# Die vier Paare, die die Tour am 14.12.2026 auf der Produktion gesetzt hat
+# (14 847–16 116 Prompt-Token, `cached_tokens = 0`). Sie sind die Abnahme des
+# Issues: der Betreiber hat sie gesetzt und konnte sie danach nirgends sehen.
+TODAY = {
+    DEEPSEEK: {"alpha": 4543.23, "beta": 1089.43},
+    "Qwen3.5-9B-oQ4e-mtp": {"alpha": 5835.26, "beta": 1379.43},
+}
+
+
+def _healthz_today() -> dict:
+    """`_healthz` mit den vier kalibrierten Paaren — und dem 9B auch auf M5.
+
+    Die Basis-Fixture bietet Qwen3.5-9B nur auf M3 an; für die Abnahme braucht
+    das vierte Paar eine Zeile, sonst prüft der Test drei von vier.
+    """
+    h = json.loads(json.dumps(_healthz()))
+    for m in h["models"]:
+        if m["id"] != "Qwen3.5-9B-oQ4e-mtp":
+            continue
+        row = json.loads(json.dumps(m["hosts"][0]))
+        row.update({"host": "alpha", "thread_slots": 0, "threads": 0})
+        m["hosts"].insert(0, row)
+    keys = h["threads"]["load_keys"]
+    keys["models"] = {model: {"pp": dict(pairs)} for model, pairs in TODAY.items()}
+    keys["source"] = {model: {"pp": {host: "calibration" for host in pairs}}
+                      for model, pairs in TODAY.items()}
+    keys["pp"] = {"calibrated": False, "rates": None}
+    return h
+
+
+@pytest.fixture(scope="module")
+def today(tmp_path_factory) -> dict:
+    return _run_stub(tmp_path_factory.mktemp("dashboard-pp-today"),
+                     _stub_fixture(healthz=_healthz_today()))
+
+
+def test_the_four_pairs_calibrated_today_are_on_the_page(today):
+    """Abnahme #288: jedes der vier Paare mit seinem Preis und `calibrated`.
+
+    Der Trenner folgt der Seite (Deutsch `4.543`, Englisch `4,543`), nicht der
+    dünnen Leertaste des Issues: eine Tabelle hat eine Gruppierungsregel.
+    """
+    for model, pairs in TODAY.items():
+        for host, rate in pairs.items():
+            lines = _pp_lines(today["parts"]["models"], model, host)
+            want = _en()["models.pp_calibrated"].replace("{v}", f"{rate:,.0f}")
+            assert lines[0][1] == want, (model, host, lines[0][1])
+
+
+def test_no_pair_on_that_page_reads_a_rate_from_a_warm_minute(today):
+    """Die Regel des Issues, an der Abnahme-Fixture gemessen.
+
+    Jede Prefill-Zelle ist `—`, `<Zahl> tok/s · <Herkunft>` oder `TTFT warm
+    <Zahl> s`. Eine dritte Form — ein tok/s aus einer warmen Minute — gibt es
+    nicht: 4 540 Token in 0,11 s wären 41 000 tok/s, und diese Zahl darf
+    nirgends stehen.
+    """
+    markup = today["parts"]["models"]
+    cells = re.findall(r'<td class="num dpp"[^>]*>(.*?)</td>', markup, re.S)
+    assert cells
+    for cell in cells:
+        text = re.sub(r"<[^>]+>", "\n", cell)
+        for line in (l.strip() for l in text.split("\n") if l.strip()):
+            assert (line == "—" or " tok/s · " in line
+                    or line.startswith("TTFT warm ")), line
+    body = re.sub(r'data-tip="[^"]*"', "", markup)
+    assert "41,000" not in body and "41000" not in body
+    assert "tok/s" not in " ".join(
+        line for cell in cells for line in re.sub(r"<[^>]+>", "\n", cell).split("\n")
+        if line.strip().startswith("TTFT"))
+
+
+def test_the_node_level_rate_is_the_fallback_and_the_model_level_wins(tmp_path):
+    """Die Auflösung ist die des Routers: Modell schlägt Knoten.
+
+    Ein Paar ohne eigene Modellrate nimmt die des Knotens (dieselbe Kette wie
+    `cfg.load_key_rate`), und die Herkunft kommt aus derselben Ebene wie die
+    Zahl. Sonst behauptete eine Zahl die Quelle der anderen.
+    """
+    data = _stub_fixture()
+    keys = data["healthz"]["threads"]["load_keys"]
+    keys["models"]["GLM-5.2-oQ4"]["pp"].pop("alpha")
+    keys["source"]["GLM-5.2-oQ4"]["pp"].pop("alpha")
+    keys["pp"] = {"calibrated": True, "rates": {"alpha": 2400.0, "beta": 900.0}}
+    keys["source"]["*"] = {"pp": {"alpha": "estimated", "beta": "calibration"}}
+    run = _run_stub(tmp_path, data)
+    lines = _pp_lines(run["parts"]["models"], "GLM-5.2-oQ4", "alpha")
+    assert lines[0][1] == _en()["models.pp_measured"].replace("{v}", "2,400"), lines
 
 
 # -- #19: the two things the model table has to say -------------------------
@@ -2733,18 +3212,18 @@ def test_unloaded_models_are_visible_by_default(rendered):
     twenty models as gone (19.11.)."""
     default = rendered["parts"]["models_default"]
     assert "GLM-5.2-oQ4" in default
-    assert '<td colspan="8"><span class="tw" aria-hidden="true">▾</span>' in default
+    assert '<td colspan="9"><span class="tw" aria-hidden="true">▾</span>' in default
     table = _table(default)
     assert len(table.body) == _model_rows(loaded=True) + 1 + _model_rows(loaded=False)
-    assert set(_effective_columns(table.body)) == {8}
+    assert set(_effective_columns(table.body)) == {9}
 
 
 def test_the_divider_row_collapses_and_reopens(rendered):
     collapsed = rendered["parts"]["models_collapsed"]
     assert "GLM-5.2-oQ4" not in collapsed
-    assert '<td colspan="8"><span class="tw" aria-hidden="true">▸</span>' in collapsed
+    assert '<td colspan="9"><span class="tw" aria-hidden="true">▸</span>' in collapsed
     assert len(_table(collapsed).body) == _model_rows(loaded=True) + 1
-    assert set(_effective_columns(_table(collapsed).body)) == {8}
+    assert set(_effective_columns(_table(collapsed).body)) == {9}
     expanded = rendered["parts"]["models_expanded"]
     assert "GLM-5.2-oQ4" in expanded
     assert '<span class="tw" aria-hidden="true">▾</span>' in expanded
@@ -3460,12 +3939,12 @@ def test_a_utility_model_shows_no_thread_count(utility_model):
     assert '<span class="chip model-type">embedding</span>' in models
     table = _table(models)
     row = next(r for r in table.body
-               if len(r) == 8 and EMBED in r[0]["text"])
-    assert row[5]["text"].strip() == "—"
+               if len(r) == 9 and EMBED in r[0]["text"])
+    assert row[6]["text"].strip() == "—"
     chat = next(r for r in table.body
-                if len(r) == 8 and DEEPSEEK in r[0]["text"]
+                if len(r) == 9 and DEEPSEEK in r[0]["text"]
                 and "alpha" in r[1]["text"])
-    assert chat[5]["text"].strip() == "1"
+    assert chat[6]["text"].strip() == "1"
 
 
 def test_a_utility_model_distributes_requests_not_slots(utility_model):
@@ -3501,6 +3980,108 @@ def test_the_share_header_names_the_key(utility_model):
     assert "<b>Thread share</b>" in blocks[DEEPSEEK]
     assert "<b>Request share</b>" in blocks[EMBED]
     assert "<b>Thread share</b>" not in blocks[EMBED]
+
+
+# -- two load keys: the target column speaks the model's key -----------------
+# RIPPLE had one key — the weight 60 / 40 — and the nodes have two rates.
+# Measured 13.12.2026: embedding prefill 10 668 / 2 721 tok/s (3.92 : 1), chat
+# decode 51.2 / 38.7 (1.32 : 1). An embedding is pure prefill and belongs at
+# 79.7 / 20.3; measured against the weight's 40 % it showed −23 pp while it sat
+# on its own target.
+#
+# Since #287 only the **decode** key has a column. A prefill share is a number
+# nobody schedules against — `hosts[].target_share_pp` only exists when
+# somebody sets `hosts[].pp_tps` by hand, and the estimator writes rates per
+# (node, model) on purpose — so the prefill column was empty forever. It is
+# gone; a prefill model stands on the weight again, and the per-model prefill
+# rates live in the model tab. The payload below still carries the prefill
+# key, which is exactly what these tests pin: it is not read any more.
+#
+# The values are the rounded shares the server sends (`target_share_tg` on
+# `threads`, `target_share` per (model, node) row, `currency` per model).
+
+def _healthz_keys() -> dict:
+    """`_healthz_utility` plus both keys, per node and per (model, node)."""
+    h = json.loads(json.dumps(_healthz_utility()))
+    pp = {"alpha": 0.797, "beta": 0.203}
+    tg = {"alpha": 0.569, "beta": 0.431}
+    h["threads"]["target_share_pp"] = dict(pp)
+    h["threads"]["target_share_tg"] = dict(tg)
+    h["threads"]["load_keys"] = {
+        "pp": {"calibrated": True, "rates": {"alpha": 10_668.0, "beta": 2_721.0}},
+        "tg": {"calibrated": True, "rates": {"alpha": 51.2, "beta": 38.7}},
+        "models": {},
+    }
+    for model in h["models"]:
+        currency = "pp" if model["id"] == EMBED else "tg"
+        model["currency"] = currency
+        table = pp if currency == "pp" else tg
+        for row in model["hosts"]:
+            row["target_share"] = table[row["host"]]
+    return h
+
+
+@pytest.fixture(scope="module")
+def utility_keys(tmp_path_factory) -> dict:
+    """The page rendered with both keys in the payload."""
+    return _run_stub(tmp_path_factory.mktemp("dashboard-load-keys"),
+                     _stub_fixture(healthz=_healthz_keys()))
+
+
+def test_an_embedding_stands_on_the_weight_not_on_a_prefill_share(utility_keys):
+    """#287: the prefill column is gone, and a payload still carrying it changes nothing.
+
+    The fixture hands the block a calibrated prefill key — 79.7 / 20.3 on
+    `threads.target_share_pp` and the same number on every row's
+    `target_share`. A prefill is not scheduled against a share, so the column
+    never read it: the target is the weight quotient (75.0 / 25.0), and against
+    the request share (30 : 10) the delta is 0.0 on both rows.
+    """
+    block = _dist_blocks(utility_keys["parts"]["dist"])[EMBED]
+    rows = re.findall(r'<div class="dist-row[^"]*"[^>]*>(.*?)</div>', block, re.S)
+    m5, m3 = rows
+
+    assert _en()["dist.th_target_sub"] in block             # "node weight"
+    assert _en()["dist.th_target_tg"] not in block
+    assert "prefill share" not in block
+    assert ">79.7</span>" not in block and ">20.3</span>" not in block
+    assert ">75.0</span>" in m5 and ">25.0</span>" in m3
+    assert ">0.0</span>" in m5 and ">0.0</span>" in m3
+
+
+def test_a_chat_model_is_measured_against_the_decode_target(utility_keys):
+    """The same page, the other key: 56.9 / 43.1 for DeepSeek."""
+    block = _dist_blocks(utility_keys["parts"]["dist"])[DEEPSEEK]
+    rows = re.findall(r'<div class="dist-row[^"]*"[^>]*>(.*?)</div>', block, re.S)
+    m5, m3 = rows
+
+    assert _en()["dist.th_target_tg"] in block
+    assert _en()["dist.th_target_sub"] not in block
+    assert ">56.9</span>" in m5
+    assert ">43.1</span>" in m3
+
+
+def test_the_fleet_block_keeps_the_weight_as_its_target(utility_keys):
+    """The fleet row is about slots, so its target is still the weight quotient."""
+    fleet = _fleet_block(utility_keys["parts"]["dist"])
+
+    assert _en()["dist.th_target_sub"] in fleet
+    assert ">75.0</span>" in fleet or ">75.0<" in fleet
+
+
+def test_without_a_rate_the_column_says_node_weight(utility_model):
+    """No decode key in the payload (an older server): the weight, said plainly.
+
+    `utility_model` carries neither `threads.target_share_tg` nor a per-row
+    `target_share`, so the block falls back to `threads.target_share` and keeps
+    the subtitle `node weight` — which is what every file shows until a rate is
+    written, and since #287 also what a prefill model shows by design.
+    """
+    dist = utility_model["parts"]["dist"]
+    block = _dist_blocks(dist)[EMBED]
+    assert _en()["dist.th_target_sub"] in block
+    assert _en()["dist.th_target_tg"] not in block
+    assert "undefined" not in dist and "NaN" not in dist
 
 
 # -- work, not requests (D5b, issue #202) ----------------------------------
@@ -8452,36 +9033,70 @@ def _model_row(name: str, *, requests: int, completion: int, generation: float,
             "client_seconds": generation + 60.0, "requests_without_usage": 0}
 
 
-def test_the_model_capacity_is_the_sum_of_the_measured_hosts(tmp_path):
-    """#274: 17.5 on M3 plus 69.6 on M5 are 87.1 tok/s of capacity.
+def _with_deepseek_series(h: dict, *, m5=(3, 83.4), m3=(2, 61.6)) -> dict:
+    """Give both hosts a DeepSeek series entry for the current 5 s bucket.
 
-    The column is what the cluster can do for this model — the sum of the
-    `tg_tps` of the hosts that offer it, from `models[].hosts[]` of the same
-    /healthz. It is not the average of one stream: that number (47.3 live,
-    against cards reading 76.3 and 26.3) answered a different question.
+    `(n, total)` is what the node measured in that bucket — `total = n ·
+    per_thread`. `None` leaves the host without a series entry for the model;
+    `(n, None)` is an entry with no sample in the bucket.
     """
-    out = _run_stub(tmp_path, _stub_fixture(healthz=_healthz()))
-    table = _model_table(out["parts"]["load"])
-    deepseek = [r for r in table.body if r[0]["text"] == DEEPSEEK][0]
-    assert deepseek[3]["text"] == "87.1"        # 69.6 + 17.5, both measured
+    by_name = {"alpha": m5, "beta": m3}
+    for host in h["hosts"]:
+        if host["name"] not in by_name:
+            continue
+        sample = by_name[host["name"]]
+        if sample is None:
+            host["series"] = []
+            continue
+        n, total = sample
+        host["series"] = [{
+            "model": DEEPSEEK, "bucket_s": 5, "window_s": 900,
+            "n": [n], "total": [total],
+            "per_thread": [round(total / n, 1) if n and total is not None
+                           else None],
+        }]
+    return h
 
 
-def test_a_null_rate_is_unknown_and_neither_counted_nor_shown_as_zero(tmp_path):
-    """A host that has not measured the model contributes nothing, not `0`.
+def test_the_model_capacity_is_the_sum_of_the_distributions_tok_s_now(tmp_path):
+    """#309: the Σ cell sums the per-node `tok/s now` — 83.4 + 61.6 = 145.0.
 
-    M3 reports `tg_tps: null` for DeepSeek — a cold node, not a slow one. The
-    capacity is M5 alone (69.6); counting the null as zero would print the same
-    number but claim a measurement that does not exist, and naming the node in
-    the tooltip would be a lie about what it reported.
+    The distribution prints each host's `hosts[].series[].total` in the
+    current 5 s bucket (n × per_thread: 3 × 27.8 and 2 × 30.8). The column
+    must read the same numbers: the sum of `tg_tps` (69.6 + 17.5 = 87.1) is
+    one stream per node and is not what the cluster delivers in parallel.
     """
-    h = _healthz()
-    for model in h["models"]:
-        if model["id"] == DEEPSEEK:
-            model["hosts"][0]["tg_tps"] = None
+    h = _with_deepseek_series(_healthz())
     out = _run_stub(tmp_path, _stub_fixture(healthz=h))
     table = _model_table(out["parts"]["load"])
     deepseek = [r for r in table.body if r[0]["text"] == DEEPSEEK][0]
-    assert deepseek[3]["text"] == "69.6"        # M5 alone
+    assert deepseek[3]["text"] == "145.0"        # 83.4 + 61.6, n = 3 and 2
+    assert deepseek[3]["text"] != "87.1"         # not the tg_tps sum
+    # the addends are the numbers the distribution prints for the same bucket
+    block = _dist_blocks(out["parts"]["dist"])[DEEPSEEK]
+    rows = re.findall(r'<div class="dist-row[^"]*"[^>]*>(.*?)</div>', block, re.S)
+    m5 = [r for r in rows if "alpha" in r][0]
+    m3 = [r for r in rows if "beta" in r][0]
+    assert _rate_cells_of(m5)[0] == "83.4"
+    assert _rate_cells_of(m3)[0] == "61.6"
+    tip = html.unescape(deepseek[3]["attrs"]["data-tip"])
+    assert "alpha 83.4" in tip and "beta 61.6" in tip, tip
+
+
+def test_a_host_without_a_bucket_sample_is_left_out_not_counted_as_zero(tmp_path):
+    """A host that has not measured the model in that bucket contributes nothing.
+
+    M3 reports no rate for DeepSeek in the bucket (`total: null`) — a cold
+    node, not a slow one. The capacity is M5 alone (83.4); counting the null as
+    zero would print the same number but claim a measurement that does not
+    exist, and naming the node in the tooltip would be a lie about what it
+    reported.
+    """
+    h = _with_deepseek_series(_healthz(), m5=(3, 83.4), m3=(2, None))
+    out = _run_stub(tmp_path, _stub_fixture(healthz=h))
+    table = _model_table(out["parts"]["load"])
+    deepseek = [r for r in table.body if r[0]["text"] == DEEPSEEK][0]
+    assert deepseek[3]["text"] == "83.4"        # M5 alone
     tip = html.unescape(deepseek[3]["attrs"]["data-tip"])
     assert "beta" not in tip, tip               # the null is not a contribution
 
@@ -8489,7 +9104,7 @@ def test_a_null_rate_is_unknown_and_neither_counted_nor_shown_as_zero(tmp_path):
 def test_a_model_no_host_has_measured_shows_no_capacity(tmp_path):
     """No measured host anywhere is `—`, never `0`.
 
-    The 9B carries `tg_tps: null` on its only host. `0` would read as "the
+    The 9B has no series sample on its only host. `0` would read as "the
     cluster cannot decode this model", which nobody measured; the em dash is
     the same answer the rest of the table gives for an unknown.
     """
@@ -8500,27 +9115,39 @@ def test_a_model_no_host_has_measured_shows_no_capacity(tmp_path):
     assert qwen[3]["text"] != "0"
 
 
+def test_a_node_with_zero_streams_contributes_zero_and_is_a_measurement(tmp_path):
+    """n = 0 is a measured `0.0`, not unknown: the node ran nothing in the bucket."""
+    h = _with_deepseek_series(_healthz(), m5=(0, 0.0), m3=(2, 61.6))
+    out = _run_stub(tmp_path, _stub_fixture(healthz=h))
+    table = _model_table(out["parts"]["load"])
+    deepseek = [r for r in table.body if r[0]["text"] == DEEPSEEK][0]
+    assert deepseek[3]["text"] == "61.6"        # 0.0 + 61.6
+    tip = html.unescape(deepseek[3]["attrs"]["data-tip"])
+    assert "alpha 0.0" in tip, tip              # the zero is named, not skipped
+
+
 def test_the_capacity_cell_names_both_numbers_of_the_column(tmp_path):
     """Capacity and the delivered rate, both in the tooltip, both named.
 
-    87.1 tok/s is what the cluster can do for DeepSeek (M5 69.6 + M3 17.5);
-    5.0 tok/s is what it actually delivered in the window (600 tokens over
-    120 s of generation, from `load.models[]`). The gap between the two is the
-    explanation the operator asked for, so both numbers and the contributions
-    behind them sit in the cell's tooltip.
+    145.0 tok/s is what the cluster delivers for DeepSeek in parallel (M5 83.4
+    + M3 61.6, from `hosts[].series[].total`); 5.0 tok/s is what it actually
+    delivered in the window (600 tokens over 120 s of generation, from
+    `load.models[]`). The gap between the two is the explanation the operator
+    asked for, so both numbers and the contributions behind them sit in the
+    cell's tooltip.
     """
-    data = _stub_fixture(healthz=_rate_healthz([
+    h = _with_deepseek_series(_rate_healthz([
         _model_row(DEEPSEEK, requests=40, completion=600, generation=120.0)]))
-    out = _run_stub(tmp_path, data)
+    out = _run_stub(tmp_path, _stub_fixture(healthz=h))
     table = _model_table(out["parts"]["load"])
     row = [r for r in table.body if r[0]["text"] == DEEPSEEK][0]
-    assert row[3]["text"] == "87.1"             # the capacity, not the 5.0
+    assert row[3]["text"] == "145.0"            # the capacity, not the 5.0
     tip = html.unescape(row[3]["attrs"]["data-tip"])
-    assert "87.1" in tip and "alpha 69.6" in tip and "beta 17.5" in tip, tip
+    assert "145.0" in tip and "alpha 83.4" in tip and "beta 61.6" in tip, tip
     assert "5.0" in tip, tip                    # the delivered rate: 600 / 120
     assert "from 40 requests" in tip and "2 min" in tip, tip
     assert _en()["tip.load_capacity"] in tip, tip
-    assert "models[].hosts[].tg_tps" in tip and "load.models[]" in tip, tip
+    assert "hosts[].series[].total" in tip and "load.models[]" in tip, tip
 
 
 def test_a_model_under_thirty_seconds_of_generation_shows_no_delivered_rate(tmp_path):
@@ -8530,12 +9157,12 @@ def test_a_model_under_thirty_seconds_of_generation_shows_no_delivered_rate(tmp_
     guarded — in the tooltip. The capacity above it is a measurement of the
     machines and has nothing to do with how long this period generated.
     """
-    data = _stub_fixture(healthz=_rate_healthz([
+    h = _with_deepseek_series(_rate_healthz([
         _model_row(DEEPSEEK, requests=2, completion=600, generation=29.9)]))
-    out = _run_stub(tmp_path, data)
+    out = _run_stub(tmp_path, _stub_fixture(healthz=h))
     table = _model_table(out["parts"]["load"])
     row = [r for r in table.body if r[0]["text"] == DEEPSEEK][0]
-    assert row[3]["text"] == "87.1"
+    assert row[3]["text"] == "145.0"
     tip = html.unescape(row[3]["attrs"]["data-tip"])
     assert _en()["load.th_rate"] + " —" in tip, tip      # the delivered rate …
     assert "20.1" not in tip, tip                        # … is not 600 / 29.9
@@ -8549,11 +9176,11 @@ def test_the_total_row_has_no_capacity_and_names_the_delivered_quotient(tmp_path
     The delivered quotient of the period (1200 / 600 = 2.0) is still there, in
     the tooltip, where it belongs.
     """
-    data = _stub_fixture(healthz=_rate_healthz([
+    h = _with_deepseek_series(_rate_healthz([
         _model_row(DEEPSEEK, requests=40, completion=600, generation=120.0),
         _model_row("Qwen3.5-9B-oQ4e-mtp", requests=10, completion=600,
                    generation=480.0)]))
-    out = _run_stub(tmp_path, data)
+    out = _run_stub(tmp_path, _stub_fixture(healthz=h))
     table = _model_table(out["parts"]["load"])
     total = table.body[-1]
     assert total[3]["text"] == "—"
@@ -12615,11 +13242,11 @@ def test_every_model_value_cell_names_itself(rendered):
     seen_head = 0
     for row in rows:
         cells = re.findall(r"<td([^>]*)>", row)
-        # Acht Zellen in der ersten Zeile eines Modells (sie trägt die
-        # `rowspan`-Zelle), sieben in jeder weiteren — der Modellname steht
+        # Neun Zellen in der ersten Zeile eines Modells (sie trägt die
+        # `rowspan`-Zelle), acht in jeder weiteren — der Modellname steht
         # einmal, nicht je Knoten.
-        assert len(cells) in (7, 8), cells
-        if len(cells) == 8:
+        assert len(cells) in (8, 9), cells
+        if len(cells) == 9:
             seen_head += 1
             assert "model-cell" in cells[0], cells[0]
             assert "data-label" not in cells[0], cells[0]
@@ -12665,7 +13292,7 @@ def test_below_seven_hundred_pixels_the_model_table_is_a_block_per_model(css):
 
 
 def test_the_model_table_above_the_breakpoint_is_what_it_was(css, js):
-    """Ab 1440 px bleibt die Tabelle eine Tabelle: acht Spalten, 840 px Sockel,
+    """Ab 1440 px bleibt die Tabelle eine Tabelle: neun Spalten, 1012 px Sockel,
     Modellspalte als Rest.
 
     Die Knotenspalte ist am 12.12.2026 von 108 auf 156 px gewachsen und die
@@ -12674,15 +13301,21 @@ def test_the_model_table_above_the_breakpoint_is_what_it_was(css, js):
     engedélyezve", die Zelle gab 90 her), und auf dem Telefon fiel es nicht auf,
     weil die Tabelle dort zu Karten wird. Die 48 px kommen zur Hälfte aus
     „geladen" (Kopf 56 px im längsten Katalog, Zelle höchstens 28) und zur
-    Hälfte aus der Modellspalte, die `auto` ist."""
-    assert re.search(r"#models table\{min-width:840px\}", css)
+    Hälfte aus der Modellspalte, die `auto` ist.
+
+    Die neunte Spalte kam mit #288 (186 px, zwei Sätze in zwei Einheiten); der
+    Sockel wuchs um ihre Breite, damit die Modellspalte ihre 80 px behält.
+    """
+    assert re.search(r"#models table\{min-width:1026px\}", css)
     # Der Sockel steht nicht in der 700-px-Regel, sondern in den Grundregeln:
     # sonst gälte er nur noch auf dem Telefon.
     block = re.search(r"@media \(max-width:700px\)\{(.*?)\n  \}", css, re.S)
     assert block
-    assert "840px" not in block[1]
+    assert "1026px" not in block[1]
     cols = re.findall(r'<col style="width:(\d+)px">', js)
-    assert cols == ["156", "80", "104", "96", "100", "122", "102"], cols
+    assert cols == ["156", "80", "104", "186", "96", "100", "122", "102"], cols
+    # der Sockel ist die Summe der festen Spalten plus 80 px für den Modellnamen
+    assert sum(int(c) for c in cols) + 80 == 1026
     assert '<col style="width:auto">' in js
 
 
@@ -13328,3 +13961,256 @@ def test_the_actual_column_names_its_currency(dist_model_share, js):
     for code, cat in _catalogs().items():
         assert cat.get("dist.unit_slots"), code
         assert cat.get("dist.unit_work"), code
+
+
+# ── the measurement window (#283) ───────────────────────────────────────────
+# `/healthz → quiet` carried the whole state since #281 and nothing rendered it:
+# on 13.12.2026 a client was refused for two hours (`quiet_refused … from=…`
+# `seconds_left=7191`) while the page showed nothing at all. The banner is the
+# one place that says it, and it must come from the payload alone — the page has
+# no timer of its own, so the next 2 s poll is the next countdown step.
+QUIET_UNTIL = "2026-12-13T22:30:33+01:00"
+QUIET_SINCE = "2026-12-13T20:30:33+01:00"
+
+
+def _quiet(**over) -> dict:
+    """One `/healthz → quiet` object, as `Quiet.view()` builds it."""
+    view = {"open": True, "until": QUIET_UNTIL, "since": QUIET_SINCE,
+            "seconds_left": 7191, "minutes_left": 119.9,
+            "keys": ["first-client", "hermes"], "reason": "embedding benchmark",
+            "by": "cli", "refused": 7}
+    view.update(over)
+    return view
+
+
+QUIET = {
+    "open": _quiet(),
+    "no_reason": _quiet(reason=""),
+    "closed": {"open": False, "until": None, "since": None, "seconds_left": 0,
+               "minutes_left": 0.0, "keys": [], "reason": "", "by": "",
+               "refused": 0},
+    # The same window one poll later: the countdown is the payload's number, and
+    # the banner must move with it without a timer of its own.
+    "later": _quiet(seconds_left=7041),
+}
+
+
+@pytest.fixture(scope="module")
+def quiet_banners(tmp_path_factory) -> dict:
+    """`renderBanners` for every `quiet` state, from one run of the real page."""
+    return _run_stub(tmp_path_factory.mktemp("quiet"),
+                     _stub_fixture(quiet=QUIET))["parts"]
+
+
+def _banner_text(markup: str) -> str:
+    return html.unescape(re.sub(r"<[^>]+>", "", markup))
+
+
+def test_the_window_banner_names_the_end_the_keys_and_the_refused_count(quiet_banners):
+    """The sentence the operator needs at a glance: when, who, how many refused."""
+    text = _banner_text(quiet_banners["banners_open"])
+    # `until` is local time, printed the way the catalog's locale prints a clock:
+    # `22:30` in German, `10:30 PM` in English. The stamp carries an offset, so
+    # the hour on the page is the hour of the machine that shows it.
+    local = datetime.fromisoformat(QUIET_UNTIL).astimezone()
+    forms = {local.strftime("%H:%M"), local.strftime("%-I:%M %p")}
+    assert any(form in text for form in forms), text
+    assert "120 min left" in text, text        # 7191 s, rounded up to minutes
+    assert "first-client, hermes" in text, text
+    assert "7 request(s) refused" in text, text
+    assert "Reason: embedding benchmark." in text, text
+    assert text.count("Measurement window") == 1
+
+
+def test_the_window_banner_drops_the_reason_sentence_when_there_is_none(quiet_banners):
+    """A window without a reason is still a window — no dangling `Reason: .`."""
+    text = _banner_text(quiet_banners["banners_no_reason"])
+    assert "first-client, hermes" in text and "refused" in text
+    assert "Reason" not in text, text
+
+
+def test_no_banner_when_the_window_is_closed(quiet_banners):
+    """A closed window is no line at all: an always-visible "no window" is noise."""
+    assert quiet_banners["banners_closed"] == ""
+
+
+def test_the_banner_counts_down_from_the_payload_and_not_from_a_timer(quiet_banners):
+    """Two polls of one window differ only in `seconds_left` — and in the text."""
+    first = _banner_text(quiet_banners["banners_open"])
+    later = _banner_text(quiet_banners["banners_later"])
+    assert "120 min left" in first and "117 min left" in later, (first, later)
+    # nothing else moved: same end, same keys, same count
+    assert first.replace("120 min", "") == later.replace("117 min", "")
+
+
+def test_the_window_banner_is_one_banner_beside_the_capability_ones(quiet_banners):
+    """It goes through `renderBanners`, so it is a page-level line like the rest."""
+    markup = quiet_banners["banners_open"]
+    assert markup.count('<div class="banner">') == 1, markup
+
+
+def test_the_german_window_banner_is_german():
+    """`de.json` carries a German sentence, not the English one.
+
+    The other fourteen catalogs get the English placeholder in a separate wave;
+    German ships with the page, so a copy would be visible at once.
+    """
+    en = _catalog("en")
+    de = _catalog("de")
+    assert de["banner.quiet"] != en["banner.quiet"]
+    assert "Messfenster" in de["banner.quiet"]
+    assert "abgewiesen" in de["banner.quiet"]
+    assert de["banner.quiet_reason"] != en["banner.quiet_reason"]
+
+
+# ── the calibration offer (#292) ────────────────────────────────────────────
+# The offer is the *state*: a (node, chat model with >= 2 providers) pair without
+# a prefill price. `/healthz → calibration` carries it, so the page draws what
+# the server computed and never counts providers itself. What the banner owes the
+# operator is the consequence of skipping — the sentence issue #292 measured,
+# verbatim, in the tooltip where a hover can reach it.
+CALIBRATION_PAIRS = [
+    {"host": "alpha", "model": DEEPSEEK},
+    {"host": "beta", "model": DEEPSEEK},
+]
+
+
+def _healthz_calibration(*, pairs=None, declined=None) -> dict:
+    health = _healthz()
+    health["calibration"] = {
+        "pairs": CALIBRATION_PAIRS if pairs is None else pairs,
+        "declined": declined or {},
+        "consequence": CALIBRATION_CONSEQUENCE,
+        "tokens": 16000,
+    }
+    return health
+
+
+@pytest.fixture(scope="module")
+def calibration_banners(tmp_path_factory) -> dict:
+    """`renderBanners` for an offered fleet and for a declined one."""
+    offered = _healthz_calibration()
+    return _run_stub(tmp_path_factory.mktemp("calibration"), _stub_fixture(
+        healthz=offered,
+        # One name per state, written on to the same payload by the stub.
+        calibration={
+            "offered": {"pairs": CALIBRATION_PAIRS, "declined": {},
+                        "consequence": CALIBRATION_CONSEQUENCE,
+                        "tokens": 16000},
+            "declined": {"pairs": [{"host": "alpha", "model": DEEPSEEK}],
+                         "declined": {"beta": [DEEPSEEK]},
+                         "consequence": CALIBRATION_CONSEQUENCE,
+                         "tokens": 16000},
+            "priced": {"pairs": [], "declined": {},
+                       "consequence": CALIBRATION_CONSEQUENCE,
+                       "tokens": 16000},
+        },
+    ))["parts"]
+
+
+def test_the_calibration_banner_names_every_unpriced_pair(calibration_banners):
+    text = _banner_text(calibration_banners["banners_offered"])
+    assert f"alpha:{DEEPSEEK}" in text and f"beta:{DEEPSEEK}" in text, text
+    assert "16,000" in text or "16 000" in text, text
+
+
+def test_the_consequence_of_skipping_is_the_banner_tooltip(calibration_banners):
+    """Verbatim — the tooltip is where the whole sentence lives, not a summary."""
+    markup = html.unescape(calibration_banners["banners_offered"])
+    assert CALIBRATION_CONSEQUENCE in markup, markup
+    assert "title=" in markup, markup
+
+
+def test_the_banner_offers_one_decline_per_pair(calibration_banners):
+    """One button per pair, naming it — and the handler exists in the script.
+
+    Without an admin key the buttons are inert (`disabled`, with the key help in
+    their tooltip) and carry no `onclick`: a control that cannot act must not look
+    like one. The handler itself is asserted in the source, because the stub runs
+    the page read-only.
+    """
+    markup = calibration_banners["banners_offered"]
+    assert markup.count('class="banner-action"') == len(CALIBRATION_PAIRS), markup
+    for pair in CALIBRATION_PAIRS:
+        assert f"Decline {pair['host']}:{pair['model']}" in html.unescape(markup), markup
+    js = (STATIC / "dashboard.js").read_text(encoding="utf-8")
+    assert "function declineCalibration(host, model)" in js
+    assert "'/admin/calibration/decline'" in js
+
+
+def test_a_declined_pair_is_not_in_the_banner_again(calibration_banners):
+    """The decline is a record: the pair leaves the banner, not the fleet."""
+    text = _banner_text(calibration_banners["banners_declined"])
+    assert f"alpha:{DEEPSEEK}" in text, text
+    assert f"beta:{DEEPSEEK}" not in text, text
+
+
+def test_no_calibration_banner_when_every_pair_has_a_price(calibration_banners):
+    assert calibration_banners["banners_priced"] == ""
+
+
+def test_the_german_calibration_banner_is_german():
+    en = _catalog("en")
+    de = _catalog("de")
+    assert de["banner.calibration"] != en["banner.calibration"]
+    assert "Prefill-Preis" in de["banner.calibration"]
+    assert de["banner.calibration_consequence"] != en["banner.calibration_consequence"]
+    assert "Kalibrierung" in de["banner.calibration_consequence"]
+
+
+# ── the utility rate notice (#300) ──────────────────────────────────────────
+# An embedding or reranker on two providers without a pp price: its share falls
+# back to the weights until the estimator has `min_minutes` cold minutes of its
+# traffic — and no tour visits a utility model. An informational banner, no
+# button, no decline: the page reads `/healthz → calibration.utility`.
+UTILITY_PAIRS = [
+    {"host": "alpha", "model": "bge-m3"},
+    {"host": "beta", "model": "bge-m3"},
+]
+
+
+@pytest.fixture(scope="module")
+def utility_banners(tmp_path_factory) -> dict:
+    return _run_stub(tmp_path_factory.mktemp("utility"), _stub_fixture(
+        calibration={
+            "utility_offered": {
+                "pairs": [], "declined": {}, "utility": UTILITY_PAIRS,
+                "utility_minutes": 5, "consequence": CALIBRATION_CONSEQUENCE,
+                "tokens": 16000},
+            "utility_priced": {
+                "pairs": [], "declined": {}, "utility": [],
+                "utility_minutes": 5, "consequence": CALIBRATION_CONSEQUENCE,
+                "tokens": 16000},
+        },
+    ))["parts"]
+
+
+def test_the_utility_banner_names_the_pairs_and_the_estimator_minutes(
+        utility_banners):
+    markup = utility_banners["banners_utility_offered"]
+    text = _banner_text(markup)
+    assert "alpha:bge-m3" in text and "beta:bge-m3" in text, text
+    assert "5 cold minutes" in text, text
+    assert "weight share" in text, text
+    assert "no tour visits a utility model" in text, text
+
+
+def test_the_utility_banner_is_informational_without_a_button(utility_banners):
+    markup = utility_banners["banners_utility_offered"]
+    assert "banner-utility" in markup, markup
+    assert "banner-action" not in markup, markup
+    assert "onclick" not in markup, markup
+    assert "Decline" not in html.unescape(markup), markup
+
+
+def test_no_utility_banner_when_every_utility_pair_has_a_price(utility_banners):
+    assert utility_banners["banners_utility_priced"] == ""
+
+
+def test_the_german_utility_banner_is_german():
+    en = _catalog("en")
+    de = _catalog("de")
+    assert de["banner.utility_rates"] != en["banner.utility_rates"]
+    assert "Nutzmodell" in de["banner.utility_rates"]
+    assert "Gewichtung" in de["banner.utility_rates"]
+

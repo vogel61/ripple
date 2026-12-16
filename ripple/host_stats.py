@@ -21,6 +21,14 @@ Three questions, and where the answer comes from — none of them is guessed:
   in a queue waited longer than the node worked, and the two numbers are kept
   apart for exactly that reason.
 
+Beside the prompt tokens the ledger counts `cached_tokens` (issue #285): the
+part of the prompt the node served from its prefix cache. It is the one fact
+that says whether a prefill rate measured the machine or a cache hit — oMLX
+reports the prompt in full but its evaluation time only for the uncached
+remainder, so a minute with a hit yields a rate no machine can deliver. The
+readers that price a prefill (`proxy.cold_pp_tps`, `estimator.minute_rates`)
+take the same rule from here (`is_cold_prompt`).
+
 A second dimension was added in issue #208: the same work counters, per client
 key. Only the name of the key is kept — never its value — and only the work
 half: the five states are states of a *node*, and a node's idle time has no
@@ -52,6 +60,19 @@ persisted one would charge the previous process's work to this one. `requests`
 and `errors` in the fleet row are taken from the host total, so the row and
 `load.total` cannot disagree about a number the ledger already counts.
 
+The fourth dimension is the **pair** (node, model), added for the load-key
+estimator (`ripple/estimator.py`): `hosts[]` answers for the machine and
+`models[]` for the model across the fleet, and neither can say what one model
+did on one node. A host row therefore carries two more sparse maps,
+`models_m` / `models_h`, holding the same work fields per model on that node.
+They are nested one level deeper than the row's own maps and are charged from
+the *same* delta as the row (`HostStats.record` hands the delta on), so the
+per-model numbers of a node can never add up to something else than the node's
+own. The reason the pair matters: a prefill rate is a property of the engine
+and the batch size, so a model switch on a node must not mix into that node's
+rate for up to 24 h. A file written before this section existed still loads —
+missing means empty, no warning, no version bump.
+
 The ledger is persisted (`stats.file`, atomic write: `.tmp` + `rename`) and can
 be zeroed from the dashboard (`POST /admin/stats/reset`). It survives a restart;
 `reset_at` says when it was last zeroed, `started_at` when this process started.
@@ -81,15 +102,85 @@ STATES = ("idle", "loading", "prefill", "mixed", "decode")
 
 # The work counters. `requests` counts answers the node gave RIPPLE (a failed
 # connect is an `errors` entry and no request: the node never saw it).
-WORK = ("requests", "errors", "prompt_tokens", "completion_tokens",
-        "prefill_seconds", "generation_seconds", "client_seconds",
-        "requests_without_usage")
+# `cached_tokens` (issue #285) is the part of `prompt_tokens` the node served
+# from its prefix cache: without it the ledger cannot tell a minute that
+# measured the machine from one that measured a cache hit.
+WORK = ("requests", "errors", "prompt_tokens", "cached_tokens",
+        "completion_tokens", "prefill_seconds", "generation_seconds",
+        "client_seconds", "requests_without_usage")
 
 # The work fields that are whole counts, as opposed to the three second sums.
 # Named once because `add_work`, `as_dict`, `from_dict` and both row classes
 # have to agree about it, and four copies of the same tuple drift.
-COUNTED_WORK = ("requests", "errors", "prompt_tokens", "completion_tokens",
-                "requests_without_usage")
+COUNTED_WORK = ("requests", "errors", "prompt_tokens", "cached_tokens",
+                "completion_tokens", "requests_without_usage")
+
+# -- a cold prompt is the only one that measures the machine (#98, #285) -----
+# oMLX reports `prompt_tokens` in full but `prompt_eval_duration` only for the
+# part it actually evaluated. A minute with prefix-cache hits therefore yields a
+# rate that is not capacity: measured 14.12.2026 on M5, one real ledger minute
+# read 514 111 prompt tokens against 1.52 s of prefill — 338 000 tok/s against
+# the 3 900 the node delivers.
+#
+# The rule lives here, once, and both places that price a prefill read it:
+# `proxy.cold_pp_tps` (#98, the rebind decision) and `estimator.minute_rates`
+# (#285, the load keys). It is not in `proxy` because `proxy` imports
+# `estimator`, and a second predicate with its own numbers is exactly how the
+# two readings drift apart.
+COLD_PP_CACHE_RATIO = 0.02
+COLD_PP_MIN_TOKENS = 256
+
+
+def is_cold_prompt(prompt_tokens: Any, cached_tokens: Any) -> bool:
+    """Whether one observation may be read as a **cold** prefill rate.
+
+    Cold means: the prompt was long enough for the rate not to be dominated by
+    the fixed cost around it (`COLD_PP_MIN_TOKENS`), and the node evaluated
+    essentially all of it — `cached_tokens` within `COLD_PP_CACHE_RATIO` of the
+    prompt, with a tolerance of one token for a block boundary.
+
+    `cached_tokens` of `None` — the field absent, or a row that never stated it
+    — counts as cold: a server that reports no cache also prices the whole
+    prompt, so its rate *is* the cold rate. A stated hit never counts, whatever
+    its rate.
+
+    Anything unreadable (a string, a negative number) is not a measurement and
+    therefore not cold.
+    """
+    prompt = _number(prompt_tokens)
+    if prompt is None or prompt < COLD_PP_MIN_TOKENS:
+        return False
+    if cached_tokens is None:
+        return True
+    cached = _number(cached_tokens)
+    if cached is None:
+        return False
+    return cached <= max(1.0, COLD_PP_CACHE_RATIO * prompt)
+
+
+# -- a warm prompt is a latency, not a rate (issue #288) ---------------------
+# The same rule read the other way round. A minute whose prompt came (mostly)
+# from the prefix cache measures the cache, not the machine: measured 14.12.2026
+# on M5, the same 4 540-token prompt took 1.23 s cold and 0.11 s warm with 4 538
+# of 4 540 tokens cached. `4540 / 0.11` would read 41 000 tok/s and
+# `(4540-4538) / 0.11` reads 18 tok/s — both are overhead, not throughput, and
+# neither may ever be printed as a rate. What the cache buys is **time to the
+# first token**, so that is what a warm minute is read for.
+#
+# Half the prompt is the threshold, not 2 %: below it the minute mixes two
+# measurements and its duration belongs to neither.
+WARM_CACHE_SHARE = 0.5
+
+
+def _median(values: list[float]) -> float:
+    """The median of a non-empty list — sorted in place, no new import."""
+    values.sort()
+    middle = len(values) // 2
+    if len(values) % 2:
+        return float(values[middle])
+    return (float(values[middle - 1]) + float(values[middle])) / 2.0
+
+
 
 # The fleet counters (issue #265): the row's key in the payload, and the
 # attribute of `Stats` it is read from on the probe tick. Two names because the
@@ -123,7 +214,17 @@ MINUTE_SLOTS = 24 * 60           # 1440 minute buckets = 24 h
 HOUR_SLOTS = 30 * 24             # 720 hour buckets = 30 d
 MINUTE_RETENTION = MINUTE_SLOTS * MINUTE
 HOUR_RETENTION = HOUR_SLOTS * HOUR
+
+#: The span the warm prefill median is taken over (issue #288): the same 24 h the
+#: minute grid holds, so the answer can never outlive the data it rests on.
+WARM_WINDOW_SECONDS = MINUTE_RETENTION
 BUCKET_MAPS = ("buckets_m", "buckets_h")
+
+# The per-(node, model) maps on a host row. Same two grids, one level deeper:
+# `{model: {slot: {field: value}}}`. They are kept apart from `BUCKET_MAPS`
+# because their shape differs — a shared name tuple would make `_buckets_in`
+# read a model name as a slot number.
+MODEL_BUCKET_MAPS = ("models_m", "models_h")
 
 # The period tokens `/healthz?period=` accepts, and the span each one names.
 # `reset` is the cumulative counters, which is what the block showed before
@@ -283,6 +384,27 @@ def cross_from_usage(payload: Any) -> dict[str, int | float] | None:
     return out
 
 
+def _cached_tokens(usage: dict[str, Any] | None) -> int | None:
+    """The prompt tokens the node served from its prefix cache, or `None`.
+
+    Read from both shapes the server has been seen to send it in — inside
+    `prompt_tokens_details` (the OpenAI shape, measured live on
+    `DeepSeek-V4.1-Flash-1017-oQ4e-mtp`) and at the top of `usage` — nested
+    first, exactly like `stats.usage_observation`. `None` means the row does not
+    state it, and a row that does not state it counts as cold
+    (`is_cold_prompt`): a server that never reports a cache also prices the
+    whole prompt.
+    """
+    if not isinstance(usage, dict):
+        return None
+    details = usage.get("prompt_tokens_details")
+    if isinstance(details, dict):
+        cached = _count(details.get("cached_tokens"))
+        if cached is not None:
+            return cached
+    return _count(usage.get("cached_tokens"))
+
+
 def work_delta(*, usage: dict[str, Any] | None, client_seconds: float,
                ok: bool = True) -> dict[str, float]:
     """What one answered request adds, before it is added anywhere.
@@ -301,8 +423,13 @@ def work_delta(*, usage: dict[str, Any] | None, client_seconds: float,
     usage = usage if isinstance(usage, dict) else None
     prompt = _count(usage.get("prompt_tokens")) if usage else None
     completion = _count(usage.get("completion_tokens")) if usage else None
+    # The cache hit is part of the token count, not of the split: it is charged
+    # even for a response whose durations are missing (#285).
+    cached = _cached_tokens(usage)
     if prompt is not None:
         delta["prompt_tokens"] = prompt
+    if cached is not None:
+        delta["cached_tokens"] = cached
     if completion is not None:
         delta["completion_tokens"] = completion
     prefill = _number(usage.get("prompt_eval_duration")) if usage else None
@@ -342,6 +469,42 @@ def _buckets_out(buckets: dict[int, dict[str, float]]) -> dict[str, dict[str, An
     return out
 
 
+def _model_buckets_out(buckets: dict[str, dict[int, dict[str, float]]]
+                       ) -> dict[str, dict[str, dict[str, Any]]]:
+    """The per-(node, model) map as the file holds it: `{model: {slot: row}}`.
+
+    The model comes first so the file can be read one model at a time — the
+    estimator asks for one pair, and a reader that has to walk 1 440 slots of
+    every model to find one is the shape that made this section necessary.
+    """
+    return {model: _buckets_out(slots) for model, slots in sorted(buckets.items())}
+
+
+def _fill_bucket(buckets: dict[int, dict[str, float]], slot: Any, entry: Any,
+                 allowed: frozenset[str]) -> None:
+    """Read one slot of one bucket map into `buckets`, skipping what is damaged.
+
+    A slot key that is not a number, a negative slot, an entry that is not an
+    object and a field the row's payload never reads are all dropped here rather
+    than carried into the snapshot — the file is written by one version and read
+    by the next, and neither may fail on the other's leftovers.
+    """
+    try:
+        key = int(slot)
+    except (TypeError, ValueError):
+        return
+    if key < 0 or not isinstance(entry, dict):
+        return
+    bucket = buckets.setdefault(key, {})
+    for field_name, value in entry.items():
+        if field_name not in allowed:
+            continue
+        number = (_count(value) if field_name in COUNTED_BUCKET_FIELDS
+                  else _number(value))
+        if number is not None:
+            bucket[field_name] = bucket.get(field_name, 0) + number
+
+
 def _buckets_in(row: Any, raw: Any, allowed: frozenset[str]) -> None:
     """Read both bucket maps of `raw` into `row`, skipping whatever is damaged.
 
@@ -358,20 +521,29 @@ def _buckets_in(row: Any, raw: Any, allowed: frozenset[str]) -> None:
             continue
         buckets = getattr(row, attr)
         for slot, entry in raw_map.items():
-            try:
-                key = int(slot)
-            except (TypeError, ValueError):
+            _fill_bucket(buckets, slot, entry, allowed)
+
+
+def _model_buckets_in(row: Any, raw: Any) -> None:
+    """Read the two per-model maps of a host row; a missing section is empty.
+
+    Optional on purpose, like `keys` and `models` were when they landed: a file
+    written before the pair existed is not broken, it simply has no per-model
+    work yet and starts bucketing from the next request on.
+    """
+    if not isinstance(raw, dict):
+        return
+    for attr in MODEL_BUCKET_MAPS:
+        raw_map = raw.get(attr)
+        if not isinstance(raw_map, dict):
+            continue
+        buckets = getattr(row, attr)
+        for model, slots in raw_map.items():
+            if not isinstance(model, str) or not model or not isinstance(slots, dict):
                 continue
-            if key < 0 or not isinstance(entry, dict):
-                continue
-            bucket = buckets.setdefault(key, {})
-            for field_name, value in entry.items():
-                if field_name not in allowed:
-                    continue
-                number = (_count(value) if field_name in COUNTED_BUCKET_FIELDS
-                          else _number(value))
-                if number is not None:
-                    bucket[field_name] = bucket.get(field_name, 0) + number
+            per_model = buckets.setdefault(model, {})
+            for slot, entry in slots.items():
+                _fill_bucket(per_model, slot, entry, frozenset(WORK))
 
 
 class _BucketMaps:
@@ -437,10 +609,25 @@ class _BucketMaps:
         The cumulative counters are the `reset` answer and outlive every
         window, so pruning touches the two maps only. Called from `flush()`:
         the file and the maps age together.
+
+        The per-(node, model) maps of a host row age with them (same two grids),
+        and a model whose map has gone empty is dropped entirely: the pair is
+        created on first work, and a fleet that served a model once must not
+        carry an empty name for ever.
         """
         moment = int(now)
-        _drop_before(self.buckets_m, moment // MINUTE - MINUTE_SLOTS + 1)
-        _drop_before(self.buckets_h, moment // HOUR - HOUR_SLOTS + 1)
+        oldest_m = moment // MINUTE - MINUTE_SLOTS + 1
+        oldest_h = moment // HOUR - HOUR_SLOTS + 1
+        _drop_before(self.buckets_m, oldest_m)
+        _drop_before(self.buckets_h, oldest_h)
+        for attr, oldest in zip(MODEL_BUCKET_MAPS, (oldest_m, oldest_h)):
+            per_model = getattr(self, attr, None)
+            if not isinstance(per_model, dict):
+                continue
+            for model in list(per_model):
+                _drop_before(per_model[model], oldest)
+                if not per_model[model]:
+                    del per_model[model]
 
 
 @dataclass
@@ -465,6 +652,11 @@ class WorkCounters(_BucketMaps):
     requests: int = 0
     errors: int = 0
     prompt_tokens: int = 0
+    #: The part of `prompt_tokens` the node served from its prefix cache
+    #: (issue #285). A file written before the field existed loads as 0, which
+    #: reads as "no cache was reported" — the same meaning an absent field has
+    #: in `usage`, and the reason no version bump is needed.
+    cached_tokens: int = 0
     completion_tokens: int = 0
     prefill_seconds: float = 0.0
     generation_seconds: float = 0.0
@@ -476,18 +668,27 @@ class WorkCounters(_BucketMaps):
     def zero(self) -> None:
         """Every counter to zero and both bucket maps emptied (a reset)."""
         for f in fields(self):
-            if f.name in BUCKET_MAPS:
+            if f.name in BUCKET_MAPS or f.name in MODEL_BUCKET_MAPS:
                 getattr(self, f.name).clear()
                 continue
             setattr(self, f.name, 0 if f.name in COUNTED_WORK else 0.0)
 
     def add_work(self, *, usage: dict[str, Any] | None, client_seconds: float,
-                 ok: bool = True, at: float | None = None) -> None:
-        """One answered request, cumulative and bucketed by the same delta."""
+                 ok: bool = True, at: float | None = None) -> dict[str, float]:
+        """One answered request, cumulative and bucketed by the same delta.
+
+        Returns the delta it charged, so a caller that has to feed a second
+        dimension applies exactly the numbers this row got — `HostStats.record`
+        hands it to `HostCounters.add_model_work` for the (node, model) pair.
+        Recomputing it there would be a second reading of the same `usage`, and
+        two readings can disagree (a field one call treats as absent and the
+        other as zero).
+        """
         delta = work_delta(usage=usage, client_seconds=client_seconds, ok=ok)
         for key, value in delta.items():
             setattr(self, key, getattr(self, key) + value)
         self.add_to_buckets(delta, at=at)
+        return delta
 
     def as_dict(self, name: str | None = None) -> dict[str, Any]:
         """The work fields; `name` only when the caller has one to give.
@@ -538,6 +739,12 @@ class HostCounters(WorkCounters):
     # `sampled_seconds` as long as the node answered every tick; a tick the node
     # did not answer is in no state, so the row's window can be smaller.
     sampled_seconds: float = 0.0
+    # The same work fields per model **on this node** (the load-key estimator).
+    # `{model: {slot: {field: value}}}`, minutes and hours like the row's own
+    # maps. The pair is what a prefill rate belongs to: the engine and the batch
+    # size decide it, so a model switch must not mix into the node's rate.
+    models_m: dict[str, dict[int, dict[str, float]]] = field(default_factory=dict)
+    models_h: dict[str, dict[int, dict[str, float]]] = field(default_factory=dict)
 
     def add_state(self, state: str, seconds: float, *,
                   at: float | None = None) -> None:
@@ -554,11 +761,96 @@ class HostCounters(WorkCounters):
         self.sampled_seconds += seconds
         self.add_to_buckets({state: seconds, "sampled_seconds": seconds}, at=at)
 
+    def add_model_work(self, model: str, delta: dict[str, float], *,
+                       at: float | None = None) -> None:
+        """Charge one request's delta to the (node, model) pair as well.
+
+        `delta` is the dict `add_work` just applied to the row, not a second
+        reading of `usage` — see `WorkCounters.add_work`. One slot in each grid,
+        the same instant, so the pair's minute sums and the node's cannot drift.
+        """
+        if not model or not delta:
+            return
+        moment = time.time() if at is None else float(at)
+        for buckets, slot in ((self.models_m, int(moment) // MINUTE),
+                              (self.models_h, int(moment) // HOUR)):
+            per_model = buckets.setdefault(model, {})
+            row = per_model.get(slot)
+            if row is None:
+                row = per_model[slot] = {}
+            for key, value in delta.items():
+                row[key] = row.get(key, 0) + value
+
+    def model_minutes(self, model: str, *, start: float, end: float
+                      ) -> list[dict[str, float]]:
+        """One dict per minute this model worked on this node, oldest first.
+
+        Per minute, not summed: the load-key estimator takes a quantile of the
+        minute rates, because a sum over a busy hour prices the node's queue
+        and not its speed (`ripple/estimator.py`). A slot outside the span is
+        left out whole; the maps are the resolution, and a caller that wants a
+        finer edge is asking for a number the ledger does not have.
+        """
+        slots = self.models_m.get(model) or {}
+        first, last = int(start) // MINUTE, int(end) // MINUTE
+        return [dict(row, slot=slot) for slot, row in sorted(slots.items())
+                if first <= slot <= last]
+
+    def warm_prefill(self, model: str, *, start: float, end: float
+                     ) -> dict[str, Any] | None:
+        """The warm latency of one `(node, model)` pair, or `None` (issue #288).
+
+        `ttft_s` is the **median** `prompt_eval_duration` of the minutes whose
+        prompt came mostly from the prefix cache (`WARM_CACHE_SHARE`), and the
+        minute's own duration is `prefill_seconds / requests` — the ledger keeps
+        the sum per minute, not the individual observations, so the minute's
+        mean is the finest resolution it has. A median over minutes, not a sum
+        over the window: the sum would report the node's queue.
+
+        `cached` and `prompt` are the sums of the warm minutes, so the sentence
+        beside the number can say how much of the prompt the cache held. They
+        are the same rows `ttft_s` rests on — never a second selection.
+
+        `None` means there was no warm minute, which is the honest answer for a
+        pair nobody has asked twice: a cold minute is not a warm one and must
+        not stand in as one. A minute without `cached_tokens` was written before
+        the counter existed and is skipped, exactly like `estimator.minute_rates`
+        does for the cold side (issue #289).
+        """
+        durations: list[float] = []
+        cached_total = 0.0
+        prompt_total = 0.0
+        for row in self.model_minutes(model, start=start, end=end):
+            if "cached_tokens" not in row:
+                continue
+            prompt = row.get("prompt_tokens") or 0.0
+            cached = row.get("cached_tokens") or 0.0
+            requests = row.get("requests") or 0.0
+            seconds = row.get("prefill_seconds") or 0.0
+            if prompt <= 0 or requests <= 0 or seconds <= 0:
+                continue
+            if cached / prompt < WARM_CACHE_SHARE:
+                continue
+            durations.append(seconds / requests)
+            cached_total += cached
+            prompt_total += prompt
+        if not durations:
+            return None
+        return {"ttft_s": round(_median(durations), 3), "minutes": len(durations),
+                "cached": int(round(cached_total)), "prompt": int(round(prompt_total))}
+
     def as_dict(self, name: str | None = None) -> dict[str, Any]:
         row = super().as_dict(name)
         for key in STATES:
             row[key] = round(getattr(self, key), 3)
         row["sampled_seconds"] = round(self.sampled_seconds, 3)
+        return row
+
+    def as_stored(self, name: str | None = None) -> dict[str, Any]:
+        """The file's shape: the read row, the two maps, and the two per model."""
+        row = super().as_stored(name)
+        row["models_m"] = _model_buckets_out(self.models_m)
+        row["models_h"] = _model_buckets_out(self.models_h)
         return row
 
     @classmethod
@@ -573,6 +865,7 @@ class HostCounters(WorkCounters):
         window = _number(raw.get("sampled_seconds"))
         if window is not None:
             out.sampled_seconds = window
+        _model_buckets_in(out, raw)
         return out
 
 
@@ -701,6 +994,11 @@ class HostStats:
     `/stats` reports, with the same two bucket maps and the same `period`. It is
     the one row nobody increments per request — `Stats` already counts them, and
     `sample_fleet()` turns the difference between two probe ticks into a bucket.
+
+    And a host row carries the same work per **model on that node**
+    (`models_m` / `models_h`), the dimension the load-key estimator reads: the
+    node table says what the machine did, the model table what the model did
+    across the fleet, and only the pair says what one model did on one machine.
     """
 
     def __init__(self, names: list[str] | tuple[str, ...] = (), *,
@@ -759,6 +1057,32 @@ class HostStats:
     def names(self) -> list[str]:
         return list(self._order)
 
+    def warm_report(self, *, now: float | None = None,
+                    window: float = WARM_WINDOW_SECONDS
+                    ) -> dict[str, dict[str, dict[str, Any]]]:
+        """The warm prefill latency of every `(model, node)` pair that has one.
+
+        `{model: {host: {"ttft_s", "minutes", "cached", "prompt"}}}` — the shape
+        `/healthz → threads.warm_pp` serves (issue #288). Only pairs with at
+        least one warm minute appear; a pair without one is *absent*, not zero,
+        because "no warm minute in the window" and "0 s to the first token" are
+        different claims and the page has to be able to tell them apart.
+
+        Read straight off the minute grid, nothing is written and no row is
+        created — a model that a node never served costs one dict lookup.
+        """
+        at = time.time() if now is None else float(now)
+        out: dict[str, dict[str, dict[str, Any]]] = {}
+        for name in self._order:
+            row = self.hosts.get(name)
+            if row is None:
+                continue
+            for model in row.models_m:
+                summary = row.warm_prefill(model, start=at - float(window), end=at)
+                if summary is not None:
+                    out.setdefault(model, {})[name] = summary
+        return out
+
     def add_host(self, name: str) -> None:
         """A node joined the fleet at runtime (issue #70).
 
@@ -814,20 +1138,25 @@ class HostStats:
                at: float | None = None) -> None:
         """One request the node answered (streamed or not).
 
-        Counted three times on purpose (issues #208, #259): once on the node
-        that did the work, once on the key that asked for it, once on the model
-        it named. The caller resolves key and model once per request, so one
-        answered request is exactly one row in each table and the three can be
-        compared. `at` is the instant the buckets are charged to; production
-        leaves it out and the ledger reads the clock.
+        Counted four times on purpose (issues #208, #259, and the (node, model)
+        pair the load-key estimator reads): once on the node that did the work,
+        once on the key that asked for it, once on the model it named, once on
+        the pair. The caller resolves key and model once per request, so one
+        answered request is exactly one row in each table and the tables can be
+        compared. The pair is charged from the *same* delta the node row got —
+        one `work_delta`, not a second reading of `usage`. `at` is the instant
+        the buckets are charged to; production leaves it out and the ledger
+        reads the clock.
         """
-        self.host(name).add_work(usage=usage, client_seconds=client_seconds,
-                                 ok=ok, at=at)
+        host_row = self.host(name)
+        delta = host_row.add_work(usage=usage, client_seconds=client_seconds,
+                                  ok=ok, at=at)
         self.key(key_name).add_work(usage=usage, client_seconds=client_seconds,
                                     ok=ok, at=at)
         if model:
             self.model(model).add_work(usage=usage, client_seconds=client_seconds,
                                        ok=ok, at=at)
+            host_row.add_model_work(model, delta, at=at)
         self.dirty = True
 
     def error(self, name: str) -> None:

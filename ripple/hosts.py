@@ -33,10 +33,12 @@ from urllib.parse import urlparse
 
 import httpx
 
-from .backends import (Backend, Capacity, Health, ModelInfo, OmlxBackend,
-                       OpenAICompatibleBackend, probe_capabilities)
-from .calibration import Calibration, estimate, load as load_calibration
-from .config import Config, HostConfig, PlacementConfig
+from .backends import (Backend, CacheSettings, Capacity, Hardware, Health, ModelInfo,
+                       OmlxBackend, OpenAICompatibleBackend, SchedulerLimits,
+                       empty_hardware_dict, empty_scheduler_dict, probe_capabilities)
+from .calibration import (Calibration, adopt as adopt_calibration, collisions,
+                          estimate, load as load_calibration, save as save_calibration)
+from .config import DEFAULT_MAX_INFLIGHT, Config, HostConfig, PlacementConfig
 from .curve import CurveStore
 from .model_policy import HIDING_LEVELS, ModelPolicy
 from .stats import (BUCKET_SECONDS, SERIES_BUCKETS, SERIES_WINDOW_SECONDS, Bucket,
@@ -104,6 +106,15 @@ CURVE_FLUSH_MOVE = 0.02
 # persisted with `source=live` and became the price of a move. `n` alone is
 # still a sample; the rate is not.
 RATE_MAX_AGE_SECONDS = 60.0
+
+# How often a node's hardware is re-read (issue hw-card). It is a constant of the
+# machine — a chip, its cores, its memory — so once at start-up is almost
+# enough; the interval exists for the two cases that need a second look: a node
+# that was unreachable when RIPPLE started, and a machine that was swapped
+# without its name changing (the `owner_hash` in `/healthz` is what makes that
+# visible). Ten minutes is far below "the operator notices" and far above the
+# 10 s probe interval, so the two extra requests do not ride on every tick.
+HARDWARE_REFRESH_SECONDS = 600.0
 
 # Exception names that prove the node is gone. `Backend.health()` answers an
 # exception as `Health(healthy=False, error="<ExceptionName>: …")`, so the class
@@ -430,7 +441,44 @@ class HostRuntime:
     last_error: str | None = None
     consecutive_failures: int = 0
     node_id_seen: str | None = None
+    #: Which **machine** this is (issue #284): the `owner_hash` from
+    #: `/admin/api/device-info`, a hardware fingerprint with no version and no
+    #: install id in it. Kept apart from `node_id_seen` on purpose — that one is
+    #: the *cluster's* id, and it is what a declared `node_id:` is compared
+    #: against (`_declared_id`) and what picks the coordinator. Answering the hash
+    #: from `identity()` would turn every host that declares a `node_id:` into an
+    #: `identity_mismatch` and stop the coordinator from ever matching. This one
+    #: is what RB-9 needs and what the calibration is keyed by, and it is
+    #: reachable without the cluster feature. `None` while unknown; a failed read
+    #: never clears it, because a 401 is not a different machine.
+    identity_seen: str | None = None
     version: str | None = None
+    #: What machine this is (issue hw-card): chip, variant, GPU cores, memory and
+    #: the slope its own measurements produced. None until the node answered —
+    #: an older oMLX without `/admin/api/device-info` never does, and the card
+    #: then shows `—` rather than a guess. Re-read on the healthy transition and
+    #: every `HARDWARE_REFRESH_SECONDS`, never on every poll: hardware changes
+    #: when someone swaps a machine, not between two probes.
+    hardware: Hardware | None = None
+    #: When `hardware` was last *asked* for (a failed ask counts: a node without
+    #: the admin route must not be re-asked on every tick either).
+    hardware_at: float | None = None
+    #: What the node's **own** scheduler admits (issue omlx-limits): its
+    #: `max_concurrent_requests` — the admission cap in effect unless the file
+    #: overrides it — and its `embedding_batch_size`, which `/healthz` publishes
+    #: so a client can respect it. `None` until the node answered; a node that
+    #: never answers (an older oMLX, a foreign backend) leaves it `None` and
+    #: `max_inflight` falls back to `DEFAULT_MAX_INFLIGHT`. Re-read on **every**
+    #: healthy tick, unlike the machine: this is an operator knob and a change has
+    #: to apply on the next probe, not after a restart.
+    limits: SchedulerLimits | None = None
+    #: What the node's **cache** is (issue #286): `enabled`, hot cache size and
+    #: SSD cache size/dir from the `cache` block of the same
+    #: `/admin/api/global-settings` answer. A property of the machine, not of a
+    #: model — read on every healthy tick beside `limits`, never on the slow
+    #: hardware interval. `None` until the node answered; an absent `enabled`
+    #: stays `None`, never `False`.
+    cache: CacheSettings | None = None
     ceiling_bytes: int | None = None
     used_bytes: int | None = None
     # Consecutive answers that said 0 bytes while `used_bytes` holds a non-zero
@@ -842,6 +890,11 @@ class HostRuntime:
         # The new address is a different machine: its version, model list,
         # capabilities and memory are not the ones the old member answered.
         self.relearn_due = True
+        if old and old != serving.address:
+            # Nor is its chip (issue hw-card) — the re-read below asks the new
+            # member for its own, and a member that does not answer leaves the
+            # field empty instead of inheriting the old machine's.
+            self._forget_hardware()
         await self._relearn()
 
     # -- resolution --------------------------------------------------------
@@ -870,7 +923,26 @@ class HostRuntime:
             return backend, nid, (f"identity_mismatch: {address} reports {nid}, "
                                   f"expected {expected}")
         if expected and nid is None:
-            return backend, None, f"{address}: node_id unreadable"
+            # The declaration could not be verified (issue #284). This used to be
+            # fatal, and with the cluster feature switched off it would be fatal
+            # on *every* host that declares a `node_id:` — the route answers 404
+            # on both nodes, so nothing can ever be compared again and the whole
+            # fleet would read as unusable over a route that no longer exists.
+            #
+            # The declaration stays a claim, not evidence: `node_id_seen` stays
+            # empty, `/healthz` shows `node_id: null` beside `node_id_expected`,
+            # and RB-9 is carried by the machine identity (`owner_hash`), which
+            # does not need the cluster. A *wrong* id is still refused above —
+            # that answer exists, and it contradicts the config.
+            #
+            # A cluster keeps the old strictness: there the id is the only thing
+            # that tells one member from another, so an unverifiable member is
+            # not a member.
+            if self.cfg.cluster:
+                return backend, None, f"{address}: node_id unreadable"
+            log.info("node_id_unverified host=%s addr=%s declared=%s — the cluster "
+                     "route did not answer; the machine identity carries RB-9",
+                     self.cfg.name, address, expected)
         return backend, nid, None
 
     async def _health_probe(self, backend: Backend) -> "Health | str":
@@ -943,6 +1015,11 @@ class HostRuntime:
             self.resolved_address = address
             self.resolved_at = time.time()
             self._apply_health(health)
+            if old and old != address:
+                # The machine behind this host changed: what we knew about the
+                # old one is not this address's (issue hw-card). Cleared *before*
+                # the re-read below, which asks the new address for its own.
+                self._forget_hardware()
             # The single reader for the version, the model list, the capabilities
             # and the memory (issue #86). `resolve()` is the rare path; the other
             # one is the transition into a healthy verdict (`_apply_health`).
@@ -1187,6 +1264,16 @@ class HostRuntime:
             residency = await self._relearn(health)
         else:
             residency = await self._read_models()
+            # What the node's scheduler admits (issue omlx-limits) — one GET, on
+            # every healthy tick, because this is an operator knob and a change on
+            # the node has to reach admission on the next probe, not after a
+            # restart. Never a second probe cycle: it rides this one.
+            await self._read_limits()
+            # The machine's description, on its own slow interval (issue hw-card):
+            # a node that stays healthy is otherwise never asked again, and a
+            # swap under an unchanged name would go unnoticed for ever.
+            if self._hardware_due():
+                await self._read_hardware()
         if residency is not None:
             # §5 signal 2: a load that oMLX started without us (the UI, a client
             # talking to :8000 directly). Without it the state would only ever
@@ -1355,7 +1442,19 @@ class HostRuntime:
         """
         if self.backend is None:
             return
+        # What the hardware read on this same relearn already answered (issue
+        # #284): the `owner_hash` is the machine identity the `identity`
+        # capability is decided on, and `/admin/api/device-info` is the route both
+        # of them come from. Handing it over here is what keeps that route at one
+        # request per relearn instead of two; the probe asks on its own only for a
+        # backend nobody told.
+        if self.identity_seen:
+            self.backend.machine_identity_seen = self.identity_seen
         caps, notes, listed = await probe_capabilities(self.backend, health=health)
+        # Which machine answered (issue #284) — and `None` (a 401, a timeout)
+        # leaves the last known identity standing, because unknown is not
+        # "a different machine".
+        self._note_identity(getattr(self.backend, "machine_identity_seen", None))
         # The list probe_capabilities() has just read is the only place the node
         # says what each id *is* (`model_type`), and it used to be discarded
         # right here. `models` is replaced by the residency answer on this same
@@ -1375,6 +1474,46 @@ class HostRuntime:
             if note not in previous:
                 log.warning("capability host=%s %s", self.cfg.name, note)
         self._note_capabilities(caps)
+
+    def _note_identity(self, identity: str | None) -> None:
+        """Keep which machine answered, and let the fleet follow it (issue #284).
+
+        `identity` is the `owner_hash` the capability probe just read. Three
+        cases, and only the third is news:
+
+        * `None` — an unreadable `device-info` (a 401 after an admin key
+          rotation, a timeout, an older oMLX without the route). The identity is
+          **unknown**, not different: the last known value stands, exactly as
+          `node_id_seen` does, and nothing about the calibration is touched.
+        * the same value — nothing to say.
+        * a different value — a hardware fingerprint that moved. Logged, because
+          it is the one event that would orphan a measured curve, and handed to
+          the fleet, which carries the entries to the new key (`adopt`).
+        """
+        if identity is not None:
+            identity = str(identity).strip() or None
+        if not identity:
+            return
+        if self.identity_seen and identity != self.identity_seen:
+            log.warning("identity_changed host=%s old=%s new=%s — carrying the "
+                        "calibration to the new key", self.cfg.name,
+                        self.identity_seen[:12], identity[:12])
+        self.identity_seen = identity
+        if self.fleet is not None:
+            self.fleet._adopt_calibration(self)
+
+    def calibration_key(self) -> str | None:
+        """The FA-21 key for this machine: the identity first (issue #284).
+
+        The `owner_hash` is the machine, so it is the key. The cluster ids follow
+        as fallbacks and only as fallbacks: a host that declares a `node_id:` and
+        whose `device-info` is unreadable still finds the curve it was measured
+        under, and an entry that has not been carried over yet is still found
+        under the id it carries. Preferring the declared id — which is what this
+        used to do — would have left every carried-over entry unreadable for
+        exactly the hosts that declare one, which is both live nodes.
+        """
+        return self.identity_seen or self.cfg.node_id or self.node_id_seen
 
     def _note_capabilities(self, caps: frozenset[str]) -> None:
         """One line per change; the fleet recomputes on every read (#88, #190).
@@ -1426,6 +1565,223 @@ class HostRuntime:
         else:
             log.warning("version host=%s old=%s new=%s", self.cfg.name, old, version)
 
+    # -- hardware (issue hw-card) ----------------------------------------------
+    def _hardware_due(self, now: float | None = None) -> bool:
+        """Is the machine's description older than `HARDWARE_REFRESH_SECONDS`?
+
+        `hardware_at` is set by a *failed* read too, so a node without the admin
+        route (an older oMLX, a foreign backend) is asked once per interval and
+        not on every tick.
+        """
+        if self.hardware_at is None:
+            return True
+        moment = time.time() if now is None else now
+        return moment - self.hardware_at >= HARDWARE_REFRESH_SECONDS
+
+    def _forget_hardware(self) -> None:
+        """Drop what was known about the machine — it belongs to the *address*.
+
+        Called when the host moved to another address (a cluster member took
+        over, an address list resolved differently). Keeping the old chip would
+        be a statement about a machine we no longer talk to.
+        """
+        self.hardware = None
+        self.hardware_at = None
+        # The cache is a property of that same machine (issue #286).
+        self.cache = None
+
+    async def _read_hardware(self) -> None:
+        """Ask the node what machine it is — at start, then rarely (issue hw-card).
+
+        Not a probe cycle of its own: it hangs off `_relearn()` (the start and
+        the transition into a healthy verdict, the same path the version and the
+        model list take) and off the interval check in `_refresh_once()`. Two
+        requests with a short timeout, and **every** failure is a missing field,
+        never a verdict: the host keeps its health and its last known answer, and
+        the card shows `—`.
+        """
+        self.hardware_at = time.time()
+        backend = self.backend
+        if backend is None:
+            return
+        try:
+            hardware = await backend.hardware()
+        except (httpx.HTTPError, ValueError, OSError) as exc:
+            log.debug("hardware_unreadable host=%s cause=%s: %s",
+                      self.cfg.name, type(exc).__name__, exc)
+            return
+        if hardware is None:
+            return
+        self._note_hardware(hardware)
+
+    def _note_hardware(self, hardware: Hardware) -> None:
+        """Keep the machine's facts, and say so when the machine changed.
+
+        The host name is not an identity — alpha was cloned from beta and
+        both machines still call themselves `MacStudio-von-the operator.local`. A
+        different `owner_hash` under an unchanged name is therefore the one trace
+        a hardware swap leaves, and it is worth a warning line.
+        """
+        before = self.hardware
+        self.hardware = hardware
+        # The `owner_hash` in the very same answer *is* the machine identity
+        # (issue #284): the capability probe and the calibration key are built on
+        # it, and this is where it is read. Doing it here and not in a probe of
+        # its own is what keeps `/admin/api/device-info` at one request per
+        # relearn — the route was already being asked for the chip.
+        self._note_identity(hardware.owner_hash)
+        if before is None:
+            log.info("hardware host=%s chip=%s memory_gb=%s gpu_cores=%s rate_gbs=%s",
+                     self.cfg.name, hardware.chip_name, hardware.memory_gb,
+                     hardware.gpu_cores, hardware.load_rate_gbs)
+            return
+        if (before.owner_hash and hardware.owner_hash
+                and before.owner_hash != hardware.owner_hash):
+            log.warning("hardware_swapped host=%s old=%s new=%s chip=%s",
+                        self.cfg.name, before.owner_hash[:8], hardware.owner_hash[:8],
+                        hardware.chip_name)
+
+    def hardware_dict(self) -> dict:
+        """`/healthz → hosts[].hardware` — the same keys, all None when unknown.
+
+        The cache block (issue #286) rides here because it is a property of the
+        machine like the chip; it is `None` (not a dict of `None`s) when the
+        node did not say.
+        """
+        out = (self.hardware.as_dict() if self.hardware is not None
+               else empty_hardware_dict())
+        out["cache"] = self.cache.as_dict() if self.cache is not None else None
+        return out
+
+    # -- the node's own scheduler limits (issue omlx-limits) --------------------
+    @property
+    def max_inflight(self) -> int:
+        """The admission cap **in effect** — never `None`, never 0.
+
+        Three sources, in this order, and the order is the whole point:
+
+        1. `config.yaml → hosts[].max_inflight`. An explicit statement about this
+           machine, so it wins: an operator who wrote 6 meant 6, and a node that
+           reports 16 must not silently raise it.
+        2. The node's own `scheduler.max_concurrent_requests`, read on the probe
+           tick. Without this the hand-written number was a guess that happened
+           to be right: below oMLX's cap RIPPLE throws half the machine away,
+           above it RIPPLE overbooks the node and earns `503`s it cannot explain
+           to itself.
+        3. `DEFAULT_MAX_INFLIGHT` (8) — the number RIPPLE hard-coded before, kept
+           for a node that says nothing: an older oMLX without the admin route, a
+           foreign backend, a timeout.
+
+        `None` never reaches a comparison: this property is the one place the
+        "not set" state is resolved, and every reader (admission, the 503 path,
+        `/healthz`) goes through it.
+        """
+        if self.cfg.max_inflight is not None:
+            return self.cfg.max_inflight
+        limits = self.limits
+        if limits is not None and limits.max_concurrent_requests is not None:
+            return limits.max_concurrent_requests
+        return DEFAULT_MAX_INFLIGHT
+
+    @property
+    def max_inflight_source(self) -> str:
+        """Where `max_inflight` came from: `config`, `node` or `default`.
+
+        In `/healthz` so the payload can tell an override from an agreement with
+        the machine — two nodes showing 8 are not the same statement when one
+        file says 8 and the other node says 8.
+        """
+        if self.cfg.max_inflight is not None:
+            return "config"
+        limits = self.limits
+        if limits is not None and limits.max_concurrent_requests is not None:
+            return "node"
+        return "default"
+
+    @property
+    def utility_budget(self) -> int:
+        """The cap utility traffic is admitted against — a budget of its own.
+
+        `max_inflight_utility` when the file names one (that is the whole point
+        of issue #193: a bulk ingest must not be able to hold every slot a
+        conversation needs), else the cap in effect — the *node's* number when
+        the file stays silent, not the old default.
+        """
+        if self.cfg.max_inflight_utility is not None:
+            return self.cfg.max_inflight_utility
+        return self.max_inflight
+
+    @property
+    def embedding_batch_size(self) -> int | None:
+        """How many texts the node's embedding engine takes in one pass."""
+        return self.limits.embedding_batch_size if self.limits is not None else None
+
+    def scheduler_dict(self) -> dict:
+        """`/healthz → hosts[].scheduler` — the node's numbers, all None when unknown."""
+        return (self.limits.as_dict() if self.limits is not None
+                else empty_scheduler_dict())
+
+    async def _read_limits(self) -> None:
+        """Ask the node what its scheduler admits and what its cache is.
+
+        One GET (`/admin/api/global-settings`), its own short timeout and its own
+        try block, hung off the probe path that already reads the model list:
+        no second probe cycle, and a node in a cold load cannot hold the tick
+        over it. Every failure is a **missing field, never a verdict** — the last
+        known answer stays (a transient timeout must not re-open a node that
+        admits 4 to RIPPLE's default 8 for one tick), the host keeps its health,
+        and `max_inflight` keeps resolving exactly as it did before. The `cache`
+        block rides the same body (issue #286) and follows the same rule: a
+        failed read keeps the last known cache, never turns it into `False`.
+
+        The cadence is the tick, not `HARDWARE_REFRESH_SECONDS`: a chip does not
+        change between two probes, this number does — the operator sets oMLX to
+        16 and expects RIPPLE to see it on the next tick, not ten minutes later.
+        """
+        backend = self.backend
+        if backend is None:
+            return
+        try:
+            limits, cache = await backend.node_settings()
+        except (httpx.HTTPError, ValueError, OSError) as exc:
+            log.debug("limits_unreadable host=%s cause=%s: %s",
+                      self.cfg.name, type(exc).__name__, exc)
+            return
+        if limits is not None:
+            self._note_limits(limits)
+        if cache is not None:
+            self._note_cache(cache)
+
+    def _note_cache(self, cache: CacheSettings) -> None:
+        """Keep the node's cache answer; the payload reads it from `hardware_dict`."""
+        self.cache = cache
+
+    def _note_limits(self, limits: SchedulerLimits) -> None:
+        """Keep the node's answer, and log the moment the cap in effect moves.
+
+        One line, and only on a change: the operator's edit on the node is the
+        news, not the same 8 arriving every ten seconds. `source` says whether
+        the number that moved is the node's or the file's — when the file
+        overrides, a new node number changes nothing and logs nothing.
+
+        A cap that lands **below** `spill_threshold` is said out loud once, with
+        the cap change it arrived with: the parser can only check that pair when
+        the file names both (issue omlx-limits), and a spill threshold above the
+        node's cap is a knob that never fires — admission refuses first. Reported,
+        not corrected: `spill_threshold` stays what the operator wrote.
+        """
+        before = self.max_inflight
+        self.limits = limits
+        after = self.max_inflight
+        if after != before:
+            log.info("max_inflight host=%s old=%d new=%d source=%s",
+                     self.cfg.name, before, after, self.max_inflight_source)
+            if self.cfg.spill_threshold > after:
+                log.warning("spill_threshold host=%s threshold=%d above max_inflight=%d "
+                            "source=%s — the host counts as full at the cap, not at "
+                            "the threshold", self.cfg.name, self.cfg.spill_threshold,
+                            after, self.max_inflight_source)
+
     async def _relearn(self, health: Health | None = None) -> dict[str, ModelInfo] | None:
         """Re-read everything the node can tell us — on the transition, not the poll.
 
@@ -1461,8 +1817,25 @@ class HostRuntime:
                             self.cfg.name, type(exc).__name__, exc)
                 version = None
             self._note_version(version)
+        # The model list first, before anything that is merely nice to know: a
+        # request that arrives while this runs is refused with `model list
+        # unreadable`, so every read that comes *before* it widens the window in
+        # which the node cannot be routed to. Hardware and scheduler limits have
+        # a two-second timeout each; behind the list they cost nothing that
+        # matters, in front of it they cost a routable node.
         residency = await self._read_models()
+        # The machine itself (issue hw-card), *before* the capability set: the
+        # same `/admin/api/device-info` answer carries the `owner_hash`, and that
+        # is the machine identity the `identity` capability is decided on (issue
+        # #284). Reading it first is what keeps the route at one request per
+        # relearn instead of two — the capability probe then takes the value
+        # from the host instead of asking again.
+        await self._read_hardware()
         await self._read_capabilities(health)
+        # ... and what its scheduler admits (issue omlx-limits), so the very first
+        # `/healthz` after start already carries the node's own cap and batch size
+        # instead of RIPPLE's fallback.
+        await self._read_limits()
         return residency
 
     # -- loading state (docs/loading-state.md §4) --------------------------
@@ -1726,9 +2099,9 @@ class HostRuntime:
         """
         ld = self.placement.loading
         if self.calibration is not None:
-            return estimate(self.calibration, self.cfg.node_id or self.node_id_seen,
+            return estimate(self.calibration, self.calibration_key(),
                             size_gb, safety_factor=ld.safety_factor,
-                            max_seconds=ld.max_seconds)
+                            max_seconds=ld.max_seconds, host=self.cfg.name)
         seconds = max(0.0, float(size_gb or 0.0)) * DEFAULT_LOAD_SECONDS_PER_GB
         seconds *= ld.safety_factor
         return float(min(max(seconds, MIN_LOAD_ESTIMATE_SECONDS), ld.max_seconds))
@@ -1740,15 +2113,19 @@ class HostRuntime:
         Two budgets, two counters. `is_utility` is the class the caller already
         decided (`is_utility_path()` / `is_utility_type()`), so this method does
         not classify — it only counts, and refuses when the class's cap is spent.
-        The cap comes through `cfg.utility_budget`, which resolves the declared
-        `None` to `max_inflight`, so an unconfigured host is unchanged.
+
+        The caps come through `max_inflight` / `utility_budget`, which resolve the
+        three sources once (the file's override, the node's own
+        `max_concurrent_requests`, RIPPLE's default) and never return `None`. The
+        "not set" state is resolved in that one property, so no comparison here
+        can read it as 0 (a node that takes nothing) or as unlimited.
         """
         if is_utility:
-            if self.inflight_utility >= self.cfg.utility_budget:
+            if self.inflight_utility >= self.utility_budget:
                 return False
             self.inflight_utility += 1
             return True
-        if self.inflight >= self.cfg.max_inflight:
+        if self.inflight >= self.max_inflight:
             return False
         self.inflight += 1
         return True
@@ -2861,7 +3238,9 @@ class HostRuntime:
         return self.status
 
     def to_dict(self, *, target_threads: float = 0.0, slots: int = 0,
-                target_share: float = 0.0) -> dict:
+                target_share: float = 0.0,
+                target_share_pp: float | None = None,
+                target_share_tg: float | None = None) -> dict:
         loaded = sorted(m.id for m in self.models.values() if m.loaded)
         used_ratio = None
         if self.ceiling_bytes and self.used_bytes is not None:
@@ -2872,6 +3251,20 @@ class HostRuntime:
             "site": self.cfg.site,
             "weight": self.cfg.weight,
             "target_share": round(target_share, 4),
+            # The other two keys: the share of prefill-bound and of
+            # decode-bound work this node would get, derived from its measured
+            # `pp_tps` / `tg_tps`. `None` means the fleet is not calibrated in
+            # that currency — the share in force is then `target_share` above,
+            # and a page must not print a number it does not have.
+            "target_share_pp": (round(target_share_pp, 4)
+                                if target_share_pp is not None else None),
+            "target_share_tg": (round(target_share_tg, 4)
+                                if target_share_tg is not None else None),
+            # The measurements the two shares are made of, `null` when this node
+            # was never measured. A rate is not a load: `/healthz` carries the
+            # configured number here, the live one per model below.
+            "pp_tps": self.cfg.pp_tps,
+            "tg_tps": self.cfg.tg_tps,
             "enabled": self.cfg.enabled,
             # Which of the two sources declared this machine (issue #70): the
             # operator's own `config.yaml` or the overlay he added it to. The
@@ -2917,6 +3310,14 @@ class HostRuntime:
             "healthy": self.healthy,
             "node_id": self.node_id_seen,
             "node_id_expected": self.cfg.node_id,
+            # Which machine this is (issue #284): the `owner_hash` from
+            # `/admin/api/device-info`. It is a separate field and not `node_id`
+            # on purpose — `node_id` is the cluster's id, `None` now that the
+            # cluster feature is off, and `node_id_expected` is what the config
+            # declares. This is the one identity that survives all three: a
+            # rename, a re-address and a cluster that is switched off. `None`
+            # while unknown (a 401 on the admin route is not a verdict).
+            "identity_seen": self.identity_seen,
             "identity_ok": self.identity_ok,
             # The cluster view (issue #194): one logical node, several machines.
             # `cluster` is the declaration, `world_size` what oMLX reports for
@@ -2934,6 +3335,14 @@ class HostRuntime:
                          "reachable": m.reachable,
                          "error": m.last_error} for m in self.members],
             "version": self.version,
+            # What machine this is (issue hw-card): chip, variant, GPU cores,
+            # memory and the load rate the node measured for itself. Always
+            # present and always the same keys — `None` where the node did not
+            # say (an older oMLX without the admin route), which the card prints
+            # as `—`. `owner_hash` rides along for one reason: a hardware swap
+            # under an unchanged name (both machines are called
+            # `MacStudio-von-the operator.local`) leaves no other trace.
+            "hardware": self.hardware_dict(),
             "guard_enabled": self.guard_enabled,
             "hard_threshold": self.cfg.hard_threshold,
             "ceiling_bytes": self.ceiling_bytes,
@@ -2952,7 +3361,18 @@ class HostRuntime:
             # aggregate over this node's models — prefill wins over decode.
             "phase": self.phase,
             "phase_switches": self.phase_switches,
-            "max_inflight": self.cfg.max_inflight,
+            # The cap in effect (issue omlx-limits): the operator's override, the
+            # node's own `scheduler.max_concurrent_requests`, or RIPPLE's default 8
+            # — always a number, never null. `max_inflight_source` says which of
+            # the three, because two nodes showing 8 are not the same statement.
+            "max_inflight": self.max_inflight,
+            "max_inflight_source": self.max_inflight_source,
+            # What the node's scheduler admits, beside the hardware (issue
+            # omlx-limits): `embedding_batch_size` is what a client (the ingest)
+            # must stay under to keep the engine in one pass. Always the same two
+            # keys, `None` where the node did not say — the card prints `—`, and a
+            # missing number is never a 0.
+            "scheduler": self.scheduler_dict(),
             "spill_threshold": self.cfg.spill_threshold,
             "thread_slots": slots,
             "max_threads": self.cfg.max_threads,
@@ -3490,6 +3910,69 @@ class Fleet:
         """Ask one host what it can do and keep the notes (as `start()` does)."""
         await host._read_capabilities()
 
+    def _adopt_calibration(self, host: HostRuntime) -> None:
+        """Carry this host's calibration to the machine identity it reports.
+
+        Called from `HostRuntime._note_identity()` the moment an identity is read
+        (issue #284), and it is the whole of guard 1: the `owner_hash` belongs to
+        oMLX and may change (another oMLX version, a reinstall, a logic board), so
+        an entry that stayed under the old key would be a measured curve nobody
+        reads any more — silently, which is the part that matters.
+
+        The store is written only when something actually moved, and the file
+        write is the only side effect: a store without a path (a test fixture, a
+        fleet built in memory) keeps the change in memory and says so instead of
+        pretending it persisted it.
+        """
+        store = self.calibration
+        if store is None or not host.identity_seen:
+            # No identity means unknown, not "a different machine": nothing is
+            # moved and nothing is deleted (guard 3).
+            return
+        legacy = [k for k in (host.cfg.node_id, host.node_id_seen) if k]
+        # Whether another *configured* host reports the same hash. Only the fleet
+        # can answer this, and it is the difference between "this entry was
+        # measured for a name I no longer use" (a rename, the entry follows) and
+        # "another machine claims the same fingerprint" (a collision, the entry
+        # stays with the host that measured it).
+        owned_elsewhere = any(other is not host
+                              and other.identity_seen == host.identity_seen
+                              for other in self.hosts)
+        moved = adopt_calibration(store, host=host.cfg.name,
+                                  identity=host.identity_seen, legacy=legacy,
+                                  owned_elsewhere=owned_elsewhere,
+                                  configured=[h.cfg.name for h in self.hosts])
+        if not moved:
+            return
+        log.warning("calibration_adopted host=%s identity=%s keys=%s",
+                    host.cfg.name, host.identity_seen[:12], ",".join(moved))
+        if store.path is None:
+            log.warning("calibration_not_saved host=%s — the store has no file",
+                        host.cfg.name)
+            return
+        try:
+            save_calibration(store.path, store)
+        except OSError as exc:
+            log.warning("calibration_save_failed path=%s error=%s — the entries "
+                        "are carried in memory, the file keeps the old key",
+                        store.path, exc)
+
+    def _identity_notes(self) -> list[str]:
+        """Two hosts on one machine identity is not a normal state (issue #284).
+
+        oMLX hashes the IOPlatformUUID with the chip, the GPU cores and the
+        memory, so two identically cloned machines answer the same hash — and
+        these two were born as clones. The consequence is not cosmetic: RB-9 then
+        sees one machine where there are two, and the calibration of one is read
+        for the other. Reported as a warning, never smoothed over, and never
+        "fixed" by moving an entry that belongs to the other host.
+        """
+        shared = collisions({h.cfg.name: h.identity_seen or "" for h in self.hosts})
+        return [f"identity collision: {', '.join(names)} report the same "
+                f"owner_hash {identity[:12]}… — RB-9 and FA-21 cannot tell them "
+                f"apart"
+                for identity, names in sorted(shared.items())]
+
     def _recompute_capabilities(self) -> None:
         """The fleet's capabilities are the *intersection* — recompute them.
 
@@ -3511,7 +3994,15 @@ class Fleet:
             caps = set(h.capabilities) if caps is None else caps & set(h.capabilities)
         before = self.capabilities
         self.capabilities = frozenset(caps or ())
+        before_notes = list(self.capability_notes)
         self.capability_notes = [n for h in self.hosts for n in h.capability_notes]
+        # Two hosts on one machine identity (issue #284) is a fleet-level finding,
+        # so it is added here rather than on a host row: the note is about the
+        # pair. Only a note that was not there before is logged.
+        for note in self._identity_notes():
+            if note not in before_notes:
+                log.warning("%s", note)
+            self.capability_notes.append(note)
         lost = before - self.capabilities
         if lost:
             log.warning("fleet_capabilities lost=%s — the fleet no longer agrees on them",

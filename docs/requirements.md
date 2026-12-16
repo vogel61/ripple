@@ -153,14 +153,14 @@ configuration.
 | Field | Type | Purpose | Why not omittable |
 |---|---|---|---|
 | `name` | string | stable identity | key for thread slots, affinity and logs |
-| `node_id` | uuid | identity check | prevents routing to the wrong machine (RB-9) |
+| `node_id` | uuid | cluster id of the machine | the id a cluster's coordinator is picked by and what a member is checked against; since issue #284 it is **not** the identity RB-9 or the calibration hang off — the cluster feature can be switched off, and `/api/cluster/node_id` answers 404 with it |
 | `addresses[]` | list | probe order | site change without config change (FA-21) |
 | `weight` | float | target share | 3 : 2 |
 | `enabled` | bool | drain switch | take the host out of rotation without changing addresses (maintenance) |
 | `role` | enum | `entry` / `worker` / `fallback` | makes the special status of the M5 explicit instead of implicit |
 | `site` | string | site id from the top-level `sites:` block (issue #67) | says where the machine stands; the claim is checked against the address RIPPLE really uses, so a wrong label is a `doctor` warning instead of a footnote |
 | `api_key` | string | upstream auth | both nodes accept the same key (measured) |
-| `max_inflight` | int | hard upper bound | prevents overload (FA-5) |
+| `max_inflight` | int, optional | hard upper bound | prevents overload (FA-5); absent/`null` = not set, resolved in one place operator → node `scheduler.max_concurrent_requests` → default 8; `/healthz` adds `max_inflight_source` (`config` / `node` / `default`) |
 | `spill_threshold` | int | from when full | spillover decision (FA-5) |
 | `memory_pressure` | float, optional | cold-load pressure mark | preference, not a limit: a host above it loses to a roomier one; unset = off (FA-18) |
 | `models[]` | list | **the seed of the policy state** | this host may only serve these models; a model it does not name is `unlisted` |
@@ -357,7 +357,7 @@ happens at start against the running backend, not against the configuration:
 | `residency` | loaded models including size | ✓ | – |
 | `capacity` | `final_ceiling`, used, `hard_threshold` | ✓ | – |
 | `lifecycle` | load and unload models | ✓ | – |
-| `identity` | stable `node_id` independent of the address | ✓ | – |
+| `identity` | stable machine identity independent of the address (`owner_hash` from `/admin/api/device-info`, else `node_id`) | ✓ | – |
 | `prefix_cache` | affinity pays off measurably | ✓ | – |
 
 **No silent degradation.** If a capability is missing, that must be visible —
@@ -762,7 +762,10 @@ goes 100 % to the M5 (no error, no redirect).
 a request for an unknown model returns HTTP 404 with a meaningful message.
 
 ### FA-5 Capacity and spillover (M)
-Every node has `max_inflight` (hard upper bound of concurrent requests) and
+Every node has `max_inflight` (hard upper bound of concurrent requests; `int |
+None = None` in the config, resolved operator value → the node's
+`scheduler.max_concurrent_requests` → RIPPLE's default 8, with `/healthz`
+adding `max_inflight_source`: `config` / `node` / `default`) and
 `spill_threshold` (from how many concurrent requests it counts as
 full for new threads). A new thread is never placed on a node whose
 `inflight >= spill_threshold` while another candidate has capacity.
@@ -982,12 +985,18 @@ hosts:
 ```
 
 **A host only counts as resolved once its identity is confirmed.** Reachability
-alone is not enough: `GET /api/cluster/node_id` answers without
-authentication and returns a UUID unique per machine
-(verified 14.11.2026: the M3 answers with `22222222-…` over all three addresses, the M5
-with `11111111-…`). The proxy checks against the expected
-`node_id` from the configuration. That way neither an address reused via DHCP
-nor a swapped machine can be slipped in.
+alone is not enough: the machine identity is the `owner_hash` from
+`GET /admin/api/device-info` (issue #284; the cluster feature can be switched
+off and `GET /api/cluster/node_id` then answers 404), with the cluster `node_id`
+as a fallback. `identity()` still answers the cluster id and still feeds
+`node_id_seen`, the `identity_mismatch` check and the coordinator choice;
+`HostRuntime.identity_seen` (`/healthz → hosts[].identity_seen`) carries the
+machine and is what RB-9 and the FA-21 calibration key are built on. A declared
+`node_id:` that can no longer be verified no longer takes the host out of the
+fleet outside cluster mode — a *wrong* id still does — because the declaration
+is a claim and the machine identity is the evidence; a cluster keeps the old
+strictness. That way neither an address reused via DHCP nor a swapped machine
+can be slipped in.
 
 **Resolution rules**
 
@@ -1170,8 +1179,11 @@ its capabilities.
   model weights.
 - **RB-9** Addresses are **not** an identity feature. In the home lab they are
   assigned by DHCP; an address can go to another machine after a reboot.
-  Identity is exclusively the `node_id` from
-  `GET /api/cluster/node_id`. Every address in the configuration must therefore be
+  Identity is the machine's `owner_hash` from `GET /admin/api/device-info`
+  (`HostRuntime.identity_seen`, `hosts.py:448-454, 1505-1516`); the `node_id`
+  from `GET /api/cluster/node_id` is only the cluster id (it feeds
+  `node_id_seen`, the `identity_mismatch` check and the coordinator choice).
+  Every address in the configuration must therefore be
   stored with the expected `node_id`.
 - **RB-10** The address list of a host is a **probe order**, not a
   load-balancing mechanism: only one address per host is ever used.

@@ -10,7 +10,7 @@ measured. Contributions that keep that honest are welcome.
 ```bash
 python3 -m venv .venv
 ./.venv/bin/pip install -e '.[dev]'      # or: pip install -r requirements.txt
-./.venv/bin/python -m pytest -q          # ~230 s, 1292 tests
+./.venv/bin/python -m pytest -q          # ~240 s, 2560 tests
 ```
 
 Python **3.9 or newer**. The code is written for 3.9 on purpose (the reference
@@ -27,6 +27,8 @@ install 3.12` is the documented detour.
 ripple discover                      # which oMLX nodes are there?
 ripple init                          # write config.yaml and ~/.ripple/keys.yaml
 ripple doctor                        # is everything green?
+ripple calibrate --prefill           # price moves (the prefill tour; --curve for the decode sweep)
+ripple quiet                         # measurement window: status (open|close)
 ripple --config config.yaml          # serve
 ```
 

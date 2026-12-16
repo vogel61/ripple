@@ -20,6 +20,7 @@ import logging
 import time
 
 import httpx
+import pytest
 
 from ripple.config import MigrateConfig, PlacementConfig, RebindConfig
 from ripple.placement import MigrationDecision
@@ -259,10 +260,17 @@ async def test_a_probe_records_the_rate_cold_pp_tps_reads(
     ripple = harness.ripple
     assert ripple.cold_pp_tps("B") is None
 
-    ripple._record_pp_probe("B", "m1", {
+    observation = ripple._record_pp_probe("B", "m1", {
         "prompt_tokens": 512, "cached_tokens": 0,
         "prompt_tokens_per_second": 1180.0})
 
+    # The return value is not decoration: the tour (#291) decides from it
+    # whether a reading may be persisted, and a `None` here made a tour that
+    # measured every pair report "the node reported no prefill rate" for all of
+    # them — six failures out of six, with the rates in the ledger.
+    assert observation is not None
+    assert observation["prompt_tokens_per_second"] == 1180.0
+    assert observation["prompt_tokens"] == 512
     assert ripple.cold_pp_tps("B") == 1180.0
     assert ripple.migration_view("m1").hosts["B"].pp_tps == 1180.0
 
@@ -306,8 +314,55 @@ async def test_the_probe_run_records_what_the_node_reports(
     body = seen["body"]
     assert body["model"] == "m1" and body["max_tokens"] == 1
     assert body["stream"] is False
-    assert len(body["messages"][0]["content"].split()) >= 400, "a ~512-token prompt"
+    words = body["messages"][0]["content"].split()
+    assert len(words) >= 2500, "an 8k-token prompt, not the old 1k one (#290)"
     assert ripple.cold_pp_tps("B") == 1180.0
+
+
+async def test_the_probe_sizes_its_prompt_from_the_measured_ratio(
+        stub_factory, ripple_factory):
+    """The token ratio is *measured*, not believed (issue #290).
+
+    The guess (`PP_PROBE_TOKENS_PER_WORD`) only sizes the first probe. Once a
+    probe has reported `prompt_tokens`, that number over the words it sent is
+    the ratio the next prompt is built from — so a tokenizer that costs 2.54
+    tokens a word (the measured one) or 3.1 still produces a prompt of
+    `PP_PROBE_TOKENS` instead of a guess that is off by the same factor.
+    """
+    harness, _a, _b = await _two_hosts(stub_factory, ripple_factory, enabled=True)
+    ripple = harness.ripple
+    host = ripple.fleet.get("B")
+    assert ripple._pp_probe_tokens_per_word is None
+
+    sent: list[int] = []
+
+    class _Response:
+        status_code = 200
+
+        @staticmethod
+        def json() -> dict:
+            # 3.1 tokens per word, not the 2.54 the guess believes.
+            return {"usage": {"prompt_tokens": sent[-1] * 31 // 10,
+                              "cached_tokens": 0,
+                              "prompt_tokens_per_second": 1180.0}}
+
+    class _Client:
+        async def post(self, url, *, json=None, headers=None, timeout=None):
+            body = json or {}
+            sent.append(len(body["messages"][0]["content"].split()))
+            return _Response()
+
+    real = ripple.proxy_client
+    ripple.proxy_client = _Client()
+    try:
+        await ripple._probe_pp_tps_run(host, "m1")
+        assert ripple._pp_probe_tokens_per_word == pytest.approx(3.1, rel=0.01)
+        await ripple._probe_pp_tps_run(host, "m1")
+    finally:
+        ripple.proxy_client = real
+
+    # The second prompt is sized by the measured ratio: ~8000/3.1 words.
+    assert 2400 <= sent[1] <= 2800, f"words per probe: {sent}"
 
 
 async def test_a_probe_failure_is_swallowed(stub_factory, ripple_factory):

@@ -34,15 +34,20 @@ from .build import build_info
 from . import replication
 from . import update as update_check
 from .calibration_api import build_router as build_calibration_router
-from .config import (Config, ConfigError, HostConfig, apply_overlay, host_block,
-                     host_from_block, load_overlay, policy_assign, policy_read,
-                     policy_refusal, policy_target, policy_value, save_overlay)
+from .config import (LOAD_KEY_SOURCES, Config, ConfigError, HostConfig,
+                     apply_overlay, host_block, host_from_block,
+                     load_key_source_key, load_overlay, parse_pp_curve,
+                     policy_assign, policy_read, policy_refusal, policy_target,
+                     policy_value, save_overlay)
 from .curve import seed_report
 from .dashboard import render_dashboard
 from .discover import scan_network_detailed
+from .estimator import LoadKeyEstimator
 from .glossary_page import pick_language, render_glossary_page
-from .host_stats import (DEFAULT_PERIOD, PERIOD_RESET, PERIODS, HostStats,
-                         cross_from_usage, node_range, state_from_activity)
+from .host_stats import (COLD_PP_CACHE_RATIO, COLD_PP_MIN_TOKENS,
+                         DEFAULT_PERIOD, PERIOD_RESET, PERIODS, HostStats,
+                         cross_from_usage, is_cold_prompt, node_range,
+                         state_from_activity)
 from .hosts import PHASE_PP, PHASE_TG, Fleet, HostRuntime, HostUnresolved
 from .keys import KINDS, AdminRateLimiter, ClientKey, KeyStore, KeyStoreError
 from .keys_page import render_keys_page
@@ -50,9 +55,16 @@ from .maintenance import Maintenance, load as load_maintenance, save as save_mai
 from .model_policy import (LEVELS, ModelPolicy, load as load_policy,
                            migrate_allow_section, save as save_policy)
 from .placement import (TIER_COLD_LOAD, TIER_EVICT_IDLE, MigrationDecision, MigrateFleet,
-                        RebindPlan, ThreadState, admit, choose, cold_copy_elsewhere,
-                        decide_migration, fleet_view, plan_rebind, routing_level,
-                        threads_that_would_move)
+                        RebindPlan, ThreadState, _pp_rate_at, admit, choose,
+                        cold_copy_elsewhere, decide_migration, fleet_view,
+                        plan_rebind, routing_level, threads_that_would_move)
+from .prefill_tour import (CALIBRATION_CONSEQUENCE, TOUR_DEADLINE_SECONDS,
+                           TOUR_TOKENS, PrefillTour,
+                           select_pairs as select_tour_pairs,
+                           unpriced_pairs, unpriced_utility_pairs)
+from .quiet import Quiet, QuietError
+from .quiet import load as load_quiet
+from .quiet import save as save_quiet
 from .registry import (ThreadRegistry, estimate_tokens, fingerprint, prompt_size_text,
                        prompt_text, user_messages)
 from .stats import SERIES_WINDOW_SECONDS, Stats, UsageLedger, log_request
@@ -88,28 +100,62 @@ _TRUE = frozenset({"1", "true", "yes", "on"})
 # long enough for the rate not to be dominated by fixed overhead
 # (`COLD_PP_MIN_TOKENS`). Everything else falls back to the configured
 # `placement.rebind.default_pp_tps`.
-COLD_PP_CACHE_RATIO = 0.02
-COLD_PP_MIN_TOKENS = 256
-#: How long a cold-prefill probe may take before it is abandoned. A 512-token
-#: prompt is a fraction of a second on a healthy node; the ceiling is there for
-#: a node that is busy, not to bound a request — the probe is never on one.
+#
+# The two numbers and the predicate live in `ripple/host_stats.py` since issue
+# #285 (`is_cold_prompt`): the load-key estimator prices a prefill by the same
+# rule, and `proxy` imports `estimator`, so the definition cannot live here
+# without the estimator importing `proxy`. Imported above, kept under the same
+# names.
+
+#: How long a cold-prefill probe may take before it is abandoned. An 8k-token
+#: prompt is 1.8 s of prefill on an M5 and 7.3 s on an M3; the ceiling is there
+#: for a node that is busy, not to bound a request — the probe is never on one.
 PROBE_TIMEOUT_SECONDS = 60.0
 
+#: The size the cold-prefill probe measures at, in prompt tokens (issue #290).
+#: The price of a move is `prompt_tokens / pp_tps` and a rebind moves prompts of
+#: ~135 000 tokens, so a rate measured at 1k is dominated by the fixed cost of
+#: the request and understates the node: measured 2026-12-14 on the same M5,
+#: 2 038 tok/s at 1 038 tokens against 4 404 tok/s at 8 052 — a 2.2× overstated
+#: price, in the direction that refuses work. 8 000 is the size
+#: `tools/prefill_bench.py` reports, costs ~1.8 s (M5) / ~7.3 s (M3) of prefill,
+#: and lands within 10 % of the large-context rate. Below ~5 000 tokens the
+#: fixed cost still shows in the number, so 5 000 is the floor this may be
+#: lowered to and 8 000 is the target.
+PP_PROBE_TOKENS = 8000
 
-def _probe_prompt(tokens: int = 512) -> str:
-    """About `tokens` tokens of text **no node can have cached** (issue #218).
+#: Tokens per random four-letter word in the probe prompt — a **starting guess**
+#: only (issue #290). The measured value wins: `_record_pp_probe` divides the
+#: `prompt_tokens` the node reported by the words the prompt was built from and
+#: keeps that ratio, so the next probe is sized by a measurement instead of a
+#: belief. The belief was wrong for a long time: this constant used to be an
+#: implicit 1.3 in the docstring, and 409 words came back as 1 038 tokens —
+#: 2.54 each. The number below is that measurement.
+PP_PROBE_TOKENS_PER_WORD = 2.54
 
-    Random four-letter words: roughly 1.3 tokens each in the tokenizers these
-    nodes run, so 400 words is a ~512-token prompt — above `COLD_PP_MIN_TOKENS`,
-    where `prompt_tokens_per_second` is a prefill rate and not mostly fixed
-    overhead. Random on purpose: a prompt that shares a prefix with anything the
-    node has seen reports the rate of its uncached remainder, which
-    `cold_pp_tps` refuses, and the probe would measure nothing.
+
+def _probe_prompt(tokens: int = PP_PROBE_TOKENS,
+                  tokens_per_word: float = PP_PROBE_TOKENS_PER_WORD) -> str:
+    """About `tokens` prompt tokens of text **no node can have cached** (issue #218).
+
+    Random four-letter words, sized by a **measured** ratio (issue #290): how
+    many tokens one word costs is a property of the tokenizer, and on these
+    nodes it is ~2.5, not the 1.3 the docstring here claimed (409 words → 1 038
+    tokens on the live node). So 8 000 tokens is ~3 150 words, and
+    `tokens_per_word` is the caller's own measurement from the last probe —
+    `PP_PROBE_TOKENS_PER_WORD` is only the first guess, before anything has
+    been measured.
+
+    Random on purpose: a prompt that shares a prefix with anything the node has
+    seen reports the rate of its uncached remainder, which `cold_pp_tps`
+    refuses, and the probe would measure nothing.
     """
     letters = "abcdefghijklmnopqrstuvwxyz"
-    count = max(1, int(tokens) * 4 // 5)
+    ratio = max(0.5, float(tokens_per_word))
+    count = max(1, int(round(float(tokens) / ratio)))
     return " ".join("".join(random.choice(letters) for _ in range(4))
                     for _ in range(count))
+
 
 #: How long a request may count as prefilling when its host has no measured
 #: prefill rate (issue #211). Generous on purpose: the estimate is not a
@@ -187,6 +233,8 @@ def _migration_note(decision: MigrationDecision) -> str:
     parts = [f"migrate {decision.reason}"]
     if priced.get("dst"):
         parts.append(f"dst={priced['dst']}")
+    if priced.get("pp_source"):
+        parts.append(f"pp={priced['pp_source']}")
     for key, label, unit in (("cost_s", "cost", "s"),
                              ("gain_per_turn_s", "gain", "s/turn"),
                              ("benefit_s", "benefit", "s"),
@@ -844,6 +892,11 @@ class Ripple:
                                     persist=cfg.stats.persist,
                                     flush_seconds=cfg.stats.flush_seconds)
         self.host_stats.load()
+        # The estimator that derives both load keys from the ledger
+        # (`ripple/estimator.py`). It owns no state of its own beyond the last
+        # report and the file policy, so building it here is enough: the run
+        # happens on the ledger's own tick (`_sample_hosts`), not in a task.
+        self.estimator = LoadKeyEstimator(self.host_stats, cfg)
         # What the server measured itself, per (thread, host) (issue #98). In
         # memory and nowhere else: it is a property of the running process —
         # which thread is warm on which node — and a restart ends every thread
@@ -904,10 +957,24 @@ class Ripple:
         # measure once more. A probe is never retried sooner than
         # `placement.migrate.probe_cooldown_seconds`.
         self._pp_probes: dict[tuple[str, str], float] = {}
+        #: Tokens per random word, as the *last probe measured it* (issue #290):
+        #: the node's `prompt_tokens` over the words the prompt was built from.
+        #: `None` until a probe has answered, and then `PP_PROBE_TOKENS_PER_WORD`
+        #: is no longer used — the measured ratio sizes every later prompt, so a
+        #: tokenizer that costs 3 tokens a word still produces an 8k probe
+        #: instead of a 10k one. In memory only, like the cooldown: a restart
+        #: starts from the guess and corrects itself on its first probe.
+        self._pp_probe_tokens_per_word: float | None = None
         #: The probe tasks themselves, so a fire-and-forget task is not
         #: garbage-collected while it is in flight (asyncio keeps only a weak
         #: reference). Discarded as each one finishes.
         self._pp_probe_tasks: set[asyncio.Task] = set()
+        #: The prefill tour (issue #291): the last run's object, so `GET
+        #: /admin/prefill-tour` can report progress and the summary after the
+        #: fact, and the task, so a second `POST` is refused instead of starting
+        #: a second sequential pass over the same nodes.
+        self._prefill_tour: Any = None
+        self._prefill_tour_task: asyncio.Task | None = None
         # Peers whose `X-Forwarded-For` may be believed, parsed once at startup
         # (config validation already refused anything that is not an address).
         self.trusted_proxies: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = tuple(
@@ -926,6 +993,17 @@ class Ripple:
         self.maintenance: Maintenance = load_maintenance(
             cfg.placement.maintenance_file)
         self._apply_windows()
+        # The measurement window (issue #281). Read before the app is built, so a
+        # window that survived the restart is in force from the first request on;
+        # it is an end stamp, so nothing here has to run for it to expire.
+        self.quiet: Quiet = load_quiet(
+            cfg.placement.quiet_file,
+            max_minutes=cfg.placement.quiet_max_minutes)
+        # Requests refused because the window was open (issue #281). Counted on
+        # the request path, next to the refusal, like `model_locked_refusals`:
+        # `/healthz → quiet.refused` answers "how much was held off" without
+        # touching the per-host ledger, which counts work that *ran*.
+        self.quiet_refusals = 0
         # Lock refusals since start-up (issue #21). Counted here rather than in
         # `Stats`: `/stats` is assembled in `stats_payload()`, which is the one
         # place that shapes the payload, and this counter is incremented on the
@@ -991,6 +1069,77 @@ class Ripple:
             "work_in_progress": not host.in_pool and host.inflight > 0,
         }
 
+    # -- the measurement window (issue #281) --------------------------------
+    def _quiet_view(self) -> dict[str, Any]:
+        """`/healthz → quiet` and the answer of `GET/POST /admin/quiet`.
+
+        One shape for both readers: `open`, `until`, `seconds_left`,
+        `minutes_left`, `keys`, `reason`, `since`, `by` and the count of
+        requests refused in this window (`refused`). The dashboard banner reads
+        only this object — no second request, no re-derivation of the clock.
+        """
+        view = self.quiet.view()
+        view["refused"] = self.quiet_refusals
+        return view
+
+    def _quiet_exempt_address(self, address: str | None) -> bool:
+        """Loopback traffic is never held off — the operator's own door.
+
+        The address is `client_address()`, so a trusted proxy's
+        `X-Forwarded-For` is believed exactly as everywhere else: a LAN client
+        behind a proxy on loopback is a LAN client and is not exempt.
+        """
+        if not address:
+            return False
+        try:
+            return ipaddress.ip_address(address).is_loopback
+        except ValueError:
+            return False
+
+    def _quiet_refusal(self, request: Request, key_name: str | None,
+                       address: str | None = None) -> JSONResponse | None:
+        """503 with `x-ripple-reason: quiet_window` while the window is open.
+
+        Called on the inference path only (after `_authenticate`, before the
+        body is read): the window protects a measurement, and a measurement is
+        inference work. The listing endpoints, the dashboard, `/healthz` and
+        every `/admin` route keep working, and so does loopback — the window
+        must not be able to lock the operator out of his own instance.
+
+        The refusal is immediate on purpose: a streaming request cannot be
+        deferred, and queueing it would only move the surprise to the end of
+        the window. `Retry-After` carries the remaining seconds, so a client
+        that honours it comes back when the window is over.
+        """
+        window = self.quiet.active()
+        if window is None:
+            return None
+        if window.allows(key_name):
+            return None
+        if self._quiet_exempt_address(address if address is not None
+                                      else self.client_address(request)):
+            return None
+        self.quiet_refusals += 1
+        left = window.seconds_left()
+        log.warning("quiet_refused path=%s key=%s from=%s seconds_left=%d until=%s",
+                    request.url.path, key_name or "-",
+                    self.client_address(request) or "?", left,
+                    window.until.isoformat(timespec="seconds"))
+        return JSONResponse(
+            {"error": {
+                "message": (f"measurement window open until "
+                            f"{window.until.isoformat(timespec='seconds')} — this "
+                            f"instance serves only the listed client keys"),
+                "type": "ripple_error",
+                "code": "quiet_window",
+                "reason": "quiet_window",
+                "until": window.until.isoformat(timespec="seconds"),
+                "retry_after": left}},
+            status_code=503,
+            headers={"x-ripple-reason": "quiet_window",
+                     "Retry-After": str(max(1, left)),
+                     "Cache-Control": "no-store"})
+
     # -- runtime fleet (issue #70) ------------------------------------------
     def _node_row(self, host: HostRuntime,
                   targets: dict[str, float] | None = None) -> dict[str, Any]:
@@ -1004,9 +1153,101 @@ class Ripple:
             targets = self._thread_targets()
         row = host.to_dict(target_threads=targets.get(host.cfg.name, 0.0),
                            slots=self.registry.slots_on_host(host.cfg.name),
-                           target_share=self.cfg.target_share(host.cfg))
+                           target_share=self.cfg.target_share(host.cfg),
+                           # The node's own keys — the share its
+                           # `pp_tps` / `tg_tps` would produce across the fleet.
+                           # A model with its own rate has its own share on its
+                           # model row, and that is the one placement uses; this
+                           # is the machine's number, and `None` when the node
+                           # was never measured.
+                           target_share_pp=(self.cfg.node_target_share(host.cfg, "pp")
+                                            if self.cfg.load_key_rates("pp") else None),
+                           target_share_tg=(self.cfg.node_target_share(host.cfg, "tg")
+                                            if self.cfg.load_key_rates("tg") else None))
         self._annotate_site(row, host.cfg)
         return row
+
+    def _load_key_report(self) -> dict[str, Any]:
+        """Which load keys exist, and with which rates.
+
+        One entry per currency for the **node-level** rate (`hosts[].pp_tps` /
+        `tg_tps`) — `calibrated` is false when no node carries one, which is
+        when every share is the weight. `models` holds the rates that belong to
+        one model on one node; a model without an entry there uses its node's
+        number, and that fallback is why the two are reported separately. Every
+        number comes from the same call the placement makes
+        (`Config.load_key_rate`), so the page can never claim a key the router
+        does not use.
+
+        Two things beside the numbers, both needed to read them honestly:
+
+        * `estimates` — per model, per node, per currency: who wrote the rate
+          (`operator` or `estimated`), how many minutes the estimate rests on
+          and, when the estimator computed it, the value it produced. It is the
+          estimator's own report (`ripple/estimator.py`), so a number with
+          `minutes: 3` is visibly thinner than one with `minutes: 240`;
+        * `estimator` — whether it runs at all, its interval and window, and
+          when it last ran and last wrote the file. A silent estimator is the
+          failure this block exists to make visible: without it, "the rate did
+          not move" and "the estimator is switched off" look the same.
+        """
+        report: dict[str, Any] = {}
+        for currency in ("pp", "tg"):
+            rates = self.cfg.load_key_rates(currency)
+            report[currency] = {"calibrated": rates is not None, "rates": rates}
+        models: dict[str, dict[str, Any]] = {}
+        for host in self.fleet.hosts:
+            for model, entry in host.cfg.model_rates.items():
+                for currency, field in self.cfg.LOAD_KEY_FIELD.items():
+                    own = entry.get(field)
+                    if own and own > 0:
+                        models.setdefault(model, {}).setdefault(currency, {})[
+                            host.cfg.name] = float(own)
+            for model in host.cfg.pp_curves:
+                curve = self.cfg.load_key_curve(host.cfg, model)
+                if curve:
+                    models.setdefault(model, {}).setdefault("pp_curve", {})[
+                        host.cfg.name] = {str(size): rate
+                                          for size, rate in curve.items()}
+        report["models"] = models
+        # The source of every rate that exists, node-level and per model, so the
+        # page can mark a hand-set value differently from a derived one.
+        sources: dict[str, dict[str, dict[str, str]]] = {}
+        for host in self.fleet.hosts:
+            for currency in self.cfg.LOAD_KEY_FIELD:
+                source = self.cfg.load_key_source(host.cfg, currency)
+                if source is not None:
+                    sources.setdefault("*", {}).setdefault(currency, {})[
+                        host.cfg.name] = source
+                for model in host.cfg.model_rates:
+                    source = self.cfg.load_key_source(host.cfg, currency, model)
+                    if source is not None:
+                        sources.setdefault(model, {}).setdefault(currency, {})[
+                            host.cfg.name] = source
+            for model in set(host.cfg.model_rates) | set(host.cfg.pp_curves):
+                source = self.cfg.load_key_curve_source(host.cfg, model)
+                if source is not None:
+                    sources.setdefault(model, {}).setdefault("pp_curve", {})[
+                        host.cfg.name] = source
+        report["source"] = sources
+        report["estimates"] = dict(self.estimator.last.get("entries") or {})
+        estimator = self.estimator
+        opt = self.cfg.placement.estimator
+        report["estimator"] = {
+            "enabled": bool(opt.enabled),
+            "interval_seconds": opt.interval_seconds,
+            "window_seconds": opt.window_seconds,
+            "quantile": opt.quantile,
+            "min_minutes": opt.min_minutes,
+            "last_run_at": (round(estimator.last_run_at, 3)
+                            if estimator.last_run_at else None),
+            "last_write_at": (round(estimator.last_write_at, 3)
+                              if estimator.last_write_at else None),
+            "written": int(self.estimator.last.get("written", 0)),
+            "skipped": dict(self.estimator.last.get("skipped") or {}),
+            "limited": int(self.estimator.last.get("limited", 0)),
+        }
+        return report
 
     def _release_threads(self, name: str) -> int:
         """Give back the thread slots bound to a node that is leaving.
@@ -1039,6 +1280,218 @@ class Ripple:
         else:
             self.overlay.override(host.cfg.name, enabled=False)
         save_overlay(self.overlay)
+
+    def set_load_keys(self, name: str, *, pp_tps: Optional[float] = None,
+                      tg_tps: Optional[float] = None,
+                      pp_curve: Optional[dict] = None,
+                      model: Optional[str] = None,
+                      persist: bool = True,
+                      auto: bool = False,
+                      source: Optional[str] = None) -> dict[str, Any]:
+        """Set measured rates on the **live** fleet.
+
+        The two load keys are not a start-up constant: the prefill rate depends
+        on the batch size (measured 13.12.2026: 3.92 : 1 at batch 16, 3.12 : 1
+        at batch 64) and both rates move with the node's load, so whatever
+        derives them — the operator by hand, or the estimator over
+        `host_stats`' own counters (`ripple/estimator.py`) — has to be able to
+        replace them while RIPPLE runs. Nothing is cached: `Config.target_share()`
+        reads the rate on every placement, so the next `choose()` already uses
+        the new number.
+
+        `pp_curve` is the model-level prefill **size curve** (issue #290):
+        `{prompt_tokens: tok/s}` stored as
+        `load_keys.<host>.models.<model>.pp_curve` beside the scalar rate. It
+        requires `model`; a malformed curve raises `ConfigError` (never a silent
+        drop). The price chain in `_pp_price` interpolates it at the thread's
+        own prompt size and uses the scalar below only when no curve exists.
+
+        `model` scopes the rates to one model (`host.model_rates`); without it
+        they are the node's own (`pp_tps` / `tg_tps`), which is what a model
+        without its own entry falls back to. `persist` writes the value into the
+        runtime overlay as well, so it survives a restart (`load_keys:` there,
+        see `FleetOverlay.load_keys`). A caller that recomputes every minute may
+        pass `persist=False` and write once in a while instead; the file write
+        is atomic but not free.
+
+        `auto` is who wrote the value: `True` marks it `estimated` — the
+        estimator's own, replaceable by the next run — and `False` (the default,
+        i.e. every admin POST) marks it the operator's, which the estimator
+        never overwrites (`Config.load_key_source`). The mark is per field, so
+        the operator may own the prefill rate of a model and leave its decode
+        rate to the estimator.
+
+        `source` is the mark by name, for the third author the fleet has (issue
+        #291): the prefill tour writes `calibration`, which the estimator must
+        not overwrite either — only the next tour replaces it. It wins over
+        `auto` when both are given.
+
+        Raises `KeyError` for a name the fleet does not know and `ConfigError`
+        for a rate that is not a positive number — the endpoint turns both into
+        an answer, an in-process estimator into an exception it can log.
+        """
+        mark = source if source is not None else ("estimated" if auto else None)
+        if mark is not None and mark not in LOAD_KEY_SOURCES:
+            raise ConfigError(
+                f"load_keys.{name}: {mark!r} is not an author — one of "
+                f"{', '.join(LOAD_KEY_SOURCES)}")
+        cfg_host = self.cfg.host(name)
+        if cfg_host is None:
+            raise KeyError(name)
+        curve: dict[int, float] | None = None
+        if pp_curve is not None:
+            if not model:
+                raise ConfigError(
+                    f"load_keys.{name}.pp_curve: a size curve belongs to a "
+                    f"model — send 'model'")
+            curve = parse_pp_curve(
+                pp_curve, f"load_keys.{name}.models.{model}.pp_curve")
+        values: dict[str, float] = {}
+        for field, value in (("pp_tps", pp_tps), ("tg_tps", tg_tps)):
+            if value is None:
+                continue
+            try:
+                number = float(value)
+            except (TypeError, ValueError):
+                raise ConfigError(f"load_keys.{name}.{field}: {value!r} is not a number")
+            if not number > 0:
+                raise ConfigError(
+                    f"load_keys.{name}.{field}: {number:g} is not a rate — send a "
+                    f"positive tok/s value, or drop the key to fall back to the weight")
+            values[field] = number
+        if not values and curve is None:
+            raise ConfigError(
+                f"load_keys.{name}: no rate given — send pp_tps, tg_tps and/or pp_curve")
+        if model:
+            entry = cfg_host.model_rates.setdefault(str(model), {})
+        else:
+            entry = None
+        for field, number in values.items():
+            if entry is None:
+                # `HostRuntime.cfg` is the same object as `Config.hosts[i]` (the
+                # fleet keeps the config's list in step — `Fleet.add`), so this
+                # one assignment is what `target_share` and the node row read.
+                setattr(cfg_host, field, number)
+            else:
+                entry[field] = number
+        if model and curve is not None:
+            cfg_host.pp_curves[str(model)] = dict(curve)
+        live = self.fleet.get(name)
+        if live is not None and live.cfg is not cfg_host:
+            # Same attribute in every case; written twice only because a reader
+            # may hold either reference.
+            if entry is None:
+                for field, number in values.items():
+                    setattr(live.cfg, field, number)
+            else:
+                live.cfg.model_rates.setdefault(str(model), {}).update(values)
+            if model and curve is not None:
+                live.cfg.pp_curves[str(model)] = dict(curve)
+        # Who owns it, per field: the estimator must not overwrite a value the
+        # operator typed, and must recognise its own value after a restart. The
+        # tour's `calibration` mark is the third author (issue #291).
+        for field in values:
+            currency = next((c for c, f in self.cfg.LOAD_KEY_FIELD.items()
+                             if f == field), None)
+            if currency is None:
+                continue
+            key = load_key_source_key(currency, model)
+            if mark:
+                cfg_host.rate_source[key] = mark
+            else:
+                cfg_host.rate_source.pop(key, None)
+            if live is not None and live.cfg is not cfg_host:
+                if mark:
+                    live.cfg.rate_source[key] = mark
+                else:
+                    live.cfg.rate_source.pop(key, None)
+        if curve is not None:
+            key = load_key_source_key("pp_curve", model)
+            if mark:
+                cfg_host.rate_source[key] = mark
+            else:
+                cfg_host.rate_source.pop(key, None)
+            if live is not None and live.cfg is not cfg_host:
+                if mark:
+                    live.cfg.rate_source[key] = mark
+                else:
+                    live.cfg.rate_source.pop(key, None)
+        if persist:
+            stored: dict[str, Any] = dict(values)
+            if curve is not None:
+                stored["pp_curve"] = curve
+            self.overlay.set_load_keys(name, model=model, source=mark, **stored)
+            save_overlay(self.overlay)
+        share = (round(self.cfg.target_share(cfg_host, self._model_key_currency(model),
+                                            model), 4) if model else None)
+        log.info("load_keys_set node=%s model=%s %s%s persist=%s source=%s", name,
+                 model or "*",
+                 ", ".join(f"{k}={v:g}" for k, v in values.items()),
+                 f" pp_curve={len(curve)} points" if curve else "",
+                 persist, mark or "operator")
+        return {"node": name, "model": model, "rates": values,
+                "pp_curve": ({str(size): rate for size, rate in curve.items()}
+                             if curve is not None else None),
+                "source": mark or "operator",
+                "target_share": share,
+                "target_share_pp": round(self.cfg.node_target_share(cfg_host, "pp"), 4),
+                "target_share_tg": round(self.cfg.node_target_share(cfg_host, "tg"), 4),
+                "calibrated": self._load_key_report()}
+
+    def _model_key_currency(self, model: str) -> str:
+        """`pp` for an embedding or a reranker, `tg` for a chat model.
+
+        The same predicate the placement uses (`choose()`: `is_utility`), read
+        from the model type the nodes report. A model nobody labelled is chat,
+        which is the older behaviour.
+        """
+        for host in self.fleet.hosts:
+            if is_utility_type(host.model_type(model)):
+                return "pp"
+        return "tg"
+
+    def clear_load_keys(self, name: str, *, model: Optional[str] = None,
+                        persist: bool = True) -> dict[str, Any]:
+        """Drop measured rates — a model's, or the node's own.
+
+        The off switch for a value that turns out to be wrong (a batch-size
+        artefact, a node that was busy while it was measured). Without `model`
+        the node-level `pp_tps` / `tg_tps` go; the per-model entries stay, they
+        are separate measurements. `pp_tps` is also the rebind cost model's
+        price, so the ledger and the probe take over again for that node — the
+        chain in `Ripple._pp_tps`, not a hole.
+        """
+        cfg_host = self.cfg.host(name)
+        if cfg_host is None:
+            raise KeyError(name)
+        if model:
+            cfg_host.model_rates.pop(str(model), None)
+            cfg_host.pp_curves.pop(str(model), None)
+            for currency in self.cfg.LOAD_KEY_FIELD:
+                cfg_host.rate_source.pop(load_key_source_key(currency, str(model)), None)
+            cfg_host.rate_source.pop(load_key_source_key("pp_curve", str(model)), None)
+            live = self.fleet.get(name)
+            if live is not None and live.cfg is not cfg_host:
+                live.cfg.model_rates.pop(str(model), None)
+                live.cfg.pp_curves.pop(str(model), None)
+        else:
+            cfg_host.pp_tps = None
+            cfg_host.tg_tps = None
+            for currency in self.cfg.LOAD_KEY_FIELD:
+                cfg_host.rate_source.pop(load_key_source_key(currency), None)
+            live = self.fleet.get(name)
+            if live is not None and live.cfg is not cfg_host:
+                live.cfg.pp_tps = None
+                live.cfg.tg_tps = None
+        if persist:
+            self.overlay.clear_load_keys(name, model=model)
+            save_overlay(self.overlay)
+        log.info("load_keys_cleared node=%s model=%s persist=%s", name,
+                 model or "*", persist)
+        return {"node": name, "model": model, "rates": {},
+                "calibrated": self._load_key_report(),
+                "target_share_pp": round(self.cfg.node_target_share(cfg_host, "pp"), 4),
+                "target_share_tg": round(self.cfg.node_target_share(cfg_host, "tg"), 4)}
 
     def _drain_answer(self, host: HostRuntime, outcome: dict[str, Any]) -> dict[str, Any]:
         """What a drain that ran out of time says — the count, and what it is."""
@@ -1954,6 +2407,97 @@ class Ripple:
                 log.warning("maintenance_clear node=%s", name)
             return JSONResponse(self._maintenance_view(host))
 
+        # -- the measurement window (issue #281) -----------------------------
+        @app.get("/admin/quiet")
+        async def quiet_get(request: Request) -> JSONResponse:
+            """The window as it stands — the same object `/healthz → quiet` carries."""
+            denied = self._require_admin(request)
+            if denied is not None:
+                return denied
+            return JSONResponse(self._quiet_view())
+
+        @app.post("/admin/quiet")
+        async def quiet_open(request: Request) -> JSONResponse:
+            """Serve only the listed client keys for `minutes` (issue #281).
+
+            The body is the issue's shape: `{"minutes": 30, "keys": ["bench"],
+            "reason": "embedding benchmark"}`. Everything that could lock the
+            operator out is refused here rather than half-applied: a window
+            longer than `placement.quiet_max_minutes`, an empty key list (it
+            would refuse every client, us included) and a name that is not in
+            the key store. The file is written **before** the first request can
+            be refused, so a crash right after this answer cannot leave a
+            window that only exists in memory.
+            """
+            denied = self._require_admin(request)
+            if denied is not None:
+                return denied
+            if not self.cfg.auth.enabled:
+                # Without client auth there is no key to compare a request
+                # against: every request would look "not listed" and the window
+                # would refuse the whole fleet — the one outage this feature
+                # must not be able to cause.
+                return JSONResponse(
+                    {"error": {"message": "auth.enabled is false — a measurement "
+                                          "window needs client keys to serve",
+                               "type": "invalid_request_error",
+                               "code": "quiet_window_invalid"}},
+                    status_code=400)
+            try:
+                body = await request.json()
+            except (ValueError, json.JSONDecodeError):
+                body = {}
+            if not isinstance(body, dict):
+                body = {}
+            keys = body.get("keys")
+            if isinstance(keys, str):
+                keys = [keys]
+            if not isinstance(keys, (list, tuple)):
+                keys = []
+            try:
+                window = self.quiet.open(
+                    minutes=body.get("minutes"),
+                    keys=keys,
+                    reason=str(body.get("reason") or ""),
+                    # Who asked: the dashboard posts nothing and is the default;
+                    # `ripple quiet` sends `cli` (#283), so `/healthz` and the log
+                    # line do not report a terminal window as a page one.
+                    by=str(body.get("by") or "dashboard"),
+                    known=[k.name for k in self.keys.list()])
+            except QuietError as exc:
+                return JSONResponse(
+                    {"error": {"message": str(exc), "type": "invalid_request_error",
+                               "code": "quiet_window_invalid"}},
+                    status_code=400)
+            save_quiet(self.quiet)
+            self.quiet_refusals = 0
+            log.warning("quiet_window_open until=%s minutes=%s keys=%s reason=%s by=%s",
+                        window.until.isoformat(timespec="seconds"),
+                        body.get("minutes"), ",".join(window.keys),
+                        window.reason or "-", self.client_address(request) or "?")
+            return JSONResponse(self._quiet_view())
+
+        @app.delete("/admin/quiet")
+        async def quiet_close(request: Request) -> JSONResponse:
+            """End the window now; the next request is served again.
+
+            The in-memory window is cleared first, the file second: a failed
+            unlink must not leave a window that still refuses requests after the
+            operator ended it. The unlink runs on every close, so a stale file
+            left by an earlier window is removed as well — the absence of the
+            file is the one state nothing can misread.
+            """
+            denied = self._require_admin(request)
+            if denied is not None:
+                return denied
+            had = self.quiet.close()
+            save_quiet(self.quiet)
+            if had:
+                log.warning("quiet_window_closed refused=%d by=%s",
+                            self.quiet_refusals,
+                            self.client_address(request) or "?")
+            return JSONResponse(self._quiet_view())
+
         # -- runtime fleet (issue #70) --------------------------------------
         # The fleet was frozen at start-up. These four routes are the way in and
         # out without a restart: add a node, remove it with a drain, disable and
@@ -2275,6 +2819,93 @@ class Ripple:
                         name, host.cfg.source, host.resolved_address,
                         self.client_address(request) or "-")
             return JSONResponse({"node": self._node_row(host), "enabled": True})
+
+        # -- the two load keys ---------------------------------------------------
+        # The setter a measurement run — or, later, an estimator over
+        # `host_stats` — writes to. Deliberately not a page control: the two
+        # numbers are measurements, and `PATCH /admin/config/hosts` refuses them
+        # for exactly that reason (`_HOST_STARTUP_FIELDS`). The fleet's own
+        # view is `GET /admin/load_keys`, the per-node answer is the row.
+        @app.get("/admin/load_keys")
+        async def load_keys_get(request: Request) -> JSONResponse:
+            """Every node's rates and the two shares they produce, right now."""
+            denied = self._require_admin(request)
+            if denied is not None:
+                return denied
+            return JSONResponse({
+                "keys": self._load_key_report(),
+                "shares": {
+                    "pp": {h.cfg.name: round(self.cfg.node_target_share(h.cfg, "pp"), 4)
+                           for h in self.fleet.hosts},
+                    "tg": {h.cfg.name: round(self.cfg.node_target_share(h.cfg, "tg"), 4)
+                           for h in self.fleet.hosts},
+                },
+                # The weights stay in the answer: they are what a currency
+                # without a calibration falls back to, and the two quotients
+                # side by side are the whole point of the issue.
+                "weights": {h.cfg.name: h.cfg.weight for h in self.fleet.hosts},
+            })
+
+        @app.post("/admin/nodes/{name}/load_keys")
+        async def load_keys_set(name: str, request: Request) -> JSONResponse:
+            """Set measured rates; the next placement uses them.
+
+            Body: `{"pp_tps": 79152.0, "tg_tps": 50.9}` — either key alone is
+            allowed, an absent key keeps its value. `"model": "<id>"` scopes the
+            rates to one model on that node; without it they are the node's own.
+            `"persist": false` skips the overlay write for a caller that
+            recomputes often; the default writes it, so a restart keeps the
+            number.
+            """
+            denied = self._require_admin(request)
+            if denied is not None:
+                return denied
+            try:
+                body = await request.json()
+            except Exception:                       # noqa: BLE001 — FastAPI's own
+                body = {}
+            if not isinstance(body, dict):
+                body = {}
+            model = body.get("model")
+            source = body.get("source")
+            try:
+                result = self.set_load_keys(
+                    name,
+                    pp_tps=body.get("pp_tps"),
+                    tg_tps=body.get("tg_tps"),
+                    pp_curve=body.get("pp_curve"),
+                    model=str(model) if model else None,
+                    source=str(source) if source is not None else None,
+                    persist=bool(body.get("persist", True)))
+            except KeyError:
+                return JSONResponse({"error": {"message": f"unknown node {name}"}},
+                                    status_code=404)
+            except ConfigError as exc:
+                return JSONResponse({"error": {"code": "invalid", "message": str(exc)}},
+                                    status_code=400)
+            host = self.fleet.get(name)
+            return JSONResponse({
+                **result,
+                "node_row": self._node_row(host) if host is not None else None,
+                "persisted": bool(body.get("persist", True)),
+            })
+
+        @app.delete("/admin/nodes/{name}/load_keys")
+        async def load_keys_clear(name: str, request: Request,
+                                  model: Optional[str] = None,
+                                  persist: Optional[bool] = True) -> JSONResponse:
+            """Forget the node's rates — or one model's — the weight is back."""
+            denied = self._require_admin(request)
+            if denied is not None:
+                return denied
+            try:
+                result = self.clear_load_keys(name, model=model, persist=bool(persist))
+            except KeyError:
+                return JSONResponse({"error": {"message": f"unknown node {name}"}},
+                                    status_code=404)
+            host = self.fleet.get(name)
+            return JSONResponse({**result, "persisted": bool(persist),
+                                 "node_row": self._node_row(host) if host else None})
 
         # -- model policy (issue #11) --------------------------------------
         # The shape of the maintenance routes, one level deeper: node in the
@@ -2658,6 +3289,20 @@ class Ripple:
             return JSONResponse({"error": error, "path": path, "message": message},
                                 status_code=status)
 
+        def _cap_in_effect(target: tuple[str, str, str]) -> int | None:
+            """The admission cap the named host runs with right now, if known.
+
+            The page is the one place that can still judge `spill_threshold`
+            against `max_inflight` when the file declares no cap: the node's own
+            number is in the live `HostRuntime` (issue omlx-limits). `None` when
+            the host is not in the fleet yet or nothing is resolved — the parser
+            then checks only what the block itself names, exactly as at start-up.
+            """
+            if target[0] != "hosts":
+                return None
+            live = self.fleet.get(target[1])
+            return live.max_inflight if live is not None else None
+
         @app.patch("/admin/config/{section}")
         async def config_patch(section: str, request: Request) -> JSONResponse:
             """Set one routing-policy value for new work — no restart.
@@ -2694,7 +3339,8 @@ class Ripple:
                 return _policy_error(400, "invalid_value", section,
                                      "a 'value' is required")
             try:
-                value = policy_value(self.cfg, section, body["value"])
+                value = policy_value(self.cfg, section, body["value"],
+                                     max_inflight=_cap_in_effect(target))
             except ConfigError as exc:
                 # `str(exc)`, not a rewritten sentence: the point of the issue is
                 # that the page and the start-up log say the same thing.
@@ -2846,6 +3492,12 @@ class Ripple:
                     save_maintenance(self.maintenance)
                     self._apply_windows()
                     log.info("maintenance_expired nodes=%s", ",".join(expired))
+                # The measurement window needs no process to end (the check is a
+                # clock comparison), but the file it left behind should not sit
+                # around describing a window that is over.
+                if self.quiet.prune():
+                    save_quiet(self.quiet)
+                    log.info("quiet_expired")
             except asyncio.CancelledError:
                 return
             except Exception:  # noqa: BLE001
@@ -2913,7 +3565,7 @@ class Ripple:
 
         async with self._lock:
             plan = plan_rebind(self.fleet, self.cfg, self.registry, now=moment,
-                               pp_tps_of=self._pp_tps)
+                               pp_tps_of=self._pp_price)
             # One sample per scan, for the arriving turn's deadband (issue #95):
             # `Δtotal` is the same number `decide_migration` compares, and its
             # spread over the last `migrate.band_samples` scans is the only
@@ -2934,10 +3586,13 @@ class Ripple:
             self.stats.threads_rebound += 1
             # One line per move — a move is an event, not noise.
             log.warning("rebind thread=%s src=%s dst=%s delta_total=%+.1f "
-                        "gain_seconds=%.1f cost_seconds=%.1f model=%s",
+                        "gain_seconds=%.1f cost_seconds=%.1f pp_rate=%s "
+                        "pp_source=%s model=%s",
                         plan.thread.label, plan.src, plan.dst,
                         plan.delta_total or 0.0, plan.gain_seconds,
-                        plan.cost_seconds, plan.model)
+                        plan.cost_seconds,
+                        f"{plan.pp_rate:g}" if plan.pp_rate else "-",
+                        plan.pp_source or "-", plan.model)
         return plan
 
     # -- the arriving turn (issue #95, §6.4) -------------------------------
@@ -2957,6 +3612,10 @@ class Ripple:
         reports it also prices the whole prompt, so its number *is* the cold
         rate. A row that states a hit never counts, whatever its rate.
 
+        The rule itself is `host_stats.is_cold_prompt` — one definition, shared
+        with the load-key estimator (#285), so the rebind price and the load key
+        cannot disagree about which minutes measured the machine.
+
         `None` means "not measured" — the caller keeps the configured
         `pp_tps` / `default_pp_tps` rather than inventing one.
         """
@@ -2966,34 +3625,95 @@ class Ripple:
         rates: list[float] = []
         for observation in row.history:
             rate = observation.get("prompt_tokens_per_second")
-            prompt = int(observation.get("prompt_tokens") or 0)
-            cached = observation.get("cached_tokens")
-            if rate is None or float(rate) <= 0.0 or prompt < COLD_PP_MIN_TOKENS:
+            if rate is None or float(rate) <= 0.0:
                 continue
-            if cached is not None and int(cached) > max(1, int(COLD_PP_CACHE_RATIO * prompt)):
+            if not is_cold_prompt(observation.get("prompt_tokens"),
+                                  observation.get("cached_tokens")):
                 continue
             rates.append(float(rate))
         if not rates:
             return None
         return round(sum(rates) / len(rates), 1)
 
+    def _pp_price(self, host: HostRuntime, model: str,
+                  tokens: int) -> tuple[float | None, str | None]:
+        """The prefill price of one node **at a prompt size**, and its source (#290).
+
+        The one chain, in this order, and the only copy of it:
+
+        1. the measured **size curve** of this (host, model) interpolated at
+           `tokens` → `"curve"` (clamped below the smallest size, constant
+           above the largest, linearly interpolated between);
+        2. the persisted scalar `pp_tps` for this (host, model) → its author
+           from `load_key_source` (`"calibration"`, `"estimated"`,
+           `"operator"`);
+        3. the configured `placement.rebind.default_pp_tps` → `"default"`;
+        4. the ledger's cold prefill rate `cold_pp_tps(host)` → `"ledger"`;
+        5. nothing → schedule the probe as today and return `(None, None)`.
+
+        No probe is scheduled when any earlier step prices the pair. `_pp_tps`
+        stays for size-less callers (shares, probe logic) and keeps its own
+        order without a curve.
+        """
+        curve = self.cfg.load_key_curve(host.cfg, model)
+        if curve:
+            rate, _provenance = _pp_rate_at(curve, tokens)
+            if rate is not None:
+                return float(rate), "curve"
+        persisted = self.cfg.load_key_rate(host.cfg, "pp", model)
+        if persisted:
+            return (float(persisted),
+                    self.cfg.load_key_source(host.cfg, "pp", model) or "operator")
+        configured = self.cfg.placement.rebind.default_pp_tps
+        if configured:
+            return float(configured), "default"
+        measured = self.cold_pp_tps(host.cfg.name)
+        if measured:
+            return float(measured), "ledger"
+        if host.curve(model=model):
+            self._probe_pp_tps(host, model)
+        return None, None
+
+    def _pp_priced(self, host: HostRuntime, model: str) -> bool:
+        """Does this pair carry a persisted prefill price — scalar or curve?
+
+        The predicate the calibration offer (`unpriced_pairs`) and the banner
+        read (issue #292), now counting a size curve as a price too (issue #290):
+        the chain in `_pp_price` prices a pair from a curve at any prompt size,
+        so offering a tour for it would be asking to measure what is measured.
+        """
+        return (self.cfg.load_key_curve(host.cfg, model) is not None
+                or self.cfg.load_key_rate(host.cfg, "pp", model) is not None)
+
     def _pp_tps(self, host: HostRuntime, model: str) -> float | None:
         """The prefill price of one node: configured → measured → probe (#218).
 
         The order is the contract, and it is the *only* copy of it:
 
-        1. `hosts[].pp_tps` (or `placement.rebind.default_pp_tps`) — the
-           operator's number, from the day it was taken.
+        1. the **persisted** rate for this (node, model) — `load_key_rate`,
+           where the model level wins over the node level: the tour's 16 000
+           token cold calibration (#291), the estimator's estimate (#285), or the
+           operator's number. Then `placement.rebind.default_pp_tps`.
         2. `cold_pp_tps(host)` — the same node's rate from a request this
            process actually served cold, which is fresher and machine-specific.
-        3. a **probe** — a background 512-token request that makes (2) true on
-           the next scan instead of never. `None` is returned for this decision
-           and the decision says `measuring`; nothing is guessed. Only asked for
-           a node whose curve can price the move at all — see `_probe_pp_tps`.
+        3. a **probe** — a background 8 000-token request (issue #290; it was
+           512 tokens and priced a 135k move twice too high) that makes (2) true
+           on the next scan instead of never. `None` is returned for this
+           decision and the decision says `measuring`; nothing is guessed. Only
+           asked for a node whose curve can price the move at all — see
+           `_probe_pp_tps`.
 
         A `None` here is therefore not "unpriceable", it is "being measured".
         """
-        configured = host.cfg.pp_tps or self.cfg.placement.rebind.default_pp_tps
+        # Model level first, node level second (`config.load_key_rate`): the
+        # rate that belongs to *this* model is the one this move costs. Before
+        # #291 only the node level was read, so a persisted per-model rate — the
+        # estimator's estimate and the tour's calibration alike — never reached
+        # a decision.
+        persisted = self.cfg.load_key_rate(host.cfg, "pp", model)
+        if persisted:
+            return float(persisted)
+        configured = self.cfg.placement.rebind.default_pp_tps
         if configured:
             return float(configured)
         measured = self.cold_pp_tps(host.cfg.name)
@@ -3053,75 +3773,303 @@ class Ripple:
         self._pp_probe_tasks.add(task)
         task.add_done_callback(self._pp_probe_tasks.discard)
 
+    async def _send_pp_probe(self, host: HostRuntime, model: str, text: str
+                             ) -> tuple[dict[str, Any] | None, str]:
+        """One `max_tokens: 1` completion with `text`, straight to the node.
+
+        Returns `(usage, detail)`: the node's own `usage` block, or `None` and a
+        sentence saying what went wrong. The one place a cold-prefill request is
+        built — `_probe_pp_tps_run` (the automatic probe) and the prefill tour
+        (#291) differ in the prompt they pass and in nothing else, so the body,
+        the headers, the timeout and the address resolution cannot drift between
+        a probe that runs on its own and a tour the operator started.
+        """
+        address = host.resolved_address
+        if not address:
+            return None, "the host has no resolved address"
+        body = {
+            "model": model,
+            "messages": [{"role": "user", "content": text}],
+            "max_tokens": 1,
+            "temperature": 0.0,
+            "stream": False,
+        }
+        headers = {"content-type": "application/json", "accept": "application/json"}
+        if host.cfg.api_key:
+            headers["authorization"] = f"Bearer {host.cfg.api_key}"
+        try:
+            response = await self.proxy_client.post(
+                f"{address}/v1/chat/completions", json=body,
+                headers=headers,
+                timeout=httpx.Timeout(PROBE_TIMEOUT_SECONDS,
+                                      connect=self.cfg.discovery.timeout_seconds))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 — a probe never surfaces anywhere
+            log.debug("pp_probe failed host=%s model=%s", host.cfg.name, model,
+                      exc_info=True)
+            return None, f"{type(exc).__name__}: {exc}"
+        if response.status_code != 200:
+            log.debug("pp_probe failed host=%s model=%s: HTTP %s",
+                      host.cfg.name, model, response.status_code)
+            return None, f"HTTP {response.status_code}"
+        try:
+            data = response.json()
+        except ValueError:
+            return None, "the node answered 200 but not JSON"
+        usage = data.get("usage") if isinstance(data, dict) else None
+        return (usage if isinstance(usage, dict) else None), "the node reported no usage block"
+
     async def _probe_pp_tps_run(self, host: HostRuntime, model: str) -> None:
-        """One `max_tokens: 1` completion on a ~512-token cold prompt.
+        """One `max_tokens: 1` completion on a ~8 000-token cold prompt (#290).
 
         The node reports `prompt_tokens_per_second` in its own `usage` block;
         that dict is filed through `self.usage.record()` — the ledger
         `cold_pp_tps` reads — so the next decision has the number. The prompt is
         random text, because a cached prompt reports the rate of its uncached
         remainder (see `cold_pp_tps`) and the probe would measure nothing.
+
+        The size is `PP_PROBE_TOKENS`, and the word count that produces it comes
+        from the ratio the *last* probe measured (`self._pp_probe_tokens_per_word`),
+        falling back to `PP_PROBE_TOKENS_PER_WORD` before anything has been
+        measured: a tokenizer is not a constant, and a probe that lands at 3k
+        because the guess was off measures a different size than the one the log
+        line names.
         """
         try:
-            address = host.resolved_address
-            if not address:
+            if not host.resolved_address:
                 return
-            body = {
-                "model": model,
-                "messages": [{"role": "user", "content": _probe_prompt()}],
-                "max_tokens": 1,
-                "temperature": 0.0,
-                "stream": False,
-            }
-            headers = {"content-type": "application/json", "accept": "application/json"}
-            if host.cfg.api_key:
-                headers["authorization"] = f"Bearer {host.cfg.api_key}"
-            response = await self.proxy_client.post(
-                f"{address}/v1/chat/completions", json=body,
-                headers=headers,
-                timeout=httpx.Timeout(PROBE_TIMEOUT_SECONDS,
-                                      connect=self.cfg.discovery.timeout_seconds))
-            if response.status_code != 200:
-                log.debug("pp_probe failed host=%s model=%s: HTTP %s",
-                          host.cfg.name, model, response.status_code)
+            ratio = self._pp_probe_tokens_per_word or PP_PROBE_TOKENS_PER_WORD
+            text = _probe_prompt(PP_PROBE_TOKENS, ratio)
+            usage, _detail = await self._send_pp_probe(host, model, text)
+            if usage is None:
                 return
-            data = response.json()
-            usage = data.get("usage") if isinstance(data, dict) else None
-            self._record_pp_probe(host.cfg.name, model, usage)
+            self._record_pp_probe(host.cfg.name, model, usage,
+                                  words=text.count(" ") + 1)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 — a probe never surfaces anywhere
             log.debug("pp_probe failed host=%s model=%s", host.cfg.name, model,
                       exc_info=True)
 
-    def _record_pp_probe(self, host: str, model: str, usage: Any) -> None:
-        """File a probe's `usage` where `cold_pp_tps` reads it."""
+    def _record_pp_probe(self, host: str, model: str, usage: Any,
+                         words: int | None = None) -> dict[str, Any]:
+        """File a probe's `usage` where `cold_pp_tps` reads it, and return it.
+
+        `words` is the word count the prompt was built from; the node's
+        `prompt_tokens` over it is the ratio the *next* probe is sized by
+        (issue #290) — the guess `PP_PROBE_TOKENS_PER_WORD` is replaced by a
+        measurement of this tokenizer as soon as one exists. A probe that
+        reports no `prompt_tokens` (or is filed by a caller that does not say
+        how many words it sent) teaches nothing and leaves the ratio as it was.
+
+        The line names the size it measured (`prompt_tokens=`), which is what
+        makes a probe that came back too small visible in the log instead of
+        silently pricing a 135k move.
+
+        The observation is **returned**: the tour (#291) has to know what came
+        back — its size, its cache share, its rate — to decide whether it may
+        persist a price. A caller that only logs is not enough for that, and a
+        `None` here read as "the node reported no prefill rate" for every pair
+        of a tour that had in fact measured all of them.
+        """
         observation = self.usage.record(host=host, usage=usage, now=time.time())
-        rate = (observation or {}).get("prompt_tokens_per_second")
+        observation = observation or {}
+        prompt_tokens = observation.get("prompt_tokens")
+        if words and prompt_tokens:
+            self._pp_probe_tokens_per_word = float(prompt_tokens) / float(words)
+        rate = observation.get("prompt_tokens_per_second")
         if rate:
-            log.info("pp_probe host=%s model=%s prompt_tokens=%s rate=%.1f tok/s",
-                     host, model, (observation or {}).get("prompt_tokens"), float(rate))
+            log.info("pp_probe host=%s model=%s prompt_tokens=%s words=%s "
+                     "rate=%.1f tok/s", host, model, prompt_tokens, words,
+                     float(rate))
         else:
             log.debug("pp_probe host=%s model=%s reported no prefill rate",
                       host, model)
+        return observation
 
-    def migration_view(self, model: str) -> MigrateFleet:
-        """`fleet_view`, with each node's `pp_tps` from the chain (#218).
+    # -- the prefill tour (issue #291) --------------------------------------
+    def _prefill_tour_object(self) -> Any:
+        """The tour, wired to this process's probe, ledger and overlay.
+
+        Three injections, each the *existing* mechanism rather than a second
+        copy of it:
+
+        * `send` → `_send_pp_probe`, the request `_probe_pp_tps_run` already
+          sends (directly to the node, `max_tokens: 1`);
+        * `record` → `_record_pp_probe`, which files the node's `usage` into
+          `self.usage` — the ledger `cold_pp_tps` reads, so the number is live
+          for the very next decision and not only after a restart;
+        * `persist` → `set_load_keys(..., model=..., source="calibration")`, the
+          **model-level** `load_keys.<host>.models.<model>.pp_tps` in the runtime
+          overlay, which is what survives a restart. The model level is where a
+          prefill rate belongs — it is a property of the engine and the batch it
+          is fed, and a node with two models measured 4 470 and 5 950 tok/s on
+          the same machine; the node level would have kept whichever came last.
+        """
+        async def send(host: HostRuntime, model: str, text: str):
+            return await self._send_pp_probe(host, model, text)
+
+        def persist(host: str, model: str, rate: float) -> None:
+            self.set_load_keys(host, model=model, pp_tps=float(rate),
+                               source="calibration")
+
+        return PrefillTour(
+            hosts=list(self.fleet.hosts),
+            send=send,
+            record=self._record_pp_probe,
+            persist=persist,
+            ratio=lambda: self._pp_probe_tokens_per_word or PP_PROBE_TOKENS_PER_WORD,
+        )
+
+    # -- the calibration offer (issue #292) --------------------------------
+    def calibration_offer(self) -> dict[str, Any]:
+        """The unpriced pairs — **the state is the trigger**, not an event.
+
+        A `(node, chat model with >= 2 provider nodes)` pair without a prefill
+        price is the offer. It covers the operator's three cases (a model
+        approved on a node, a node added, a redundancy change) without any event
+        tracking, and it cannot get out of sync with reality: the next `/healthz`
+        poll answers it from the fleet as it is.
+
+        `declined` is the overlay's record and `pairs` is what is still on offer
+        — a declined pair keeps its missing price (`doctor` says so) and drops
+        out of the banner. `consequence` travels with the payload so the banner
+        tooltip and the doctor line quote one sentence, not two copies.
+
+        `utility` is the unpriced utility pairs (issue #300): an embedding or
+        reranker on two providers without a pp price. Its share falls back to
+        the weights until the estimator has `utility_minutes` cold minutes of
+        its traffic — no tour visits a utility model. Same predicate as
+        `ripple doctor`'s `utility` line (`unpriced_utility_pairs`), and it
+        does not touch the chat offer in `pairs`.
+        """
+        pairs = unpriced_pairs(
+            self.fleet.hosts,
+            priced=lambda host, model: self._pp_priced(host, model),
+            declined=self.overlay.calibration_declined)
+        utility = unpriced_utility_pairs(
+            self.fleet.hosts,
+            priced=lambda host, model: self._pp_priced(host, model))
+        return {
+            "pairs": [pair.as_dict() for pair in pairs],
+            "utility": [pair.as_dict() for pair in utility],
+            "utility_minutes": int(self.cfg.placement.estimator.min_minutes),
+            "declined": {name: sorted(models) for name, models
+                         in self.overlay.calibration_declined.items()},
+            "consequence": CALIBRATION_CONSEQUENCE,
+            "tokens": TOUR_TOKENS,
+        }
+
+    def decline_calibration(self, host: str, model: str) -> dict[str, Any]:
+        """Record the operator's no for one pair, and answer the new offer.
+
+        Raises `KeyError` for a node this fleet does not have — the route turns
+        that into a 404 instead of writing a flag about a machine that is not
+        there.
+        """
+        if self.fleet.get(host) is None:
+            raise KeyError(host)
+        self.overlay.decline_calibration(host, model)
+        save_overlay(self.overlay)
+        log.info("calibration_declined host=%s model=%s — the pair keeps its "
+                 "missing price and doctor keeps saying so", host, model)
+        return self.calibration_offer()
+
+    def allow_calibration(self, host: str, model: str) -> dict[str, Any]:
+        """Clear one decline — the offer returns on the next poll."""
+        if self.fleet.get(host) is None:
+            raise KeyError(host)
+        self.overlay.allow_calibration(host, model)
+        save_overlay(self.overlay)
+        log.info("calibration_offered_again host=%s model=%s", host, model)
+        return self.calibration_offer()
+
+    def prefill_tour_view(self) -> dict[str, Any]:
+        """What the tour is doing: `idle`, `running`, or the last summary."""
+        if self._prefill_tour is None:
+            return {"state": "idle", "progress": "0/0", "visited": [],
+                    "skipped": [], "failed": [], "notes": []}
+        view = self._prefill_tour.view()
+        if (self._prefill_tour_task is not None
+                and self._prefill_tour_task.done() and view.get("state") == "running"):
+            # The task died between two polls (a cancellation): the report says
+            # what it got to instead of claiming a run that is over.
+            view["state"] = "done"
+        return view
+
+    def prefill_tour_plan(self, *, nodes: Optional[list[str]] = None,
+                          allow_load: bool = False) -> dict[str, Any]:
+        """The pairs a tour would visit — for `--dry-run`, without a request.
+
+        Selection is the tour's own function (`prefill_tour.select_pairs`), not a
+        second implementation here: a dry run that disagreed with the real run
+        about which nodes get visited would be worse than none.
+        """
+        pairs, skipped, notes = select_tour_pairs(self.fleet.hosts, nodes=nodes,
+                                                 allow_load=allow_load)
+        return {"state": "plan", "total": len(pairs),
+                "progress": f"0/{len(pairs)}",
+                "pairs": [pair.as_dict() for pair in pairs],
+                "skipped": [{"reason": line} for line in skipped],
+                "notes": list(notes),
+                "visited": [], "failed": [],
+                "tokens": TOUR_TOKENS}
+
+    def start_prefill_tour(self, *, nodes: Optional[list[str]] = None,
+                           allow_load: bool = False,
+                           deadline: float = TOUR_DEADLINE_SECONDS,
+                           tokens: int = TOUR_TOKENS) -> dict[str, Any]:
+        """Start the tour as a background task and return the empty report.
+
+        A task, not an inline await: the CLI polls for progress, and a request
+        that held the connection for the whole tour would be one timeout away
+        from an operator who cannot tell whether the nodes were measured.
+        Raises `RuntimeError` when a tour is already running — one sequential
+        pass at a time is the point (two 453 GB loads in parallel are the
+        memory situation that evicts a locked model).
+        """
+        if self._prefill_tour_task is not None and not self._prefill_tour_task.done():
+            raise RuntimeError("a prefill tour is already running")
+        tour = self._prefill_tour_object()
+        tour.tokens = int(tokens)
+        self._prefill_tour = tour
+        # Seed the report so the first `GET` after the `POST` already answers
+        # with a state and a pair list instead of "idle".
+        tour.report = {"state": "starting", "progress": "0/0", "total": 0,
+                       "visited": [], "skipped": [], "failed": [], "notes": [],
+                       "tokens": int(tokens)}
+        self._prefill_tour_task = asyncio.create_task(
+            tour.run(nodes=nodes, allow_load=allow_load, deadline=deadline),
+            name="ripple-prefill-tour")
+        log.info("prefill_tour started nodes=%s allow_load=%s deadline=%gs "
+                 "tokens=%d", ",".join(nodes or []) or "all", allow_load,
+                 deadline, int(tokens))
+        return tour.view()
+
+    def migration_view(self, model: str, prompt_tokens: int = 0) -> MigrateFleet:
+        """`fleet_view`, with each node's `pp_tps` at `prompt_tokens` (#218/#290).
 
         `fleet_view` carries the configured rate only; this is the seam where
-        the ledger's cold measurement — or the probe that will produce one —
-        enters. Every host in the view is asked, because the decision may pick
-        any of them as the destination, and `_pp_tps` is what schedules the
-        probe: a host with no price is asked to measure one, once, in the
-        background.
+        the size curve, the persisted scalar, the ledger's cold measurement — or
+        the probe that will produce one — enter, through the one chain
+        `_pp_price`. Every host in the view is asked, because the decision may
+        pick any of them as the destination, and `_pp_price` is what schedules
+        the probe: a host with no price is asked to measure one, once, in the
+        background. `prompt_tokens` is the arriving prompt's size (or the sweep
+        thread's `last_prompt_tokens`), so the curve is read at the size the
+        move actually costs.
         """
         view = fleet_view(self.fleet, self.cfg, self.registry, model,
                           delta_history=tuple(self._delta_history))
         hosts = {}
         for name, entry in view.hosts.items():
             host = self.fleet.get(name)
-            resolved = self._pp_tps(host, model) if host is not None else None
-            hosts[name] = entry if resolved is None else replace(entry, pp_tps=resolved)
+            resolved, source = (self._pp_price(host, model, prompt_tokens)
+                                if host is not None else (None, None))
+            hosts[name] = (entry if resolved is None
+                           else replace(entry, pp_tps=float(resolved),
+                                        pp_source=source))
         return MigrateFleet(hosts=hosts, delta_history=view.delta_history)
 
     def _migrate_arriving_turn(self, thread, model: str, prompt_tokens: int, *,
@@ -3158,7 +4106,8 @@ class Ripple:
             kind=thread.kind,
         )
         return decide_migration(
-            cfg=self.cfg, thread_state=state, fleet=self.migration_view(model),
+            cfg=self.cfg, thread_state=state,
+            fleet=self.migration_view(model, prompt_tokens),
             prompt_tokens=prompt_tokens, now_s=now,
             assumed_completion_tokens=completion_tokens,
             moves_last_hour=self.registry.rebinds_last_hour(now),
@@ -3247,6 +4196,28 @@ class Ripple:
         for range_name in sorted(self._cross_wanted):
             await self._refresh_cross(range_name)
         self.host_stats.flush()
+        # The load keys, from the counters this tick just aged. Last, so the run
+        # reads the ledger of *this* tick and not the previous one; on its own
+        # interval, which is minutes rather than the probe's seconds.
+        self._estimate_load_keys()
+
+    # -- the load-key estimator --------------------------------------------
+    def _estimate_load_keys(self, now: float | None = None) -> dict[str, Any] | None:
+        """One estimator run, when its interval has passed. Never raises.
+
+        Called from the ledger's tick, so the whole feature costs one pass over
+        the minute buckets every few minutes and nothing on the request path.
+        The run writes through `set_load_keys(..., auto=True)`, which marks the
+        value as the estimator's own — the operator's rates are left alone by
+        the estimator itself, not by this wrapper.
+        """
+        if not self.estimator.due(now):
+            return None
+        try:
+            return self.estimator.run(apply=self.set_load_keys, now=now)
+        except Exception:                # noqa: BLE001 — the tick must never die
+            log.exception("load_key estimator error")
+            return None
 
     def _cross_interval(self) -> float:
         """How often one node range's own SQLite count is re-read.
@@ -3393,6 +4364,13 @@ class Ripple:
         # `None` is a real answer — a loopback request under `allow_loopback`
         # came without a key, and that traffic gets its own row.
         key_name = client_key.name if client_key is not None else None
+        # The measurement window (issue #281): before the body is read, so a
+        # refused request costs nothing and the client learns immediately. A key
+        # in the window's list is served; everything else (except loopback and
+        # the non-inference routes, which never reach this method) gets 503.
+        quiet = self._quiet_refusal(request, key_name, client)
+        if quiet is not None:
+            return quiet
         try:
             body = await request.json()
         except (ValueError, json.JSONDecodeError):
@@ -3508,7 +4486,8 @@ class Ripple:
         # A utility request is not ephemeral either (issue #193):
         # `note_ephemeral()` would put it back into `_deficit` for the whole
         # ephemeral window (60 s) after it finished, the tail this step exists
-        # to avoid. Its load is counted while it runs, by `inflight`, and not
+        # to avoid. Its load is counted while it runs, by `inflight_utility` —
+        # which `_deficit` reads alongside `inflight` (issue #282) — and not
         # one second longer.
         ephemeral = not is_utility and (one_shot or self._is_ephemeral(body, prompt_tokens))
 
@@ -4005,7 +4984,8 @@ class Ripple:
         # ledger's `client_seconds` is measured here, after the body arrived.
         self._record_usage(host, model, _json_usage(content),
                            (time.perf_counter() - t0) * 1000.0, status=status,
-                           thread=thread, key_name=key_name)
+                           thread=thread, key_name=key_name,
+                           prefill_only=is_utility)
         log_request(model=model, host=host.cfg.name, reason=reason,
                     prompt_chars=prompt_chars, prompt_tokens=prompt_tokens,
                     duration_ms=duration_ms, status=status,
@@ -4373,7 +5353,8 @@ class Ripple:
             finally:
                 self._record_usage(host, model, usage, duration_ms,
                                    first_token_ms=first_ms, delta_tokens=deltas,
-                                   status=status, thread=thread, key_name=key_name)
+                                   status=status, thread=thread, key_name=key_name,
+                                   prefill_only=is_utility)
                 # Die Lasttabelle je Modell (#240) zählt auch das, was gestreamt
                 # beantwortet wurde — der Normalfall. `usage` ist der Chunk, den
                 # oMLX auf `stream_options.include_usage` schickt.
@@ -4449,11 +5430,72 @@ class Ripple:
             if close is not None:
                 await close()
 
+    @staticmethod
+    def _prefill_from_clock(usage: dict[str, Any] | None, duration_ms: float,
+                            prefill_only: bool) -> dict[str, Any] | None:
+        """Fill a missing `prompt_eval_duration` with the request's own runtime.
+
+        An embedding backend answers plain usage — measured: `{"prompt_tokens":
+        56, "total_tokens": 56}` — and no `prompt_eval_duration`. The ledger then
+        has the tokens and **no** seconds, which is worse than having nothing:
+        17.8 M embedding tokens stood against 0.0 prefill seconds, and the
+        prefill rate derived from them is a division by zero.
+
+        An embedding is **pure prefill**: there is no decode to subtract, so the
+        wall clock from dispatch to last byte *is* the prefill time (plus the
+        transport around it, which is what a measurement of a node by its client
+        can be). It is taken only when the backend reported nothing at all —
+        a real `prompt_eval_duration` is always the better number — and only for
+        a request that is prefill-only, never for a chat turn whose missing split
+        must stay unknown (`requests_without_usage`).
+
+        A rerank is pure prefill too, but oMLX 0.8.x answers its usage with
+        `total_tokens` alone (measured: `{"total_tokens": 164}`). One forward
+        pass over query and documents, no decode: for prefill-only work the
+        total is the prompt, so it is filled as `prompt_tokens` when the backend
+        named none. A chat turn with the same shape is left alone.
+
+        The returned dict is a copy: `usage` is also handed to the usage ledger,
+        and a field added here must not appear as if the node had sent it.
+        """
+        if not prefill_only or not isinstance(usage, dict):
+            return usage
+        filled = usage
+        prompt = usage.get("prompt_tokens")
+        if isinstance(prompt, bool) or not isinstance(prompt, int) or prompt <= 0:
+            total = usage.get("total_tokens")
+            if isinstance(total, bool) or not isinstance(total, int) or total <= 0:
+                return usage
+            filled = dict(usage)
+            filled["prompt_tokens"] = total
+        reported = filled.get("prompt_eval_duration")
+        if isinstance(reported, (int, float)) and not isinstance(reported, bool) \
+                and reported > 0:
+            return filled
+        seconds = max(0.0, float(duration_ms)) / 1000.0
+        if seconds <= 0.0:
+            return filled
+        if filled is usage:
+            filled = dict(usage)
+        filled["prompt_eval_duration"] = seconds
+        if not isinstance(filled.get("generation_duration"), (int, float)):
+            # No completion was generated. Zero, not "unknown": the split is
+            # known, and it is all prefill — the estimator skips a minute with
+            # no generation seconds for the decode rate on its own.
+            filled["generation_duration"] = 0.0
+        return filled
+
     def _record_usage(self, host: HostRuntime, model: str,
                       usage: dict[str, Any] | None, duration_ms: float,
                       first_token_ms: float | None = None,
                       delta_tokens: int = 0, status: int = 200,
-                      thread: Any = None, key_name: str | None = None) -> None:
+                      thread: Any = None, key_name: str | None = None,
+                      prefill_only: bool = False) -> None:
+        # A utility call (embedding, rerank) is prefill and nothing else, and
+        # some backends do not report a prefill time at all. Measured here,
+        # where the proxy knows both ends of the request — see
+        # `_prefill_from_clock`.
+        usage = self._prefill_from_clock(usage, duration_ms, prefill_only)
         # The server's own five measurements first (issue #98): cached_tokens and
         # the two rates are read before anything below can return early, and they
         # are read for every answered request — including one that held no thread,
@@ -4922,6 +5964,13 @@ class Ripple:
         for h in self.fleet.hosts:
             for mid, info in h.models.items():
                 entry = models.setdefault(mid, {"id": mid, "hosts": []})
+                # The load key this model is placed in, and whether any node
+                # carries a rate for it. Computed once per row: the
+                # row below and the model-level `currency` must agree, and a
+                # second derivation is a second answer.
+                key_currency = ("pp" if is_utility_type(self._model_type(mid))
+                                else "tg")
+                key_calibrated = self.cfg.load_key_rates(key_currency, mid) is not None
                 entry["hosts"].append({
                     "host": h.cfg.name,
                     "available": info.available,
@@ -4965,6 +6014,12 @@ class Ripple:
                     "loading": bool(h.loading is not None
                                    and h.loading.get("model") == mid),
                     "tg_tps": (h.metrics.get(mid) or {}).get("tg_tps"),
+                    # The target this (model, node) pair is placed against, in
+                    # the model's own key — what the page's target
+                    # column and its deviation read. `null` when no node has a
+                    # rate for this model, and then the weight is the target.
+                    "target_share": (round(self.cfg.target_share(
+                        h.cfg, key_currency, mid), 4) if key_calibrated else None),
                     # The one policy state of this (host, model) pair (issue
                     # #257): `in_service`, `disabled`, `hidden` or `unlisted`.
                     # `policy_source` says who decided — `store` (a rule) or
@@ -5029,6 +6084,12 @@ class Ripple:
             # own claim. `""` when nobody labelled it — the page shows a chip
             # only for a type it was actually told.
             entry["type"] = self._model_type(mid)
+            # Which load key this model's distribution is measured in: an
+            # embedding or a reranker is prefill-bound work and is
+            # placed by `pp_tps`, a chat model by `tg_tps`. The page prints the
+            # target and the deviation in this key — measuring an embedding
+            # against the decode target was the error the two keys remove.
+            entry["currency"] = "pp" if is_utility_type(entry["type"]) else "tg"
             # The model-level availability the page paints (issue #116): routable
             # while at least one node holds it. A lock does not enter here either
             # — a locked model nobody has loaded is `locked, not resident`, and
@@ -5146,6 +6207,33 @@ class Ripple:
                 "model_share": model_share,
                 "target_share": {h.cfg.name: round(self.cfg.target_share(h.cfg), 4)
                                  for h in self.fleet.hosts},
+                # The two measured keys, as a share per node. They
+                # are always numbers: without a calibration they *are* the weight
+                # quotient, because that is what the placement uses — a page that
+                # had to know the difference would re-derive the fallback and
+                # could disagree with the router. `load_keys` below says which
+                # of the two a number is. These are the *node-level* shares (the
+                # machine's own rate); a model with its own rate carries its own
+                # target on `models[].hosts[].target_share`.
+                "target_share_pp": {h.cfg.name: round(self.cfg.node_target_share(h.cfg, "pp"), 4)
+                                    for h in self.fleet.hosts},
+                "target_share_tg": {h.cfg.name: round(self.cfg.node_target_share(h.cfg, "tg"), 4)
+                                    for h in self.fleet.hosts},
+                # Whether a node-level rate exists at all, and with which
+                # rates: `rates` is `null` when no node carries one, which is
+                # when both columns are the weights. A single unmeasured node
+                # does not clear it — that node keeps its weight share
+                # (`Config._split_share`).
+                "load_keys": self._load_key_report(),
+                # The warm half of the prefill (issue #288): the median
+                # `prompt_eval_duration` of the minutes whose prompt came from
+                # the prefix cache, per (model, node) — `{model: {host:
+                # {ttft_s, minutes, cached, prompt}}}`. A latency, never a rate:
+                # the same 4 540-token prompt reads 3 677 tok/s cold and 0.11 s
+                # warm, and dividing the second into the first would claim
+                # 41 000 tok/s. Read from the ledger's own minute grid
+                # (`HostStats.warm_report`), so nothing here is recomputed.
+                "warm_pp": self.host_stats.warm_report(),
                 "registry": self._thread_rows(limit=20),
             },
             "placement": {
@@ -5174,6 +6262,20 @@ class Ripple:
             # /healthz and not only behind /admin so the page can disable the
             # control *with its reason* before anyone unlocks it.
             "restart": self.restart_state(),
+            # The measurement window (issue #281): `open`, `until`,
+            # `seconds_left`, `keys`, `reason` and how many requests it refused.
+            # In /healthz and not behind /admin so the dashboard can draw the
+            # banner from the tick it already runs — the banner wave reads this
+            # object and nothing else. `seconds_left` is computed at read time,
+            # so a page that stops polling still sees the window end.
+            "quiet": self._quiet_view(),
+            # The calibration offer (issue #292, mode 2): the (node, chat model
+            # with >= 2 providers) pairs without a prefill price. In /healthz and
+            # not behind /admin for the same reason as `quiet` — the banner wave
+            # reads one payload, and the offer is a state the page must be able
+            # to draw from the tick it already runs. `declined` silences a pair
+            # without forgetting it.
+            "calibration": self.calibration_offer(),
             # The per-host ledger (issue #33): idle/loading/prefill/decode/mixed
             # per node, the work counters behind them, and the nodes' own count
             # as a cross-check for the two periods the node can answer for

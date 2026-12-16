@@ -38,15 +38,18 @@ verschiedene Arten von Aussage:
 Eine Tabelle für alle vier ist der Grund für die Höhe: jede Zeile trägt eine
 Spalte, die sie nicht braucht, und die Breite bleibt ungenutzt.
 
-**Nummerierung, Stand #19 (neu gezählt mit #56, fünf Tabs seit #73).** Jede
+**Nummerierung, Stand #19 (neu gezählt mit #56, sechs Tabs seit #71 — fünf seit
+#73 plus `Knoten`).** Jede
 Überschrift trägt ihre Nummer, keine Lücke — und die Nummern sind die
 **Lesereihenfolge innerhalb der Tabs**, nicht die Reihenfolge der FA-22-Liste.
 `1 Flotte` (mit den Kennzahlen), `2 Verteilung` (ein Block je Modell,
 nebeneinander), `2.1 Last (Knoten, API, Modelle)` (über die volle Breite, direkt
 unter `2`), dann `3 Modellmatrix`, `4 Threads`, `5 Letzte Interaktionsrunde`, `6
 Betrieb` mit `6.1 Wartung`, `6.2 Modelle`, `6.3 Kalibrierung`, `6.4 Replikation`,
-`6.5 Parameter`, `6.6 Neustart`. Damit läuft jeder Tab aufsteigend, und die
-Tab-Reihenfolge ist die Zahlenreihenfolge (`1, 2, 2.1 | 3 | 4 | 5 | 6.x`). Die
+`6.5 Parameter`, `6.6 Neustart`, `7 Knoten` mit `7.1 Per Adresse aufnehmen`,
+`7.2 Im Netz suchen`, `7.3 Knoten entfernen`. Damit läuft jeder Tab aufsteigend,
+und die Tab-Reihenfolge ist die Zahlenreihenfolge (`1, 2, 2.1 | 3 | 4 | 5 | 6.x |
+7.x`). Die
 Nummer sitzt in `.idx` mit einem Ring in `--maint`: ein **Kreis** um eine
 Top-Level-Nummer, eine **Ellipse** (Pille, Breite folgt dem Text) um eine
 Unternummer. Abschnitt 5 heißt seit der Betreiberkorrektur `Letzte
@@ -65,6 +68,7 @@ Anforderung nicht mehr selbst. Die steht hier:
 | `5` Letzte Interaktionsrunde | 4 Entscheidungen |
 | `2.1` Last (Knoten, API, Modelle) | — (über FA-22 hinaus, #33, #208, #240, #259) |
 | `6` Betrieb mit `6.1`…`6.6` | — (über FA-22 hinaus, #10, #11, #13, #16, #25) |
+| `7` Knoten mit `7.1`…`7.3` | — (über FA-22 hinaus, #71) |
 
 ## 2. Drei Regeln
 
@@ -403,6 +407,32 @@ vorher `threads.actual_share`, der Anteil **aller** gebundenen Slots am Knoten:
 DeepSeek hatte 46 Anfragen auf M5 und keine auf M3, hielt je einen Slot — und
 der Block las `50,0 / 50,0`, weil die Flotte zufällig 20:20 stand.
 
+**Die Zielspalte spricht den Schlüssel des Modells — seit #287 nur den
+Decode-Schlüssel.** `Ziel %` war der Gewichtsquotient — für ein
+Embedding-Modell die falsche Frage: es ist reine Prefill-Arbeit, und die läuft
+auf diesen zwei Maschinen 3,92 : 1 statt 1,5 : 1. Gemessen am 13.12.2026
+standen 17 : 83 im Fenster und −23 Prozentpunkte in der Spalte, obwohl der
+Knoten in *seiner* Währung im Ziel lag. RIPPLE rechnet deshalb zwei Schlüssel
+neben dem Gewicht — Prefill (`pp_tps`) und Decode (`tg_tps`) —, die Platzierung
+wählt nach Anfrageklasse, und der Block liest
+`models[].hosts[].target_share` (die Zahl, gegen die dieses Modell wirklich
+platziert wird). Die Unterschrift nennt den Schlüssel (`Decode-Anteil`); ohne
+gemessene Rate bleibt `Knoten-Gewicht` stehen, denn dann *ist* die Zahl der
+Quotient der Gewichte.
+
+**Die Prefill-Spalte ist am 14.12.2026 wieder ausgezogen (#287).** Sie war auf
+beiden Knoten dauerhaft leer, und das war kein Fehler des Schätzers: einen
+Prefill-Anteil gibt es nicht. Ein Prefill wird gegen keine Quote platziert, und
+`hosts[].target_share_pp` entsteht nur, wenn jemand `hosts[].pp_tps` von Hand
+setzt — der Schätzer schreibt seine Raten bewusst je (Knoten, Modell)
+(`load_keys.<host>.models.<model>.pp_tps`), weil die Rate dem Modell auf dieser
+Maschine gehört und nicht der Maschine. Eine Spalte, die immer `—` zeigt, ist
+keine Spalte, sondern eine Behauptung über eine Größe, die es nicht gibt. Ein
+Prefill-Modell steht deshalb wieder auf dem Gewichtsquotienten
+(`Knoten-Gewicht`), und die per-Modell-Prefill-Raten stehen im Modell-Tab, wo
+die Raten sind — nicht als Ersatzgröße in diesem Block. Der Flottenblock bleibt
+beim Gewicht: er zählt Slots. Formel und Schreibweg: `docs/load-keys.md`.
+
 **Die Flotte steht einmal darüber — als Block, nicht als Satz.** Was
 `threads.actual_share` sagt — wie die Slots über die Maschinen verteilt sind,
 über alle Modelle — ist eine Aussage über die Knoten. Sie steht als eigener
@@ -628,8 +658,10 @@ Drei Regeln, die daraus folgen:
   zusätzlich in Worten. Vorher war der Unterschied nicht darstellbar, weil neben
   dem Strich immer eine Zahl stand.
 - **Keine Persistenz.** Die Spalte heißt „seit dem Start dieses Prozesses
-  gemessen“; das steht im Tooltip. Der Kalibrier-Store ist nach `node_id`
-  geschlüsselt und beschreibt die Maschine — eine per-Modell-EMA dort abzulegen
+  gemessen“; das steht im Tooltip. Der Kalibrier-Store ist nach
+  `identity_seen` (`owner_hash` aus `/admin/api/device-info`, mit dem
+  konfigurierten Host als Rückfall; issue #284) geschlüsselt und beschreibt die
+  Maschine — eine per-Modell-EMA dort abzulegen
   würde genau die zwei Basen mischen, vor denen §5 warnt. Nach einem Neustart
   ist die Spalte leer, bis der erste Request sie füllt; das ist die ehrliche
   Anzeige, nicht ein Verlust.
@@ -645,10 +677,10 @@ in einem Satz, der sie als Rate eines Modells ausgibt.
 
 ## 6. Layout und Umbruch
 
-Seit #56 ist die Seite in Tabs geteilt, seit #73 sind es **fünf**; der Aufriss
-unten ist der Tab `Flotte`. Er hat seit #73 **keine zwei Spalten mehr**: die
-Thread-Registry ist ausgezogen, und was bleibt, ist eine Spalte — `2` legt seine
-Modellblöcke selbst nebeneinander.
+Seit #56 ist die Seite in Tabs geteilt, seit #73 sind es **fünf**, seit #71 mit
+`Knoten` **sechs**; der Aufriss unten ist der Tab `Flotte`. Er hat seit #73
+**keine zwei Spalten mehr**: die Thread-Registry ist ausgezogen, und was bleibt,
+ist eine Spalte — `2` legt seine Modellblöcke selbst nebeneinander.
 
 ```
 1440 px                         900 px (eine Spalte)
@@ -749,13 +781,14 @@ einzige, die schmaler als 300 px bleibt (80 px): sie teilt sich Zeile 1 mit dem
 Thread-Schlüssel, zusammen 336 px — zwei Zellen à 300 px passen in 336 px nicht,
 und die Alternative wäre, die Zeit in eine eigene Zeile zu stellen.
 
-### Tabs (issue #56, fünf seit #73)
+### Tabs (issue #56, fünf seit #73, sechs seit #71 mit `Knoten`)
 
 Die Seite war bei 1440 × 1000 **2 785 px** hoch — 2,8 Bildschirme für ein
 Fenster, das immer nur eine Frage beantwortet. Die Blöcke stehen deshalb in
 Tabs; die Leiste (`nav.tabs`, `role="tablist"`) klebt am Seitenkopf. Seit #73
-sind es fünf: die Thread-Registry wächst mit der Zahl der Gespräche und hat den
-Flotten-Tab auseinandergezogen.
+sind es fünf, seit #71 mit `Knoten` sechs: die Thread-Registry wächst mit der
+Zahl der Gespräche und hat den Flotten-Tab auseinandergezogen; `Knoten` wurde
+angehängt, damit die Lesereihenfolge unverändert bleibt.
 
 | Tab | Blöcke | Höhe bei 1440 × 1000 |
 |---|---|---|
@@ -764,6 +797,7 @@ Flotten-Tab auseinandergezogen.
 | `Threads` | 4 Thread-Registry, **ohne eigenes Scrollfenster** | wächst mit der Registry: 12 Zeilen = 1 364 px, eine Zeile = 102 px |
 | `Verlauf` | 5 Entscheidungsstrom, **ohne eigenes Scrollfenster** | 2 111 px bei vollem Ringpuffer (50 Zeilen) |
 | `Betrieb` | 6 Betrieb mit 6.1 … 6.6 | 2 329 px aufgeklappt (der Tab klappt ihn auf), 61 px solange er zu ist |
+| `Knoten` | 7 Knoten mit 7.1 … 7.3 (Per Adresse aufnehmen, Im Netz suchen, Knoten entfernen) | nicht gemessen |
 
 **Warum `Threads` einen eigenen Tab hat und `Last` (2.1) nicht:** die
 Registry wächst mit jedem Gespräch — sie ist die einzige Liste auf der Seite,
@@ -774,9 +808,9 @@ Knoten) und gehört deshalb neben die Verteilung, nicht in einen eigenen Tab.
 
 **Woher der Tab kommt:** aus dem URL-Hash — `#fleet` (auch die Vorgabe für
 einen unbekannten oder fehlenden Hash), `#models`, `#threads`, `#history`,
-`#ops`. `dashboard.js` liest ihn bei jedem Start und bei jedem `hashchange`; er
+`#ops`, `#nodes`. `dashboard.js` liest ihn bei jedem Start und bei jedem `hashchange`; er
 schreibt ihn über `history.replaceState`, also ohne Verlaufseintrag (der
-Zurück-Knopf soll die Seite verlassen, nicht durch fünf Tabs blättern). Kein
+Zurück-Knopf soll die Seite verlassen, nicht durch sechs Tabs blättern). Kein
 `localStorage`: ein gemerkter Tab würde mit der Adresszeile streiten, und ein
 Reload mit `#models` muss auf `Modelle` landen, nicht dort, wo man zuletzt war.
 Der Tab wird auch nicht aus dem DOM gelesen — der 2-s-Patch ersetzt Knoten, ein
@@ -794,7 +828,7 @@ Sie sind
 an dritter Stelle, was auf dem Flotten-Tab rückwärts zählen würde. Die Zuordnung
 Seite → FA-22-Punkt steht deshalb als Tabelle in §1. Die Tabs tragen die Namen,
 und die kommen aus dem Katalog (`tab.fleet`, `tab.models`, `tab.threads`,
-`tab.history`, `tab.ops`).
+`tab.history`, `tab.ops`, `tab.nodes`).
 
 **Der Spaltenkopf des Verlaufs** klebt unter der Leiste, nicht am Fensterrand:
 `.log thead th{top:var(--tabbar-h)}`. Die Höhe der Leiste steht als eine
@@ -910,7 +944,7 @@ Ursprung in Klammern:
 
 | Anzeige | kommt aus | ursprünglich aus |
 |---|---|---|
-| Speicher (gemessen/geschätzt), RTT, Knotenidentität | `/healthz` | oMLX `/v1/models/status`, `/health`, `/api/cluster/node_id` |
+| Speicher (gemessen/geschätzt), RTT, Knotenidentität | `/healthz` | oMLX `/v1/models/status`, `/health`, `/admin/api/device-info` (`owner_hash`; `/api/cluster/node_id` nur noch Cluster-ID und Rückfall, #284) |
 | Modellliste, Kontextlänge | `/healthz` | oMLX `/v1/models` |
 | geladen, Größe geschätzt/gemessen | `/healthz` | oMLX `/v1/models/status` |
 | Threads, Verteilung, Zähler | `/healthz`, `/stats` | RIPPLE selbst |
@@ -928,6 +962,7 @@ RIPPLE.
 | **Adresse** | Adresse, über die RIPPLE den Knoten gerade anspricht, eine der für ihn erklärten Adressen. Die Alternativen sind ein Rückfall, kein Site-Wechsel: RIPPLE prüft sie alle gleichzeitig und nimmt die erste brauchbare in der Prüfreihenfolge (zuerst die im selben Netz) — nicht die schnellste —, und bei einem Cluster folgt es dem Member, der bedient. Ein Site ist ein Etikett, keine Routing-Regel — die Platzierung liest sie nie. | `/healthz → hosts[].address, addresses[]` |
 | **Adresswechsel** | Wie oft sich seit dem Start die Adresse geändert hat, mit der RIPPLE den Knoten anspricht: ein Rückfall auf eine andere Adresse desselben Knotens und bei einem Cluster der Wechsel des bedienenden Members auf eine andere Maschine. | `/healthz → hosts[].addr_switches` |
 | **oMLX-Version** | Version, die der Knoten über seine eigene Statusantwort meldet. Steht im Fuß in `--fg` — dem einzigen Wert dort im vollen Vordergrundton, weil sie als einzige etwas über den Stand des Knotens sagt (#145). | `/healthz → hosts[].version (oMLX /api/cluster/node_id)` |
+| **Maschine** | Chip und Variante („M5 Ultra"), GPU-Kerne, Arbeitsspeicher und die Laderate, die der Knoten auf seinem eigenen Speicher gemessen hat (1 ÷ Sekunden pro GB, als GB/s). Davor stehen die ersten acht Zeichen der `node_id`: der Name identifiziert den Knoten nicht — alpha wurde als Klon von beta geboren und heisst im Netz weiter `MacStudio-von-the operator.local`, zwei Karten können also denselben Namen tragen. Dazu der Cache (#286): `Cache {v} GB` nennt die heiße Größe, `Cache off` steht nur bei `enabled: false`, sonst `—`; der Tooltip nennt den SSD-Cache mit Größe und Verzeichnis (`fleet.hw_cache`, `fleet.hw_cache_off`, `fleet.hw_cache_ssd`, `fleet.hw_cache_tip`). Ein Strich heisst, dass der Knoten es nicht gemeldet hat (ältere oMLX, fremdes Backend); eine 0 wäre eine Messung, die es nicht gibt (hw-card). | `/healthz → hosts[].hardware, hosts[].hardware.cache (oMLX /admin/api/device-info, /v1/models/status → load_seconds_per_gb_estimate)` |
 | **Memory-Guard** | Ob der Knoten ein Laden ablehnt, wenn der Speicher über die harte Grenze laufen würde — HTTP 507 statt Eviction. | `/healthz → hosts[].guard_enabled` |
 | **belegter Speicher** | Gemessener Modellspeicher der residenten Gewichte auf diesem Knoten — Summe der tatsächlichen Größen nach dem Laden, nicht der gesamte RAM des Rechners. | `/healthz → hosts[].used_bytes_measured (Summe models[].hosts[].actual_size, oMLX /v1/models/status)` |
 | **belegter Speicher, geschätzt** | Summe der geschätzten Modellgrößen auf diesem Knoten — der Wert, mit dem oMLX und der Guard rechnen. | `/healthz → hosts[].used_bytes (oMLX /health → engine_pool.current_model_memory)` |
@@ -936,7 +971,7 @@ RIPPLE.
 | **Reserve** | Decke minus gemessener belegter Speicher: so viel Platz ist noch da, bevor der Guard zuschlägt. | `berechnet: ceiling_bytes − used_bytes_measured` |
 | **harte Grenze** | Anteil der Decke, ab dem der Guard ein Laden verweigert. Gestrichelt im Balken. Der Guard rechnet mit der Schätzung, nicht mit der Messung. | `/healthz → hosts[].hard_threshold × ceiling_bytes` |
 | **inflight** | Anfragen, die in diesem Moment auf diesem Knoten laufen. | `/healthz → hosts[].inflight` |
-| **max. inflight** | Obergrenze gleichzeitiger Anfragen; darüber spillt RIPPLE auf den anderen Knoten (FA-5). | `/healthz → hosts[].max_inflight` |
+| **max. inflight** | Obergrenze gleichzeitiger Anfragen; darüber spillt RIPPLE auf den anderen Knoten (FA-5). Aufgelöst in einer Reihenfolge: Betreiber-Override (`config.yaml`), sonst `scheduler.max_concurrent_requests` des Knotens, sonst RIPPLEs Vorgabe 8; `max_inflight_source` sagt `config`, `node` oder `default`. | `/healthz → hosts[].max_inflight, hosts[].max_inflight_source` |
 | **Spill-Schwelle** | Ab dieser Zahl laufender Anfragen gilt der Knoten als voll und neue Arbeit geht bevorzugt woandershin. | `/healthz → hosts[].spill_threshold` |
 | **Thread-Slots** | Belegte Slots: Gespräche, die diesem Knoten zugeordnet sind und ihren Prefix-Cache dort halten. Die Zelle zeigt **eine** Angabe (belegt / maximal); wie sie sich auf arbeitende, ruhende und stille Threads verteilt, steht im Tooltip (`1 arbeitend · 2 ruhend · davon 1 still`, #93). | `/healthz → hosts[].thread_slots`, `threads.registry[]` |
 | **Kurve** | Die Nebenläufigkeitsstufen, für die dieser Knoten eine gemessene Dekodierrate hat — als Spanne (`1–4`), als Liste bei einer Lücke (`1, 3`) oder `—` für keine. Sie sagt Vollständigkeit, nicht Geschwindigkeit: was fehlt, kann der Optimierer nicht bepreisen (#210). | `/healthz → hosts[].curve_levels` |
@@ -1038,16 +1073,17 @@ Eine Flotte kann gesund sein und trotzdem keinen Thread verschieben: jede Zahl a
 Seite ist in Ordnung, der Verkehr liegt auf einem Knoten, und der Grund stand bisher
 nur im Log — ein Nebenläufigkeitsgrad, den niemand gemessen hat. Genau das ist der
 Fall, den die Seite nicht verschweigen darf, weil er wie ein funktionierendes System
-aussieht. `migration` in `/healthz` ist die eine Antwort, aus der Banner und
-`ripple doctor` lesen; sie können deshalb nicht verschiedener Meinung sein.
+aussieht. Seit #218 gibt es dafür keinen Banner mehr: eine Bewegung wird aus den
+Stufen bepreist, die die Flotte hat oder nimmt, ein unvollständiger Kurvenstand ist
+kein Befund und nichts, was der Betreiber beheben müsste. `dashboard.js` liest
+`h.migration` nicht mehr, und `tests/test_dashboard.py` prüft, dass kein
+`migration`-Zustand mehr einen Banner erzeugt.
 
-**Der Banner.** Über den Karten, und nur wenn `migration.enabled` gilt und `ready`
-nicht `ready` ist, steht `Thread-Migration kann nicht greifen: {reason}`. Der Satz ist
-der Grund und keine Zusammenfassung: er nennt Knoten, Modell und die fehlenden Stufen,
-also das, was zu kalibrieren ist. Zwei Zustände bekommen bewusst keinen Banner:
-`enabled: false` ist eine Entscheidung — eine Flotte, die nicht verschieben darf, hat
-nichts zu erklären — und `ready: ready` ist der Arbeitszustand. Ein Banner, das immer
-steht, wird nach zwei Tagen nicht mehr gelesen.
+**Der Banner — seit #218 weg.** Über den Karten stand früher `Thread-Migration kann
+nicht greifen: {reason}`, solange `migration.enabled` galt und `ready` nicht `ready`
+war. Der Satz nannte Knoten, Modell und die fehlenden Stufen; zwei Zustände bekamen
+bewusst keinen Banner (`enabled: false` ist eine Entscheidung, `ready: ready` der
+Arbeitszustand). Mit #218 ist die Meldung entfallen.
 
 **Die Zelle.** Die Karte trägt eine eigene Kennzahl, `Kurve` — seit #210 die
 sechste Zelle, seit #237 die dritte von fünf: die Stufen, für die
@@ -1080,6 +1116,41 @@ Eine Zeile in der Modelltabelle war die Alternative: sie hätte nur die Flotte
 erreicht und wäre zwischen den Modellzeilen untergegangen — die Aussage gilt der
 Flotte, nicht einem Modell. Kein Alarm: der Betreiber ist nicht schuld, er soll es
 wissen.
+
+### Die Banner der Messfenster und der Preis-Angebote (issue #281, #292, #300)
+
+Drei Zustände der Flotte stehen seit #281/#292/#300 als Banner über den Karten,
+alle aus dem laufenden `/healthz`-Abzug und nicht aus einem Ereignis — sie
+verschwinden von selbst, wenn der Zustand endet. `renderBanners` baut sie auf
+jedem Tab.
+
+**Das Messfenster (`banner.quiet`, `banner.quiet_reason`, #283).** Ist
+`/healthz → quiet.open` gesetzt, nennt der Banner das Ende (`until`), die
+Restzeit (`seconds_left`, als Minuten gelesen), die bedienten Schlüssel (`keys`)
+und die Zahl der abgewiesenen Anfragen (`refused`); `quiet.reason` steht als
+eigener Satz (`banner.quiet_reason`) daneben. Der Countdown kommt aus
+`seconds_left` des jeweiligen Abrufs — kein eigener Takt, keine zweite Uhr.
+Geöffnet wird das Fenster mit `ripple quiet open` oder `POST /admin/quiet`, es
+endet über seinen gespeicherten Endzeitpunkt von selbst; ein geschlossenes
+Fenster ist keine Zeile.
+
+**Das Kalibrier-Angebot (`banner.calibration*`, #292).**
+`/healthz → calibration` trägt die ungepreisten `(Knoten, Chat-Modell mit >= 2
+Anbietern)`-Paare in `pairs`, den Folgensatz (`consequence`), die Größe der
+einen Messung (`tokens`, 16 000) und die abgelehnten Paare (`declined`). Der
+Banner nennt die Paare und die Token-Größe (`banner.calibration`), sein
+Werkzeugtip ist `banner.calibration_consequence` — derselbe Satz, den
+`ripple doctor` zitiert —, und je Paar steht ein Ablehnen-Knopf
+(`banner.calibration_decline`), der `POST /admin/calibration/decline` schickt
+(ohne Admin-Schlüssel deaktiviert). Ein abgelehntes Paar fällt aus `pairs` und
+damit aus dem Banner, bleibt aber ungepreist.
+
+**Die Nutzmodell-Raten (`banner.utility_rates`, #300).**
+`calibration.utility` nennt die Embedding-/Reranker-Paare ohne pp-Preis,
+`calibration.utility_minutes` die kalten Minuten, die der Schätzer noch braucht.
+Der Banner ist eine Auskunft ohne Knopf und ohne Ablehnen: die Tour besucht kein
+Nutzmodell, sein Anteil fällt bis genug kalte Minuten da sind auf die Gewichtung
+zurück (`source: estimated`).
 
 ### Der Fahrtenschreiber je Knoten (issue #83)
 
@@ -1277,6 +1348,7 @@ Reihe.
 | **laufende Anfragen** | Anfragen für dieses Modell auf diesem Knoten, gerade jetzt. | `/healthz → models[].hosts[].inflight` |
 | **Thread-Slots** | Threads dieses Modells, die auf diesem Knoten liegen. | `/healthz → models[].hosts[].threads` |
 | **tok/s** | Die Dekodierrate, die für **dieses Modell auf diesem Knoten** gemessen wurde (geglättet, lastabhängig). Ohne Messung steht `—`; die kalibrierte Kapazität der Maschine steht nur im Tooltip und ist dort als Eigenschaft der Maschine benannt. | `/healthz → models[].hosts[].tg_tps`; Kapazität im Tooltip aus `/config → hosts[].tg_tps` |
+| **Prefill-Preis** (PP, #288/#293/#290) | Was ein **kalter** Prefill dieses (Modell, Knoten)-Paares kostet, in tok/s — und die Herkunft als Wort, ohne Hover: `kalibriert` (eine kalte 16k-Messung aus der Prefill-Tour), `gemessen` (p90 über kalte Minuten), `gesetzt` (von Hand oder aus `config.yaml`, also konfiguriert statt effektiv). Gibt es eine gemessene Größenkurve, nennt der Tooltip stattdessen die Kurve (`models.pp_tip_curve`: linear am Prompt interpoliert, oberhalb der größten Stufe konstant). `—` steht nur, wenn es gar keinen Preis gibt; die Zeile darunter ist die **warme** Latenz bis zum ersten Token, eine Zeit und nie eine Rate. | `/healthz → threads.load_keys` (`models.<model>.pp.<host>`, `models.<model>.pp_curve.<host>`, `pp.rates.<host>`, `source`), `threads.warm_pp.<model>.<host>` |
 
 ### Das Schloss in der Modellzeile (#23, #118)
 
@@ -1352,9 +1424,9 @@ Kombinationen stehen in `docs/model-policy.md`, *The combinations*.
 
 | Kennzahl | Definition | Quelle |
 |---|---|---|
-| **Zielanteil** | Soll-Anteil an den Thread-Slots nach Gewichtung (3 : 2). | `/healthz → threads.target_share` |
+| **Zielanteil** | Soll-Anteil in der Währung des Blocks: für ein Decode-Modell der gemessene Decode-Anteil (`decode share`, aus `models[].hosts[].target_share`, Tafel `threads.target_share_tg`, Rückfall `threads.target_share`); für ein Embedding-/Rerank-Modell der Gewichtsquotient (`node weight`, `threads.target_share`) — einen Prefill-Zielanteil gibt es im Verteilungsblock nicht (#287). | `/healthz → models[].hosts[].target_share, threads.target_share_tg, threads.target_share` |
 | **Ist-Anteil** | Tatsächlicher Anteil **dieses Modells** an seinen eigenen gebundenen Thread-Slots, gerade jetzt — roh gezählt, wie die Zeile `N von M Slots` daneben. Die Spaltenüberschrift heißt `Thread-Anteil` (#91), weil der Wert Threads zählt und nicht Requests; seit #238 ist der Bezug das Modell, nicht die Flotte. | `/healthz → threads.model_share[<model>][<host>]` |
-| **Abweichung** | Ist minus Ziel in Prozentpunkten. | `berechnet aus threads.model_share − target_share` |
+| **Abweichung** | Ist minus Ziel in Prozentpunkten. | `berechnet aus threads.model_share − Zielanteil (models[].hosts[].target_share bzw. threads.target_share)` |
 | **Flottenzeile** | Einmal über den Blöcken: alle gebundenen Slots der Flotte, ihr Ist- und ihr Ziel-Anteil je Knoten — die Zahl, die vorher in jedem Block stand. | `/healthz → threads.actual_share, threads.active, hosts[].max_threads` |
 | **Requests im Fenster** | Anfragen, die RIPPLE in diesem Fenster für dieses Modell an diesen Knoten geschickt hat — die zweite, ehrliche Zahl neben dem Slot-Anteil. Sie bleibt sichtbar, wenn kein Thread gebunden ist. | `/healthz → hosts[].requests_by_model`, `requests_window_seconds` |
 | **Arbeitsanteil** | Anteil an den Token, die die Knoten für dieses Embedding- oder Rerank-Modell im Fenster gemeldet haben (`usage.total_tokens` je Knoten und Modell aufsummiert); nur wenn `dashboard.utility_share: work` gesetzt ist, sonst Anfrageanteil. Die Spaltenüberschrift heißt `Work share`, die Note darunter nennt die Einheit (`12 480 tokens`). | `/healthz → hosts[].work_by_model`, `work_by_model`, `requests_window_seconds` |
@@ -1689,7 +1761,8 @@ Schlüsselzeile, vom Server über die Knoten summiert, für **denselben Zeitraum
 wie die zwei Tabellen darüber (siehe „Der Zeitraum des Last-Blocks" unten). Seit
 #264 kommt die gelieferte Rate aus diesem Ledger — eine Spalte, ein Zeitraum;
 seit #274 steht in der Spalte selbst die Kapazität des Clusters und die
-gelieferte Rate daneben im Tooltip.
+gelieferte Rate daneben im Tooltip; seit #309 ist diese Kapazität die Summe der
+Verteilungsraten `tok/s now`.
 
 **Spalten: `Modell · RQ · Token · Σ tok/s`.**
 
@@ -1701,12 +1774,16 @@ gelieferte Rate daneben im Tooltip.
   Spalte („weiß niemand je Modell") gilt nicht mehr. Die Spalte bleibt trotzdem
   eine: die Frage der Tabelle ist, welches Modell die Last trägt, und die Summe
   beantwortet sie. Die zwei Hälften stehen im Tooltip der Spalte.
-- `Σ tok/s` — die **Kapazität des Clusters für dieses Modell** (issue #274):
-  die Summe der gemessenen Decode-Raten `models[].hosts[].tg_tps` über die
-  Knoten, die das Modell anbieten, aus demselben `/healthz`, das die Seite
-  ohnehin rendert. Ein Knoten ohne Messung (`null`) geht nicht in die Summe ein
-  — unbekannt ist nicht `0`, und ein kalter Knoten ist kein langsamer. Hat kein
-  Knoten eine Rate gemessen, steht `—` in der Zelle, nie `0`. Der Tooltip trägt
+- `Σ tok/s` — die **Kapazität des Clusters für dieses Modell** (issue #274,
+  Definition seit #309): die Summe der `tok/s now` je Knoten, die die
+  Verteilung für die Knoten druckt, die das Modell anbieten —
+  `hosts[].series[].total` im aktuellen 5-s-Bucket, also n · per_thread, aus
+  demselben `/healthz`, das die Seite ohnehin rendert. Ein Knoten ohne Probe in
+  diesem Bucket ist unbekannt, nicht `0`, und geht nicht in die Summe ein; ein
+  Knoten mit n = 0 trägt `0.0` bei. Hat kein Knoten eine Zahl gemessen, steht
+  `—` in der Zelle, nie `0`. `tg_tps` bleibt, wo es hingehört (die Zelle
+  `tok/s` am Modell und `÷ n` in der Verteilung): die Rate eines Threads auf
+  einem Knoten, gut zur Kalibrierung, keine Kapazitätsmarke. Der Tooltip trägt
   beide Zahlen: die Kapazität mit ihren Beiträgen je Knoten und daneben die
   **gelieferte** Rate des Zeitraums (Σ `completion_tokens` / Σ
   `generation_seconds` aus `load.models[]`, mit Anfragen und Sekunden als
@@ -1723,6 +1800,14 @@ schnell ein einzelner Stream lief, nicht, was der Cluster für das Modell leiste
 Der Betreiber fragt nach dem zweiten, wenn er entscheidet, ob ein Modell die
 Last trägt. Was die Spalte vorher zeigte, ist nicht verloren — es steht als
 gelieferte Rate im Tooltip derselben Zelle.
+
+**Warum nicht mehr die Summe der `tg_tps`.** #274 hatte die Spalte auf die
+Summe der `tg_tps` je Knoten gestellt — der per-Request-Decode-EMA (alpha 0,3),
+also „ein Stream pro Knoten, addiert". Live las die Zelle 58,1, während die
+beiden Karten 83,4 (n = 3) und 61,6 (n = 2) meldeten: der Cluster lieferte
+≈145 tok/s für das Modell. #309 ersetzt die Definition durch die Summe genau
+der Raten, die die Verteilung als `tok/s now` druckt (`hosts[].series[].total`
+im neuesten Bucket mit einer Zahl).
 
 **Summe und Reihenfolge.** Sortiert wird nach Tokens absteigend, dann nach
 Anfragen, dann nach Name — die Frage „welches Modell trägt die Last" steht in
@@ -1753,7 +1838,7 @@ gemessen wird.
 | **RQ** | Anfragen dieses Modells im gewählten Zeitraum, über die Knoten summiert. | `/healthz → load.models[].requests` |
 | **Token** | Prompt- plus Completion-Tokens dieses Modells im selben Zeitraum, in `Mtok`. | `/healthz → load.models[].prompt_tokens, completion_tokens` |
 | **Summe** | Die Summenzeile der Tabelle — die Zahl des Servers, nicht eine zweite Addition der Seite. | `/healthz → load.models_total` |
-| **Σ tok/s** | Kapazität des Clusters für dieses Modell: Summe der gemessenen Decode-Raten `models[].hosts[].tg_tps` über die Knoten, die es anbieten; `null` zählt nicht, ohne Messung `—`. Die gelieferte Rate des Zeitraums (Σ completion_tokens / Σ generation_seconds, unter 30 s `—`) steht im Tooltip; die Summenzeile hat keine Kapazität. | `/healthz → models[].hosts[].tg_tps` und `load.models[].completion_tokens, generation_seconds` |
+| **Σ tok/s** | Kapazität des Clusters für dieses Modell: Summe der `tok/s now` je Knoten (`hosts[].series[].total` im aktuellen 5-s-Bucket) über die Knoten, die es anbieten; `null` zählt nicht, n = 0 trägt `0.0` bei, ohne Messung `—`. `tg_tps` bleibt die Rate eines Threads (Modellzelle `tok/s`, Verteilung `÷ n`). Die gelieferte Rate des Zeitraums (Σ completion_tokens / Σ generation_seconds, unter 30 s `—`) steht im Tooltip; die Summenzeile hat keine Kapazität. | `/healthz → hosts[].series[].total` und `load.models[].completion_tokens, generation_seconds` |
 
 ### Der Zeitraum des Last-Blocks (issue #259)
 
@@ -1918,8 +2003,8 @@ kann ihre Erklärung damit nicht vergessen, weil beides im selben Commit liegt
 Knotenzeilen `params.help.hosts.*.<feld>`) und nimmt den Schematext nur, wenn
 diese Sprache den Satz nicht kennt. Der Rückfall ist die Bedingung dafür, dass
 eine neue Einstellung nicht in 15 Sprachen gleichzeitig erklärt sein muss, bevor
-sie ausgeliefert werden darf; `en.json` führt dieselben 29 Sätze wortgleich,
-damit die zwei Quellen nicht auseinanderlaufen.
+sie ausgeliefert werden darf; `en.json` führt dieselben 31 Sätze wortgleich
+(`tests/test_i18n.py:179` prüft die Zahl), damit die zwei Quellen nicht auseinanderlaufen.
 
 ### Gründe im Entscheidungsstrom
 
@@ -1961,8 +2046,10 @@ entscheidet, ob sie zurückkommen.
 
 ## 10. Sprache
 
-Die Seite ist **zweisprachig ab Werk**: Deutsch ist die Vorgabe, Englisch ist die
-Quelle. Bezeichner bleiben in **jeder** Sprache englisch (`inflight`, `tok/s`,
+Die Seite ist in **16 Sprachen** übersetzt; Englisch ist die Quelle und der
+Rückfall, Deutsch ist nicht mehr die feste Vorgabe. Beim Start gilt die
+gespeicherte Wahl, sonst `navigator.languages`, sonst Englisch
+(`dashboard.js:63-67, 6887`). Bezeichner bleiben in **jeder** Sprache englisch (`inflight`, `tok/s`,
 `thread`, `ephemeral`, `healthy`) — weil sie so im Code, in den Logs und in
 `/stats` stehen. Ein übersetztes `inflight` wäre im Protokoll nicht
 wiederzufinden. Dasselbe gilt für alles, was in `<code>` steht: Pfade, Flags,

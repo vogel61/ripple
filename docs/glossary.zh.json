@@ -8,7 +8,7 @@
     },
     "Node": {
       "term": "节点",
-      "body": "RIPPLE 背后的一个 oMLX 安装，由稳定的名字和 `node_id` 标识，可通过一个或多个地址访问。节点是模型真正被加载的地方，也是令牌真正产生的地方。"
+      "body": "RIPPLE 背后的一个 oMLX 安装：有稳定的名字，可通过一个或多个地址访问。机器身份是 `/admin/api/device-info` 中的 `owner_hash`（`/healthz → hosts[].identity_seen`）；集群 id 是 `node_id`，当集群路由返回 404 时可以是 `None`。节点是模型真正被加载、token 真正被产生的地方。"
     },
     "Site": {
       "term": "站点",
@@ -60,7 +60,7 @@
     },
     "Inflight": {
       "term": "inflight",
-      "body": "此刻在这个节点上跑着的请求——`inflight` 单元格左边的数字，右边是对 `max_inflight`。它可以在槽位已绑定时为 0（见 **Slot**），也可以在曲线仍显示 1–4 时为 0（见 **Series**）：一个在跑的计数说不出节点此前做过什么。`max_inflight` 是同时工作的上限，`spill_threshold` 是更低的那个数，从它起新工作优先去别的节点。"
+      "body": "此刻这个节点上正在运行的请求——`inflight` 单元格左边的数字，右边是 `max_inflight`。槽位被占用时它可以是 0（见 **Slot**），曲线还显示 1–4 时它也可以是 0（见 **Series**）：运行中的计数说明不了节点之前做过什么。`max_inflight` 是生效的上限——写出的 `hosts[].max_inflight` 优先，否则用节点的 `scheduler.max_concurrent_requests`，再否则用 RIPPLE 的默认 8；`/healthz → hosts[].max_inflight_source` 说明是哪一种（`config`、`node`、`default`）。`spill_threshold` 是从这个较小的数起新工作更愿意去别的节点；高于节点上限的阈值只报告一次，从不改写。"
     },
     "Ephemeral": {
       "term": "一次性",
@@ -68,15 +68,15 @@
     },
     "Embedding": {
       "term": "嵌入",
-      "body": "把文本变成向量的模型，而不是用文字作答——它是工具模型，所以对它的调用不持线程、不持槽位，只按负载和驻留来放置，对着节点的工具预算。它的工作以令牌计，不以对话槽位计，因为根本没有对话可以持有槽位。"
+      "body": "把文本变成向量的模型，而不是用文字作答——它是工具模型，所以对它的调用不持线程、不持槽位，只按负载和驻留来放置，对着节点的工具预算。它的工作以令牌计，不以对话槽位计，因为根本没有对话可以持有槽位。 放置缺口把同一块 GPU 上的 utility 工作和聊天工作一起计算——`max(weighted_slots + ephemeral, inflight + inflight_utility)`——因此聊天回合会被放到正在做 embedding 的节点之外，反之亦然。"
     },
     "Reranker": {
       "term": "重排",
-      "body": "对一个查询给一组文档打分并按序交回的模型——像嵌入一样的工具，没有线程、没有槽位，对着 `max_inflight_utility` 获准。五十次单文档重排不是五十次五十文档重排，所以工作份额打开时，分布块以令牌衡量它，而不是数调用。"
+      "body": "对一个查询给一组文档打分并按序交回的模型——像嵌入一样的工具，没有线程、没有槽位，对着 `max_inflight_utility` 获准。五十次单文档重排不是五十次五十文档重排，所以工作份额打开时，分布块以令牌衡量它，而不是数调用。 放置缺口把同一块 GPU 上的 utility 工作和聊天工作一起计算，因此聊天回合会被放到正在做 rerank 的节点之外，反之亦然。"
     },
     "Share, target share": {
       "term": "份额、目标份额",
-      "body": "节点*应该*承担的机群线程预算份额，由它的权重导出——权重 `3` 和 `2` 意味着 60 % 和 40 %——并在槽位单元格里印作 `target 60 %`。它是意图，不是测量。它是**节点**的属性：不存在按模型的目标，所以同样的 60/40 站在分布的每个块里，而列的小标签写着 `node weight`。块拿来对照它测的是该模型在自己槽位中的份额（`Ist %`，来自 `threads.model_share`）；机群自身的那份划分——节点上每一个已绑定的槽位，无论它持的是哪个模型——在块的上方出现一次。而它不是同一单元格里的 `relative load`：目标是节点应该在哪，相对负载是流量此刻让它付出什么。"
+      "body": "节点或模型*应该*承担的机队预算份额，在槽位单元格中打印为 `target 60 %`。在卡片上它是节点的权重比——权重 `3` 和 `2` 意味着 60 % 和 40 %——是意图，不是测量。在 Distribution 中，带 decode 键的聊天模型块带有它自己的 decode 份额（`models[].hosts[].target_share`，来自 `threads.target_share_tg`），列的副标题是 `decode share`；非 decode 模型——embedding 或 reranker——没有按模型的目标，回落到节点的权重比，每个块都是同样的 60/40，副标题是 `node weight`。块实际测量的是该模型自己的槽位份额（`Ist %`，来自 `threads.model_share`）；机队整体的分配——节点上每个绑定的槽位，无论哪个模型——只在块的上方出现一次。表头标出货币，因为旁边的列数的是**请求**——两个不同的量：两个节点各三个槽位是 50 %，而同一个窗口里一个节点可以有 116 个请求、另一个 6 个。它也不是同一单元格提示里的 `relative load`：目标是节点应该在的位置，相对负载是流量此刻让它付出的代价。"
     },
     "Relative load": {
       "term": "相对负载",
@@ -96,11 +96,11 @@
     },
     "Curve": {
       "term": "曲线",
-      "body": "节点在有测量点的那些并发级别上测得的解码速率——`curve` 单元格的列表，例如一个节点上是 `1–6, 8`，另一个上是 `1–5, 7, 8`，下面带着那次测量的年龄。一个级别要有至少 `CURVE_MIN_BUCKETS`（3）个干净的 5 秒桶，或曲线存储里一个能经受重启的带日期点，才算数；一个级别若只是从过期的 EMA 得知，就被丢弃（issue #211），因为“从一小时前结束的请求沿用而来”不是测量。校准测量少数几个级别，真实流量再补到 `max_inflight`，所以列表按节点、按模型各不相同——没人测过的级别由邻居估计。在**最高的已测**级别之上，*总量*保持不变，`r(k) = T(k_max)/k`——不是速率——而在最低的级别之下速率被夹住；任何地方都没有东西在 4 处饱和。它说的是节点*在那个负载下*交付多快，不是它现在多满。放置读它来决定把一段对话搬到这里是否值得，它被写进 `~/.ripple/curve.json`，所以能经受重启。"
+      "body": "节点在有测量点的那些并发级别上测得的解码速率——`curve` 单元格的列表，例如一个节点上是 `1–6, 8`，另一个上是 `1–5, 7, 8`，下面带着那次测量的年龄。一个级别要有至少 `CURVE_MIN_BUCKETS`（3）个干净的 5 秒桶，或曲线存储里一个能经受重启的带日期点，才算数；一个级别若只是从过期的 EMA 得知，就被丢弃（issue #211），因为“从一小时前结束的请求沿用而来”不是测量。校准测量少数几个级别，真实流量再补到 `max_inflight`，所以列表按节点、按模型各不相同——没人测过的级别由邻居估计。在**最高的已测**级别之上，*总量*保持不变，`r(k) = T(k_max)/k`——不是速率——而在最低的级别之下速率被夹住；任何地方都没有东西在 4 处饱和。它说的是节点*在那个负载下*交付多快，不是它现在多满。放置读它来决定把一段对话搬到这里是否值得，它被写进 `~/.ripple/curve.json`，所以能经受重启。 同一个词也指 **prefill 大小曲线**，`load_keys.<host>.models.<model>.pp_curve`：来自 `tools/prefill_bench.py` 的 2k / 8k / 24k / 64k token 冷 prefill 速率，按 prompt 大小线性插值，低于最小尺寸时钳制，高于最大尺寸时保持不变，凹陷由速率的运行最大值修复。卡片上的 `curve` 单元格是 decode 曲线。"
     },
     "Calibration": {
       "term": "校准",
-      "body": "在一个节点上的一次测量运行，用它的 `Calibrate` 按钮或 `ripple calibrate` 启动：*加载*那一半把节点自己的模型逐个加载并计时，*解码*那一半以 1、2、3 和 4 个并行请求推送一个固定提示，并用测量点填满曲线。加载那一半给出的是**秒**：每个样本是一个以 GB 计的大小和它花掉的时间，而没人测过的加载就在这些点之间分段线性地读出来——那就是加载行上的剩余时间。没有任何东西被调参，也没有任何东西是统计的。它不校准内存：这次运行的任何部分都不测量也不修正一个模型占多少 GB，卡片上的大小来自节点自己的报告，不是来自这里。它需要节点安静：那里有请求在跑时按钮是关的，脚本对一个仍持有线程的节点需要 `--force`，而一个被锁定且驻留的模型会拒绝加载那一半（清扫不驱逐任何东西，所以它不在乎）。"
+      "body": "在一个节点上的一次测量运行，用它的 `Calibrate` 按钮或 `ripple calibrate` 启动：*加载*那一半把节点自己的模型逐个加载并计时，*解码*那一半以 1、2、3 和 4 个并行请求推送一个固定提示，并用测量点填满曲线。加载那一半给出的是**秒**：每个样本是一个以 GB 计的大小和它花掉的时间，而没人测过的加载就在这些点之间分段线性地读出来——那就是加载行上的剩余时间。没有任何东西被调参，也没有任何东西是统计的。它不校准内存：这次运行的任何部分都不测量也不修正一个模型占多少 GB，卡片上的大小来自节点自己的报告，不是来自这里。它需要节点安静：那里有请求在跑时按钮是关的，脚本对一个仍持有线程的节点需要 `--force`，而一个被锁定且驻留的模型会拒绝加载那一半（清扫不驱逐任何东西，所以它不在乎）。 自 #291 起，`ripple calibrate --prefill` 是第三种方式：prefill 巡游向两个已启用节点上的每个聊天对发送一条 16 000 token 的冷 prompt，并以 `source: calibration` 写入 `pp_tps`（utility 模型按设计跳过）。巡游不访问的模型由估计器根据它自己的冷分钟估计（`source: estimated`）；要约、拒绝和巡游端点见 §6.3。"
     },
     "Node total": {
       "term": "节点合计",
@@ -136,7 +136,7 @@
     },
     "Capacity (Σ tok/s)": {
       "term": "容量 (Σ tok/s)",
-      "body": "负荷区块按模型表格中的**该模型在集群中的容量**：提供该模型的主机所测得的解码速率（`tg_tps`）之和，取自 `models[].hosts[]` —— 是机群能为这个模型同时交付多少，而不是单个流在所有节点、全部并发下的平均值。没有测量的主机是未知，不是 0，因此不计入总和；没有任何主机测量过的模型显示 `—`，合计行也一样，因为容量是单个模型的属性，而两个模型共用同一批机器。该时段实际交付的速率 —— `Σ completion_tokens / Σ generation_seconds`，生成时间低于 30 s 时为 `—` —— 位于单元格的工具提示中，紧挨容量，并带有它的样本：集群能做什么与它做了什么，是两个数字，两者之间的距离是解释，不是错误。它既不是 **Node total**（一个节点在单个 5 s 区间内的吞吐量），也不是分布区块按节点打印的速率：后者带有 `now`，因为它是最新区间。"
+      "body": "负荷区块按模型表格中的**该模型在集群中的容量**：提供该模型的主机的 `tok/s now` 值之和 —— 当前 5 秒桶中的 `hosts[].series[].total`，即分布区块打印的同一个数字（n · per_thread）。它是机群为该模型并行交付的吞吐量，而不是各节点解码 EMA（`tg_tps`，每节点一个流）之和，也不是单个流在所有节点、全部并发下的平均值。在该桶中没有样本的主机是未知，不是 0，因此不计入总和；n = 0 的节点贡献 0.0；没有任何主机测量过的模型显示 `—`，合计行也一样，因为容量是单个模型的属性，而两个模型共用同一批机器。该时段实际交付的速率 —— `Σ completion_tokens / Σ generation_seconds`，生成时间低于 30 s 时为 `—` —— 位于单元格的工具提示中，紧挨容量，并带有它的样本：集群能做什么与它做了什么，是两个数字，两者之间的距离是解释，不是错误。它既不是 **Node total**（一个节点在单个 5 s 桶内的总吞吐量）；它是分布区块按节点打印的按模型速率之和，这些速率带有 `now`，因为它们是最新的桶。"
     },
     "Ledger": {
       "term": "账本",
@@ -164,7 +164,7 @@
     },
     "Overlay": {
       "term": "覆盖层",
-      "body": "RIPPLE 保持在 oMLX *之上*、而不写进去的运维状态：维护窗口、模型策略和锁，以及机群本身——`~/.ripple/maintenance.yaml`、`models.yaml`、`runtime.yaml`。它是字面意义上的覆盖层——RIPPLE 在路由之前读它，oMLX 永远看不到它——所以关掉一个模型、把一个节点置入维护或添加一台机器总是可逆的，从不改变 oMLX 安装。`config.yaml` 是它下面的基线，从不被写回；`runtime.yaml` 里的节点是只存在于那里的节点，所以它能被再次移除，所以机群卡片把它标为 `added at the page`（§5.1）。基线是从页面上唯一无法撤销的东西：`config.yaml` 声明的节点对 `DELETE /admin/nodes/{name}` 回答 `409 config_host` 和那句话*改为停用它*，因为一次点击不能把一台机器从文件里删掉——停用后它留在文件里，离开池子，而这个决定能经受重启。"
+      "body": "RIPPLE 保持在 oMLX *之上*、而不写进去的运维状态：维护窗口、模型策略和锁，以及机群本身——`~/.ripple/maintenance.yaml`、`models.yaml`、`runtime.yaml`。它是字面意义上的覆盖层——RIPPLE 在路由之前读它，oMLX 永远看不到它——所以关掉一个模型、把一个节点置入维护或添加一台机器总是可逆的，从不改变 oMLX 安装。`config.yaml` 是它下面的基线，从不被写回；`runtime.yaml` 里的节点是只存在于那里的节点，所以它能被再次移除，所以机群卡片把它标为 `added at the page`（§5.1）。基线是从页面上唯一无法撤销的东西：`config.yaml` 声明的节点对 `DELETE /admin/nodes/{name}` 回答 `409 config_host` 和那句话*改为停用它*，因为一次点击不能把一台机器从文件里删掉——停用后它留在文件里，离开池子，而这个决定能经受重启。 `runtime.yaml` 还带有 `load_keys`（测得的 `pp_tps`/`tg_tps`、`pp_curve` 及其 `source`）和 `calibration_declined`（被拒绝的 prefill 要约）；测量窗口是单独的文件 `~/.ripple/quiet.yaml`（`placement.quiet_file`），不是 overlay。"
     },
     "API key": {
       "term": "API 密钥",
@@ -181,6 +181,22 @@
     "Drain": {
       "term": "排空",
       "body": "把一个节点拿出池子*并等待*：从第一刻起没有新工作派给它，它已经接受的请求跑完，只有到那时节点才被移除（`DELETE /admin/nodes/{name}`）或被保留并停用（`POST /admin/nodes/{name}/disable`）。等待由 `fleet.drain_seconds` 限定（默认 120 s）；它到期时什么都不会被移除，节点保持停用。排空是移除与切断之间的区别——一个被从节点脚下抽走的请求，回答的是被截断的流，而不是一个错误。"
+    },
+    "Load key, prefill price": {
+      "term": "负载键，prefill 价格",
+      "body": "为一个（节点，模型）对定价的两个速率：`pp_tps` 用于 prefill，`tg_tps` 用于 decode。`pp_tps` 是 prefill 价格——移动的秒数是 `prompt_tokens / pp_tps`——它的作者记录在 `source` 中：`calibration` 来自巡游唯一一条 16 000 token 冷 prompt，`estimated` 来自估计器在冷分钟上的 p90，或者 `operator` 来自手工设定的值、`config.yaml` 的一行或手工编辑的 overlay；操作员的值永远不会被覆盖。自 #290 起，一个对还可以带一条测得的尺寸曲线 `load_keys.<host>.models.<model>.pp_curve`，每个尺寸一个速率（2k/8k/24k/64k），按 prompt 大小插值，低于最小尺寸时钳制，高于最大尺寸时保持不变，凹陷由运行最大值修复。速率保存在运行时 overlay（`~/.ripple/runtime.yaml`）中，由 `/healthz → threads.load_keys` 提供（速率、`source`、`pp_curve`、`estimates`、`estimator`）；管理 API 是 `GET /admin/load_keys` 和 `POST/DELETE /admin/nodes/{name}/load_keys`。"
+    },
+    "Measurement window (quiet)": {
+      "term": "测量窗口（quiet）",
+      "body": "一段有限时间：RIPPLE 只服务列出的客户端键，对其他每个客户端立即以 `503`、`x-ripple-reason: quiet_window` 和 `Retry-After` 拒绝，好让基准测试只测量自己的工作。它是 `placement.quiet_file`（`~/.ripple/quiet.yaml`）里的结束时间戳：检查是 `now < until`，文件过期或不可读意味着没有窗口，窗口会自行结束——`DELETE /admin/quiet` 可以提前关闭。`POST /admin/quiet` 接受 `{minutes, keys, reason, by?}`，并拒绝高于 `placement.quiet_max_minutes`（240）的 `minutes`、空的或未知的键列表，或 `auth.enabled: false` 的实例（`quiet_window_invalid`）。`/admin/*`、`/healthz`、仪表盘、`/v1/models` 和回环地址永不受影响。`/healthz → quiet` 带有 `open`、`until`、`seconds_left`、`minutes_left`、`keys`、`reason`、`since`、`by` 和 `refused`；仪表盘显示 `banner.quiet`；`ripple quiet [open|close|status]` 和 `ripple doctor` 的 `quiet` 行是终端一侧。"
+    },
+    "Hardware line": {
+      "term": "硬件行",
+      "body": "节点卡片标题下方说明这是什么机器的一行：芯片和变体、GPU 核心、内存、加载速率 `1 ÷ load_seconds_per_gb`（GB/s，一位小数，缺失或非正时为 `—`）、缓存（`Cache 15 GB`、`Cache off`、`—`，SSD 缓存大小和目录在提示中），以及前面节点 `node_id` 的前八个字符。来源是 `/healthz → hosts[].hardware`：`chip`、`variant`、`chip_name`、`gpu_cores`、`memory_gb`、`load_seconds_per_gb`、`load_rate_gbs`、`owner_hash`，以及带 `enabled`、`hot_cache_max_size_gb`、`ssd_cache_max_size_gb`、`ssd_cache_dir` 的 `cache`。硬件每 600 s 重新读取一次；缺失的值是 `—`，绝不是 `0`，因为缺少 `/admin/api/device-info` 的旧 oMLX、401 或超时意味着未知机器，而不是空机器。`owner_hash` 用于名字不变下的硬件更换。"
+    },
+    "Owner hash, machine identity": {
+      "term": "Owner hash，机器身份",
+      "body": "RIPPLE 为一个节点保存的机器身份：`/admin/api/device-info` 中的 `owner_hash`，由 oMLX 根据 IOPlatformUUID、芯片、GPU 核心和内存计算出的指纹，不含版本和 install id，因此能挺过重启、升级、改名和地址变化。它以 `/healthz → hosts[].identity_seen` 提供，RB-9 和校准键都建立在它之上。它不是集群 id：`node_id` 是集群的 id（集群路由返回 404 时可以是 `None`），仍供给 `node_id_seen`、`identity_mismatch` 检查和协调者选择。一个再也无法验证的已声明 `node_id` 不再把主机从机队中移除；错误的仍会移除。校准条目以 `owner_hash` 为键，在样本旁保存配置的 `host`，哈希变化时合并而非覆盖，记录迁移日志，共享哈希是机队警告。"
     }
   }
 }

@@ -24,6 +24,7 @@ single-stream rate), M3 43.5 alone.
 from __future__ import annotations
 
 import time
+from collections import Counter
 
 from ripple.backends import ModelInfo
 from ripple.config import (AffinityConfig, Config, HostConfig, MigrateConfig,
@@ -762,9 +763,9 @@ def test_the_view_collects_the_fleet_without_touching_the_decision() -> None:
 # budget to the last slot without a conversation seeing a full host.
 
 def utility_host(name: str = "M5", *, max_inflight: int = 4,
-                 utility: int | None = 2) -> HostRuntime:
+                 utility: int | None = 2, weight: float = 1.0) -> HostRuntime:
     """A loaded host with a utility budget smaller than its chat cap."""
-    cfg = HostConfig(name=name, addresses=[f"http://{name}.test:8000"], weight=1.0,
+    cfg = HostConfig(name=name, addresses=[f"http://{name}.test:8000"], weight=weight,
                      max_inflight=max_inflight, max_inflight_utility=utility,
                      spill_threshold=max_inflight)
     h = HostRuntime(cfg=cfg, client=None)
@@ -919,6 +920,75 @@ def test_a_utility_burst_does_not_refuse_a_chat_thread():
     burst = choose(fleet, cfg, reg, MODEL, thread_key="ingest", is_utility=True)
     assert burst.host is None
     assert "at max_inflight_utility (2/2)" in (burst.error_message or ""), burst.error_message
+
+
+# -- utility load is node load (issue #282) ---------------------------------
+#
+# Measured on a real ingest (15,228 chunks, concurrency 8): 573 of 573
+# embeddings went to alpha while beta — weight 2 of 5, same model
+# resident — was idle for 535 s. The only mechanism that ever moved utility
+# traffic was the cap: at `inflight_utility = 8` twelve single requests went
+# 12/12 to beta. The share never did, because `_deficit` read `inflight`
+# (chat) and utility work increments `inflight_utility`.
+
+def _utility_pair(weight_a: float = 3.0, weight_b: float = 2.0,
+                  cap: int = 8) -> tuple[HostRuntime, HostRuntime]:
+    """The live pair: 3 : 2, both resident, both with room for a burst."""
+    return (utility_host("alpha", max_inflight=cap, utility=cap, weight=weight_a),
+            utility_host("beta", max_inflight=cap, utility=cap, weight=weight_b))
+
+
+def test_a_concurrent_utility_run_reaches_both_nodes():
+    """Eight embeddings in flight are spread by the share, not by the cap.
+
+    Each request is placed *before* it is counted (`proxy.py` calls `choose()`,
+    then `acquire()`), so this loop is the real order: the load of the previous
+    seven is what the eighth sees. Today the heavier node takes all eight —
+    every score is equal because both look idle — and the run queues behind
+    itself on one machine.
+    """
+    a, b = _utility_pair()
+    cfg = make_config([a.cfg, b.cfg])
+    fleet = _FakeFleet([a, b])
+    reg = ThreadRegistry(AffinityConfig())
+
+    placed: list[str] = []
+    for i in range(8):
+        decision = choose(fleet, cfg, reg, MODEL, thread_key=f"ingest-{i}",
+                          is_utility=True)
+        assert decision.host is not None, decision.error_message
+        assert decision.host.acquire(is_utility=True)
+        placed.append(decision.host.cfg.name)
+
+    counts = Counter(placed)
+    assert set(counts) == {"alpha", "beta"}, placed
+    # Within one request of the 3 : 2 target over eight requests (4.8 : 3.2).
+    assert abs(counts["alpha"] - 4.8) <= 1.0, placed
+
+
+def test_a_chat_turn_is_not_placed_onto_a_node_that_is_embedding():
+    """The shared GPU, from the chat side (issue #282).
+
+    A node running four embeddings has four requests on its GPU; a new
+    conversation placed there would queue behind them. The deficit sees that
+    work now, so the chat turn goes to the idle node — and the control below
+    shows it goes to the heavier one when nothing is running, i.e. the utility
+    load is what moved it.
+    """
+    a, b = _utility_pair()
+    cfg = make_config([a.cfg, b.cfg])
+    fleet = _FakeFleet([a, b])
+    reg = ThreadRegistry(AffinityConfig())
+
+    control = choose(fleet, cfg, reg, MODEL, thread_key="conversation",
+                     prompt_tokens=100)
+    assert control.host is a, control.error_message      # both idle: the 3:2 rule
+
+    for _ in range(4):
+        assert a.acquire(is_utility=True)
+    decision = choose(fleet, cfg, reg, MODEL, thread_key="conversation",
+                      prompt_tokens=100)
+    assert decision.host is b, decision.error_message
 
 
 # -- memory headroom (issue #246) -------------------------------------------

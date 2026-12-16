@@ -38,10 +38,10 @@ for the optimizer: [`docs/manual-en.md`](docs/manual-en.md).
 Why a second Mac only helps when the work above RIPPLE is parallel:
 [`docs/manual-en.md`](docs/manual-en.md) §9.
 
-State: `ripple init`, `ripple discover` and `ripple doctor` exist, the
-distribution builds as `ripple-proxy`, and the suite has 1564 tests — 1564
-passed, 0 skipped, 266.52 s (`python -m pytest -q`, 23.11.2026; a snapshot with a
-date on it, not a target).
+State: `ripple init`, `ripple discover`, `ripple doctor`, `ripple calibrate` and
+`ripple quiet` exist, the distribution builds as `ripple-proxy`, and the suite
+has 1564 tests — 1564 passed, 0 skipped, 266.52 s (`python -m pytest -q`,
+23.11.2026; a snapshot with a date on it, not a target).
 Start with [`docs/install.md`](docs/install.md) (English, the primary document)
 or [`docs/install-de.md`](docs/install-de.md) (German).
 
@@ -162,6 +162,30 @@ python3 -m venv .venv                  # Python >= 3.9 is enough (3.9.6 tested)
 ./.venv/bin/ripple doctor              # says what is missing, ends in a real request
 ```
 
+What success looks like:
+
+- `ripple doctor` ends with `Result: OK — warnings only, nothing is broken.`
+  (exit 0; with no warnings it says `Result: OK — nothing to fix.`). A `WARN`
+  line is something to know, not a failure — e.g. `prefill` until the tour or
+  the estimator has priced every pair, `utility` for an embedding or reranker
+  without a prefill rate.
+- `ripple init` runs the prefill tour by default: one cold 16 000-token prompt
+  per (node, chat model) pair whose model two or more nodes offer, about a
+  minute, written as `pp_tps` with `source: calibration`; `--no-tour` skips it.
+- `ripple --config config.yaml` then answers on the configured port (default
+  8010), and `/healthz` shows the nodes healthy.
+- `ripple quiet [open|close|status]` is the measurement window (#281, #283):
+  `open --minutes 30 --key NAME [--key … | --all] [--reason TEXT]` serves only
+  the listed client keys for that long, `close` ends it, bare `ripple quiet`
+  prints the status (`--base-url URL` points at another instance; exit codes
+  `0` closed, `3` open, `2` usage error, also any failure). While it is open,
+  other clients get `503` with `x-ripple-reason: quiet_window` and
+  `Retry-After`; the admin routes, `/healthz`, the dashboard and loopback stay
+  served. It lives in `placement.quiet_file` (`~/.ripple/quiet.yaml`), is
+  bounded by `placement.quiet_max_minutes` (240), is carried in
+  `/healthz → quiet`, and `POST/GET/DELETE /admin/quiet` open, read and close
+  it.
+
 `pip install -e .` needs `pip install -U pip setuptools` first on a bare
 `python3 -m venv` (pip 21.2.4 / setuptools 58 on Apple's 3.9.6); `pip install .`
 works as it is.
@@ -170,6 +194,9 @@ The full walkthrough — the init conversation, `doctor`, switching a client ove
 the dashboard, key handling and the failures that actually happen — is
 [`docs/install.md`](docs/install.md) — English, the source for translations —
 and [`docs/install-de.md`](docs/install-de.md) in German.
+
+If you are an agent: read [`AGENTS.md`](AGENTS.md) before your first edit; the
+install walkthrough is [`docs/install.md`](docs/install.md) §3–4.
 
 ## Start
 
@@ -196,8 +223,15 @@ open http://localhost:8010/            # read-only dashboard, reloads every 2 s
 ```
 
 `/healthz` shows per host: health, offered models, loaded models, `inflight`,
-weight, occupied thread slots, target share, RTT and capabilities. `/stats`
-shows requests, errors, affinity hits, spillover, fallbacks and measured tok/s.
+`max_inflight` with `max_inflight_source` (`config` / `node` / `default`),
+`scheduler.embedding_batch_size`, `identity_seen` (the `owner_hash` from
+`/admin/api/device-info`) and `hardware`, weight, occupied thread slots, target
+share, RTT and capabilities; fleet-wide it carries `quiet`, `calibration`
+(unpriced chat pairs, `utility`, `utility_minutes`, `declined`) and
+`threads.load_keys` (rates, `source`, `estimates`, `estimator`). The dashboard
+shows an informational banner for unpriced utility pairs (no button, nothing is
+sent). `/stats` shows requests, errors, affinity hits, spillover, fallbacks and
+measured tok/s.
 
 ## Endpoints
 
@@ -211,10 +245,13 @@ shows requests, errors, affinity hits, spillover, fallbacks and measured tok/s.
 | `GET /config` | the effective configuration, secrets reduced to `set`/`none` |
 | `GET /` | read-only dashboard, no CDN, no build step |
 | `POST /reinit` | re-resolve all host addresses (after a site change) |
+| `POST/GET/DELETE /admin/quiet` | measurement window: open, read, close (`ripple quiet`) |
+| `GET /admin/load_keys`, `POST/DELETE /admin/nodes/{name}/load_keys` | read, set or clear `pp_tps`, `tg_tps` and the measured `pp_curve` (admin key) |
 
 Every proxied response carries `X-Ripple-Host` and `X-Ripple-Reason`
 (`new_thread`, `thread`, `ephemeral`, `cold_load`, `evict_idle`, `model_pinned`,
-`fallback`).
+`fallback`, `quiet_window` — the `503` while a measurement window is open, with
+`Retry-After`).
 
 ## Configuration
 
@@ -224,12 +261,13 @@ See `config.example.yaml` (commented). Short version:
 |---|---|
 | `listen_host` / `listen_port` | address of the balancer (default `0.0.0.0:8010`) |
 | `hosts[].name` | stable identity — key for slots, affinity and logs |
-| `hosts[].node_id` | expected `GET /api/cluster/node_id`; an address alone is not an identity |
+| `hosts[].node_id` | declared cluster id from the optional `GET /api/cluster/node_id`; the machine identity is the `owner_hash` from `/admin/api/device-info` (`hosts[].identity_seen` in `/healthz`). Outside cluster mode a declared id that cannot be verified (the route answers `404` with the cluster feature off) no longer removes the host |
 | `hosts[].addresses[]` | probing order, one address is used at a time |
 | `hosts[].weight` | target share (3:2) |
 | `hosts[].models[]` | allow-list: this host may serve only these models |
 | `hosts[].api_key` | key sent upstream (`${VAR}` is expanded) |
-| `hosts[].max_inflight` | hard upper bound of concurrent requests |
+| `hosts[].max_inflight` | optional override of the admission cap; `ripple init` does not write it. Unset (`None`) follows the node's `scheduler.max_concurrent_requests` from `/admin/api/global-settings`, then the default 8 |
+| `hosts[].max_inflight_utility` | budget for embeddings and reranks alone; unset follows the `max_inflight` in effect |
 | `hosts[].max_threads` | thread slots on this host |
 | `hosts[].spill_threshold` | from how many concurrent requests the host counts as full |
 | `hosts[].hard_threshold` | oMLX `memory.hard_threshold` — the admission target |
@@ -237,7 +275,20 @@ See `config.example.yaml` (commented). Short version:
 | `affinity.header` | header carrying the session id (default `X-Session-Id`) |
 | `placement.binding_strategy` | `deficit` (default), `consistent_hash`, `least_threads` |
 | `discovery.interval_seconds` | how often models/residency are re-read |
+| `placement.quiet_file` / `placement.quiet_max_minutes` | measurement-window store (default `~/.ripple/quiet.yaml`) and its upper bound in minutes (240) |
+| `placement.curve_file` | the measured decode curve (default `~/.ripple/curve.json`) |
 | `warmup` | accepted and **inert** — RIPPLE issues no load command (FA-16 not implemented); a non-empty list warns at startup |
+
+The runtime overlay (`~/.ripple/runtime.yaml`) also carries the load keys:
+`load_keys.<host>.models.<model>.pp_tps` / `.tg_tps` and a measured prefill
+**size curve** `load_keys.<host>.models.<model>.pp_curve` — 2k / 8k / 24k / 64k
+cold prompts from `tools/prefill_bench.py` (`--push URL` posts it to
+`POST /admin/nodes/{name}/load_keys`), interpolated linearly at the thread's
+`prompt_tokens`, clamped below the smallest measured size and held constant
+above the largest (a dip repaired by a running maximum); the decision log names
+the source (`pp_source=curve`, `pp=curve`). A pair without a curve falls back to
+the scalar `pp_tps` (model level wins over node level), `placement.rebind.default_pp_tps`,
+the ledger's `cold_pp_tps` and an 8 000-token probe.
 
 ## Tests
 

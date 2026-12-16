@@ -395,3 +395,17 @@ What it adds:
   the `#tip-layer` tooltip, never in a `::after` (the table's `overflow:hidden`
   would cut it): who took the model, and how long ago. A foreign removal takes
   `--down`, a preload stays `--warn` — one was not RIPPLE's decision.
+
+## 13. Erratum 2026-12-16 — the calibration key is the machine identity (issue #284)
+
+The frozen text above (§6, §7) names `node_id` as the calibration key. Since
+issue #284 the key is the machine identity: the `owner_hash` string from
+`GET /admin/api/device-info`, carried as `HostRuntime.identity_seen`
+(`ripple/calibration.py:47-55, 160`; `ripple/calibration_api.py:127-136, 1189,
+1299`). Where §6/§7 write `nodes: dict[str, dict] # node_id -> …`,
+`samples_for(cal, node_id)` and `"node_id": "<uuid>"`, read the key/identity as
+the `owner_hash` string. The declared `node_id` and the cluster id remain
+fallbacks (`HostRuntime.calibration_key`: `identity_seen or cfg.node_id or
+node_id_seen`), and every calibration entry also stores the configured `host`
+so a changed hash is carried to the new key instead of orphaning the curve.
+Nothing else in the contract changes.

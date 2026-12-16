@@ -327,6 +327,18 @@ const timeFmt = () => {
   return f;
 };
 const clock = d => timeFmt().format(d);
+/* Die Frist eines Messfensters endet auf die Minute, nicht auf die Sekunde
+   (#283): dieselbe Locale wie `clock`, nur ohne Sekunden. Eigene Map, weil der
+   Schlüssel von `timeFmts` die Sprache allein ist. */
+const hmFmts = new Map();
+const clockHM = d => {
+  let f = hmFmts.get(lang);
+  if (!f) {
+    f = new Intl.DateTimeFormat(locale(), {hour: '2-digit', minute: '2-digit'});
+    hmFmts.set(lang, f);
+  }
+  return f.format(d);
+};
 /* `decisions[].ts` ist der Zeitpunkt, `decisions[].time` nur die fertige
    Zeichenkette des Servers; wo `ts` fehlt, bleibt sie stehen. */
 const logTime = x => (typeof x.ts === 'number' ? clock(new Date(x.ts * 1000)) : x.time);
@@ -470,6 +482,12 @@ const SRC = {
   threads_m:    '/healthz → models[].hosts[].threads',
   tps_m:        '/healthz → models[].hosts[].tg_tps',
   tps_cap:      '/config → hosts[].tg_tps (AS-6 calibration, a property of the machine)',
+  /* Der effektive Prefill-Preis und die warme Latenz (#288) — zwei Aussagen in
+     zwei Einheiten. Die Rate kommt aus den Load-Keys (Modell schlägt Knoten,
+     dieselbe Auflösung wie `cfg.load_key_rate`), die Latenz aus dem Minutenraster
+     des Ledgers. */
+  pp_price:     '/healthz → threads.load_keys.models.<model>.pp.<host> (else load_keys.pp.rates.<host>), threads.load_keys.models.<model>.pp_curve.<host>, threads.load_keys.source.<model>.pp.<host>',
+  warm_ttft:    '/healthz → threads.warm_pp.<model>.<host> (computed from the ledger minute grid, `host_stats.HostCounters.models_m`)',
   share_t:      '/healthz → threads.target_share',
   share_a:      '/healthz → threads.model_share',
   delta:        'computed from threads.model_share − target_share',
@@ -571,7 +589,7 @@ const SRC = {
   /* Die Kapazitätsspalte (#274) liest nicht das Ledger, sondern die gemessene
      Rate der Knoten — zwei Quellen in einer Zelle, deshalb nennt die Quellenzeile
      beide: oben die Kapazität, unten die gelieferte Rate des Zeitraums. */
-  load_capacity: '/healthz → models[].hosts[].tg_tps (capacity, summed over the hosts that offer the model); load.models[].completion_tokens / generation_seconds (delivered)',
+  load_capacity: '/healthz → hosts[].series[].total (tok/s now, summed over the hosts that offer the model); load.models[].completion_tokens / generation_seconds (delivered)',
   /* 7 Knoten (issue #71). Jede Zahl der Vorschau kommt aus der Antwort des
      Trockenlaufs, der dieselben zwei Aufrufe macht wie das Hinzufügen —
      deshalb steht dort der Endpunkt und nicht oMLX: was die Seite zeigt, ist
@@ -963,6 +981,21 @@ function renderBanners(h) {
   const out = [];
   if (!caps.eviction_guard) out.push(t('banner.no_guard'));
   if (!caps.identity) out.push(t('banner.no_identity'));
+  /* Das Messfenster (issue #283): `/healthz → quiet` trägt den ganzen Zustand,
+     und solange es offen ist, muss die Seite ihn sagen — am 13.12.2026 wurde
+     ein Client zwei Stunden lang abgewiesen (`quiet_refused … seconds_left=7191`)
+     und die Seite zeigte nichts. Der Countdown kommt aus `seconds_left` des
+     jeweiligen Abrufs: kein eigener Takt, keine zweite Uhr. Ein geschlossenes
+     Fenster ist keine Zeile — eine Daueranzeige „kein Fenster" wäre Lärm. */
+  const q = h.quiet;
+  if (q && q.open) {
+    out.push(t('banner.quiet', {
+      until: clockHM(new Date(q.until)),
+      left: countdownMin(q.seconds_left),
+      keys: (q.keys || []).join(', ') || '—',
+      refused: nf(q.refused || 0, 0),
+    }) + (q.reason ? ' ' + t('banner.quiet_reason', {reason: q.reason}) : ''));
+  }
   /* #218: the readiness banner is gone. A move is priced from the levels the
      fleet has or takes, so an incomplete curve is not a finding and there is
      nothing for the operator to fix — `h.migration` is not read any more. */
@@ -985,7 +1018,74 @@ function renderBanners(h) {
     out.push(t('models.foreign_load',
                {model: L.model, host: x.name, size: size, ago: ago}));
   }
-  return out.map(b => '<div class="banner">' + esc(b) + '</div>').join('');
+  /* Die Kalibrierung (issue #292): der Zustand ist der Anlass, kein Ereignis.
+     Ein (Knoten, Chat-Modell mit >= 2 Anbietern) ohne Preis ist das Angebot —
+     `/healthz → calibration` trägt es fertig, die Seite zählt nichts nach. Der
+     Werkzeugtip ist der Satz aus dem Katalog (`banner.calibration_consequence`)
+     und derselbe, den `ripple doctor` in seiner Zeile zitiert; `tokens` nennt
+     die Größe der einen Messung, damit niemand sie für ein Versehen hält. Ein
+     abgelehntes Paar kommt nicht mehr in `pairs` an — die Ablehnung ist
+     protokolliert (`declined`), der Preis fehlt weiter und `doctor` sagt es. */
+  const cal = h.calibration;
+  const calPairs = (cal && cal.pairs) || [];
+  const extra = calPairs.length ? calibrationBanner(cal, calPairs) : '';
+  /* Die Nutzmodell-Raten (issue #300): ein Embedding oder Reranker auf zwei
+     Anbietern ohne pp-Preis. Die Tour besucht ihn nie, also fällt sein Anteil
+     auf die Gewichte zurück, bis der Schätzer genug kalte Minuten gesehen hat.
+     Eine Auskunft, keine Handlung — kein Knopf, kein Ablehnen. */
+  const utilPairs = (cal && cal.utility) || [];
+  const utilExtra = utilPairs.length ? utilityBanner(cal, utilPairs) : '';
+  return out.map(b => '<div class="banner">' + esc(b) + '</div>').join('') +
+    extra + utilExtra;
+}
+
+/* Ein Banner mit einer Handlung, deshalb eigenes Markup und nicht durch `esc`:
+   der Text kommt aus dem Katalog, die Knöpfe aus dem Zustand. `title` ist der
+   Folgensatz, den der Betreiber sonst nirgends liest. */
+function calibrationBanner(cal, pairs) {
+  const named = pairs.map(p => p.host + ':' + p.model).join(', ');
+  const tokens = isNum(cal.tokens) ? nf(cal.tokens, 0) : '16 000';
+  const tip = t('banner.calibration_consequence');
+  const keyed = !!adminKey();
+  const buttons = pairs.map(p =>
+    '<button class="banner-action" type="button"' +
+    (keyed ? ' onclick="declineCalibration(' + esc(jsString(p.host)) + ',' +
+             esc(jsString(p.model)) + ')"' : ' disabled title="' + esc(keyHelp()) + '"') +
+    '>' + esc(t('banner.calibration_decline', {pair: p.host + ':' + p.model})) +
+    '</button>').join('');
+  return '<div class="banner banner-calibration" title="' + esc(tip) + '">' +
+    '<span>' + esc(t('banner.calibration', {pairs: named, tokens: tokens})) + '</span>' +
+    buttons + '</div>';
+}
+
+/* Ein Hinweis ohne Handlung (issue #300): die Nutzmodell-Raten fehlen, und
+   niemand wird sie per Tour messen. Der Text nennt die Paare und die Minuten,
+   die der Schätzer noch braucht; `utility_minutes` kommt aus `/healthz`. */
+function utilityBanner(cal, pairs) {
+  const named = pairs.map(p => p.host + ':' + p.model).join(', ');
+  const minutes = isNum(cal.utility_minutes) ? nf(cal.utility_minutes, 0) : '5';
+  return '<div class="banner banner-utility">' +
+    '<span>' + esc(t('banner.utility_rates', {pairs: named, minutes: minutes})) +
+    '</span></div>';
+}
+
+/* `'M5'` als JS-Literal, ohne die Anführungszeichen zu erfinden: `JSON.stringify`
+   ist der eine Ort, der Escaping richtig macht. */
+function jsString(value) {
+  return JSON.stringify(String(value === null || value === undefined ? '' : value));
+}
+
+/* Die Ablehnung (issue #292): ein POST, dann der nächste Tick. Kein lokaler
+   Zustand — der Banner verschwindet, weil `/healthz → calibration.pairs` das
+   Paar nicht mehr nennt, nicht weil die Seite ihn ausblendet. */
+async function declineCalibration(host, model) {
+  if (!adminKey()) return;
+  try {
+    await adminApi('POST', '/admin/calibration/decline', {host: host, model: model});
+  } catch (e) {
+    return;                       /* der Banner bleibt stehen: nichts wurde notiert */
+  }
+  tick();
 }
 
 /* The calibrated capability per node (#30): `tg_tps` from config.yaml, the
@@ -1542,6 +1642,58 @@ function memBar(h) {
       </div>`;
 }
 
+/* ── Die Maschine (Issue hw-card) ─────────────────────────────────────────────── */
+/* Was für ein Rechner der Knoten ist: Chip und Variante („M5 Ultra"), GPU-Kerne,
+   Arbeitsspeicher und die Laderate, die der Knoten selbst gemessen hat
+   (`load_seconds_per_gb_estimate`, als GB/s = 1 ÷ Wert).
+
+   Eine Zeile unter dem Kartenkopf, keine neue Zelle: das Raster der Karte
+   bleibt, wie es ist. Fehlt ein Wert — eine ältere oMLX ohne
+   `/admin/api/device-info`, ein fremdes Backend, ein Timeout —, steht dort ein
+   Strich. `nf()` liefert ihn für `null` von selbst; eine 0 wäre eine Messung,
+   die niemand gemacht hat.
+
+   Die `node_id` steht sichtbar davor, weil der Name den Knoten nicht
+   identifiziert: alpha wurde als Klon von beta geboren und heisst im Netz
+   weiter `MacStudio-von-the operator.local` — zwei Karten können denselben Namen
+   tragen. Acht Zeichen genügen zum Unterscheiden, der volle Wert steht im Tip. */
+function hwLine(x) {
+  const hw = x.hardware || {};
+  const id = x.node_id ? String(x.node_id) : '';
+  const idTip = t('fleet.hw_id_tip') + (id ? '\n' + id : '') +
+    '\n' + t('common.source') + ': /healthz → hosts[].node_id';
+  const tip = t('fleet.hw_tip') + '\n' + t('common.source') +
+    ': /healthz → hosts[].hardware';
+  /* The cache is a property of the machine, not of the model (issue #286):
+     `Cache 15 GB` when the node says it is on and names the hot size,
+     `Cache off` only when the node really said `enabled: false`, and `—` when
+     the cache block is absent — "unknown" is never read as "off". */
+  const cache = hw.cache || null;
+  const cacheText = (cache && cache.enabled === false) ? t('fleet.hw_cache_off')
+    : ((cache && cache.hot_cache_max_size_gb !== null
+        && cache.hot_cache_max_size_gb !== undefined)
+        ? t('fleet.hw_cache', {v: nf(cache.hot_cache_max_size_gb)}) : '—');
+  const cacheTipParts = [t('fleet.hw_cache_tip')];
+  if (cache) {
+    cacheTipParts.push(t('fleet.hw_cache_ssd', {
+      size: nf(cache.ssd_cache_max_size_gb),
+      dir: cache.ssd_cache_dir || '—',
+    }));
+  }
+  cacheTipParts.push(t('common.source') + ': /healthz → hosts[].hardware.cache');
+  const cacheTip = cacheTipParts.join('\n');
+  return '<div class="host-hw tip" data-tip="' + esc(tip) + '">' +
+    '<span class="hw-id tip num" data-tip="' + esc(idTip) + '">' +
+      esc(id ? id.slice(0, 8) : '—') + '</span>' +
+    '<span>' + esc(t('fleet.hw_chip')) + ' ' +
+      (hw.chip_name ? esc(hw.chip_name) : '—') + '</span>' +
+    '<span class="num">' + esc(t('fleet.hw_gpu', {v: nf(hw.gpu_cores)})) + '</span>' +
+    '<span class="num">' + esc(t('fleet.hw_ram', {v: nf(hw.memory_gb)})) + '</span>' +
+    '<span class="num">' + esc(t('fleet.hw_rate', {v: nf(hw.load_rate_gbs, 1)})) + '</span>' +
+    '<span class="num tip" data-tip="' + esc(cacheTip) + '">' + esc(cacheText) + '</span>' +
+    '</div>';
+}
+
 /* Welche Modelle sind auf diesem Knoten gesperrt **und** geladen? Das ist genau
    die Prüfung, mit der `ripple/calibration_api.py` einen Kalibrierlauf ablehnt
    (`host.locked_loaded()`), und die Seite hat sie längst: `models[].hosts[].lock`
@@ -1994,6 +2146,7 @@ function renderFleet(h) {
           ${calButton(x, h)}
         </div>
       </div>
+      ${hwLine(x)}
       ${memBar(x)}
       ${loadingLine(x)}
       ${preloadLine(x)}
@@ -2180,7 +2333,81 @@ function goneTip(x) {
   return x && x.evicted_by ? t('models.evicted_by', {model: x.evicted_by}) : null;
 }
 
-function modelRows(m, order, keyed, alias) {
+/* ── Prefill-Preis und warme Latenz je (Modell, Knoten) — issue #288 ──────── */
+/* Die Zelle trägt **zwei** Aussagen in **zwei** Einheiten, und sie werden nie
+   eine: den Preis eines Prefills (tok/s, kalt gemessen) und die Latenz, die der
+   Prefix-Cache kauft (Sekunden bis zum ersten Token). Eine Rate aus einer warmen
+   Minute wäre keine Kapazität: gemessen am 14.12.2026 auf M5 sind 4 540 Token in
+   0,11 s „41 000 tok/s", und die zwei nicht gecachten Token darin „18 tok/s" —
+   beides Overhead. Deshalb steht dort eine Zeit und sonst nichts.
+
+   Vier Zustände, ohne Hover unterscheidbar, weil sie vier verschiedene
+   Behauptungen sind:
+     calibration → `PP 4 543 tok/s · kalibriert`      (eine kalte 16k-Messung)
+     estimated   → `PP kalt 3 677 tok/s · gemessen`   (p90 über kalte Minuten)
+     operator    → `PP 4 000 tok/s · gesetzt`         (von Hand oder aus config.yaml)
+     sonst       → `—` und der Grund im Tooltip       (kein kalter Sample)
+
+   Gelesen wird die Auflösung des Routers: die Modellrate schlägt die des Knotens
+   (`cfg.load_key_rate`), und die **Herkunft kommt aus derselben Ebene** wie die
+   Zahl — sonst behauptete eine Rate die Quelle der anderen. Ein von Hand
+   gesetzter Preis ist keine Messung, aber er **ist** ein Preis: er stand bis
+   #293 als `—` da, demselben Zeichen wie „es gibt keinen Preis", während der
+   eigene Tooltip die Zahl nannte. Vier Herkünfte, vier Wörter — das Wort sagt
+   die Herkunft, der Tooltip die Zahl und dass sie die konfigurierte ist. */
+
+/* Der Zustand eines Paares: `calibrated` | `measured` | `operator` | `none`.
+   `curve` trägt die gemessene Prefill-Größenkurve, wenn es eine gibt (#290):
+   die Zelle bleibt, was `ppPair` vorher sagte, der Tooltip nennt sie. */
+function ppPair(keys, model, host) {
+  if (!keys) return {state: 'none', rate: null, source: null, curve: null};
+  const curves = keys.models && keys.models[model] && keys.models[model].pp_curve;
+  const curve = curves && curves[host] && typeof curves[host] === 'object'
+    ? curves[host] : null;
+  const own = keys.models && keys.models[model] && keys.models[model].pp;
+  const node = keys.pp && keys.pp.rates;
+  const modelRate = own && isNum(own[host]) ? own[host] : null;
+  const nodeRate = node && isNum(node[host]) ? node[host] : null;
+  const rate = modelRate !== null ? modelRate : nodeRate;
+  if (rate === null) return {state: 'none', rate: null, source: null, curve};
+  const src = keys.source || {};
+  const table = modelRate !== null ? (src[model] && src[model].pp)
+                                   : (src['*'] && src['*'].pp);
+  const source = (table && table[host]) || null;
+  const state = source === 'calibration' ? 'calibrated'
+              : source === 'estimated' ? 'measured' : 'operator';
+  return {state, rate, source, curve};
+}
+
+/* Der Tooltip des Preises: was gemessen wurde, und wo die Zahl herkommt. */
+function ppTip(keys, model, host, pp) {
+  const est = keys && keys.estimates && keys.estimates[model]
+    && keys.estimates[model][host] && keys.estimates[model][host].pp;
+  let line;
+  if (pp.curve) {
+    line = t('models.pp_tip_curve');
+  } else if (pp.state === 'calibrated') {
+    line = t('models.pp_tip_calibrated');
+  } else if (pp.state === 'measured') {
+    line = t('models.pp_tip_measured',
+             {minutes: nf(est && isNum(est.minutes) ? est.minutes : null)});
+  } else if (pp.state === 'operator') {
+    line = t('models.pp_tip_operator', {v: nf(pp.rate, 0)});
+  } else {
+    line = t('models.pp_tip_none');
+  }
+  return line + '\n' + tipText('pp_price');
+}
+
+/* Der Tooltip der Latenz: der Median, die Minuten, die er trägt, und der Anteil,
+   den der Cache gehalten hat — dieselbe Auswahl von Minuten, keine zweite. */
+function ttftTip(w) {
+  if (!w) return t('models.ttft_tip_none') + '\n' + tipText('warm_ttft');
+  return t('models.ttft_tip', {n: nf(w.minutes), cached: nf(w.cached),
+                               prompt: nf(w.prompt)}) + '\n' + tipText('warm_ttft');
+}
+
+function modelRows(m, order, keyed, alias, keys, warm) {
   /* A cluster is one logical node (issue #194): if a payload lists one of its
      member addresses as a host of the model, that row belongs to the cluster's
      row. Two rows for one deployment would read as two nodes serving the same
@@ -2319,6 +2546,25 @@ function modelRows(m, order, keyed, alias) {
        Die Modellzelle trägt keinen Bezeichner: sie **ist** der Blockkopf. */
     out += '<td class="num dtps" data-label="tok/s"><span class="tip" data-tip="' + esc(tip) + '">' +
            (measured ? nf(x.tg_tps, 1) : '—') + '</span></td>';
+    /* Preis und warme Latenz des Paares (#288), zwei Zeilen in einer Zelle: die
+       Einheiten sind zwei, die Aussage ist eine Zeile je Einheit. Die Zelle ist
+       `nowrap` wie jede Zahlenspalte — was nicht hineinpasst, wird gemessen und
+       die Spalte verbreitert, nicht das Wort gekürzt. */
+    const pp = ppPair(keys, m.id, x.host);
+    const warmPair = warm && warm[m.id] ? warm[m.id][x.host] : null;
+    const ppText = pp.state === 'calibrated'
+      ? t('models.pp_calibrated', {v: nf(pp.rate, 0)})
+      : pp.state === 'measured'
+        ? t('models.pp_measured', {v: nf(pp.rate, 0)})
+        : pp.state === 'operator'
+          ? t('models.pp_operator', {v: nf(pp.rate, 0)})
+          : '—';
+    out += '<td class="num dpp" data-label="' + esc(t('models.th_pp')) + '">' +
+           '<span class="tip pp-line" data-tip="' + esc(ppTip(keys, m.id, x.host, pp)) + '">' +
+             esc(ppText) + '</span>' +
+           '<span class="tip pp-line" data-tip="' + esc(ttftTip(warmPair)) + '">' +
+             esc(warmPair ? t('models.ttft_warm', {v: nf(warmPair.ttft_s, 2)})
+                          : t('models.ttft_none')) + '</span></td>';
     out += '<td class="num" data-label="' + esc(t('models.th_req')) + '">' +
            T('running', nf(x.inflight)) + '</td>';
     out += '<td class="num" data-label="' + esc(t('models.th_threads')) + '">' +
@@ -2591,16 +2837,23 @@ function renderModels(h) {
     }
   }
 
-  let rows = loaded.map(m => modelRows(m, order, keyed, alias)).join('');
+  /* Die zwei Blöcke, aus denen die Prefill-Zelle liest (#288): die effektive
+     Rate samt Herkunft, und die warme Latenz je Paar. Beide sind optional —
+     ein Server vor diesem Schritt trägt sie nicht, und dann sagt die Zelle
+     `—` mit dem Grund, statt zu raten. */
+  const keys = (h.threads && h.threads.load_keys) || null;
+  const warm = (h.threads && h.threads.warm_pp) || null;
+
+  let rows = loaded.map(m => modelRows(m, order, keyed, alias, keys, warm)).join('');
   if (dim.length) {
     const label = dim.length === 1 ? t('models.count_one', {n: nf(dim.length)})
                                    : t('models.count_many', {n: nf(dim.length)});
     rows += '<tr class="divider-row toggle" data-toggle="dim" ' +
             'title="' + esc(t('models.dim_tip')) + '">' +
-            '<td colspan="8"><span class="tw" aria-hidden="true">' +
+            '<td colspan="9"><span class="tw" aria-hidden="true">' +
             (showDim ? '▾' : '▸') + '</span> ' +
             esc(t('models.dim')) + ' · ' + T('not_loaded', esc(label)) + '</td></tr>';
-    if (showDim) rows += dim.map(m => modelRows(m, order, keyed, alias)).join('');
+    if (showDim) rows += dim.map(m => modelRows(m, order, keyed, alias, keys, warm)).join('');
   }
 
   /* Ohne Schlüssel ist jedes Feld aus; der Satz darüber sagt warum, statt dass
@@ -2608,7 +2861,7 @@ function renderModels(h) {
   const why = keyed ? ''
     : '<div class="pol-why">' + esc(keyHelp()) + '</div>';
 
-  /* Acht Spalten in einem festen Raster. Die Knotenspalte trägt seit #11
+  /* Neun Spalten in einem festen Raster. Die Knotenspalte trägt seit #11
      zusätzlich das Policy-Auswahlfeld — und seit #257 dessen vier Zustände, von
      denen „nicht zugelassen" in jeder Sprache das längste Wort ist. Gemessen
      am 12.12.2026 im Browser über alle sechzehn Kataloge (Select mit `width:
@@ -2622,14 +2875,22 @@ function renderModels(h) {
      Den Platz gibt die Spalte „geladen": ihr Kopf braucht im längsten Katalog
      56 px (Griechisch „φορτωμένο"), ihre Zelle höchstens 28 (eine Zahl oder ein
      Punkt), also reichen 80 statt 108. Der Rest (20 px) kommt aus der
-     Modellspalte, die `auto` ist und den Rest ohnehin teilt. */
+     Modellspalte, die `auto` ist und den Rest ohnehin teilt.
+
+     Die neunte Spalte (Prefill-Preis und warme Latenz, #288) ist 186 px breit,
+     weil sie zwei einzeilige Sätze trägt — `PP 4.543 tok/s · kalibriert` und
+     `TTFT warm 0,80 s` — und keine Zahlenspalte umbrechen darf. Gemessen im
+     Browser bei 1440 px: Deutsch braucht 156 px, Englisch 161 (die längere
+     Form von „calibrated"), die Zelle gibt 186 - 16 = 170. Vorher standen hier
+     172, und die englische Zeile lief 5 px über (`scrollWidth 161` gegen
+     `clientWidth 156`). */
   return `
     ${why}
     <table>
       <colgroup>
         <col style="width:auto"><col style="width:156px"><col style="width:80px">
-        <col style="width:104px"><col style="width:96px"><col style="width:100px">
-        <col style="width:122px"><col style="width:102px">
+        <col style="width:104px"><col style="width:186px"><col style="width:96px">
+        <col style="width:100px"><col style="width:122px"><col style="width:102px">
       </colgroup>
       <thead>
         <tr>
@@ -2637,6 +2898,7 @@ function renderModels(h) {
           <th><span class="th-main">${esc(t('models.th_node'))}</span><span class="th-sub">${esc(t('models.th_node_sub'))}</span></th>
           <th class="num"><span class="th-main">${T('loaded', esc(t('models.th_loaded')))}</span><span class="th-sub">${esc(t('models.th_loaded_sub'))}</span></th>
           <th class="num"><span class="th-main">${T('tps_m', 'tok/s')}</span><span class="th-sub">${esc(t('models.th_tps_sub'))}</span></th>
+          <th class="num"><span class="th-main">${esc(t('models.th_pp'))}</span><span class="th-sub">${esc(t('models.th_pp_sub'))}</span></th>
           <th class="num"><span class="th-main">${T('running', esc(t('models.th_req')))}</span><span class="th-sub">${esc(t('models.th_req_sub'))}</span></th>
           <th class="num"><span class="th-main">${T('threads_m', esc(t('models.th_threads')))}</span><span class="th-sub">${esc(t('models.th_threads_sub'))}</span></th>
           <th class="num"><span class="th-main">${esc(t('models.th_size'))}</span><span class="th-sub">${esc(t('models.th_size_sub'))}</span></th>
@@ -2810,6 +3072,45 @@ function distNote(key, work, wantWork) {
   if (wantWork) return {id: 'dist.note_no_work', vars: {}};
   return {id: 'dist.note_requests_key', vars: {}};
 }
+
+/* Die Währung, in der **Ziel und Abweichung** eines Modellblocks stehen.
+   Ein Embedding- oder Rerank-Modell ist reine Prefill-Arbeit, ein Chat-Modell
+   Decode-Arbeit. `m.currency` kommt aus `/healthz → models[].currency`; der
+   Rückfall auf den Modelltyp hält eine ältere Antwort (und den Mockup) lesbar —
+   dieselbe Regel wie `distKey` daneben.
+
+   Seit #287 trägt nur noch `tg` ein Ziel: ein Prefill wird gegen **keinen**
+   Anteil platziert, also gibt es keinen Prefill-Anteil, gegen den man messen
+   könnte (die Prefill-Spalte war auf beiden Knoten dauerhaft leer, weil
+   `hosts[].target_share_pp` nur existiert, wenn jemand `hosts[].pp_tps` von
+   Hand setzt). Ein Prefill-Modell steht deshalb wieder auf dem
+   Gewichtsquotienten — nicht auf einer erfundenen Ersatzgröße. Die
+   Prefill-Raten je Modell und Knoten stehen im Modell-Tab, wo die Raten sind. */
+const distCurrency = m => (m && (m.currency === 'pp' || m.currency === 'tg'))
+  ? m.currency : (isUtilityModel(m) ? 'pp' : 'tg');
+
+/* Die Zieltafel des **einen** Schlüssels, den dieser Block noch spricht:
+   `threads.target_share_tg` (issue #287). Fehlt sie — ein Server von vor #277
+   oder ein Modell ohne Decode-Schlüssel —, gilt `threads.target_share`, also
+   genau der Gewichtsquotient, den der Block vorher zeigte. Ohne Kalibrierung
+   sind die beiden Tafeln ohnehin derselbe Quotient; der Server rechnet den
+   Rückfall, nicht die Seite, damit Zelle und Platzierung nie zwei Meinungen
+   haben. */
+const distTargets = (th, keyed) => keyed && th.target_share_tg
+  && typeof th.target_share_tg === 'object'
+  ? th.target_share_tg : (th.target_share || {});
+
+/* Was die Zielspalte *ist*. `keyed` sagt, ob die Zahl aus dem Decode-Schlüssel
+   kommt — dann trägt die Spalte seinen Namen (`decode share`); sonst bleibt die
+   alte Unterschrift (`node weight`) stehen, denn dann ist sie der
+   Gewichtsquotient. Die Zahl selbst kommt aus der Zeile
+   (`models[].hosts[].target_share`), nicht aus einer zweiten Rechnung hier. */
+const distTargetLabel = keyed => keyed
+  ? 'dist.th_target_tg' : 'dist.th_target_sub';
+
+/* Der Pfad, aus dem die Zielspalte kommt — für den Tooltip der Abweichung. */
+const distTargetSource = keyed => keyed
+  ? 'models[].hosts[].target_share (tg)' : 'threads.target_share';
 
 /* Die zuletzt gelesene `/config`-Sicht (#202). `render()` reicht sie an
    `renderDist` durch; der Rückfall hier ist für den direkten Aufruf (der
@@ -3023,6 +3324,18 @@ function renderDist(h, s, c) {
     const reqTotal = m.hosts.reduce((a, x) => a + reqOf(m, x.host), 0);
     const workTotal = m.hosts.reduce((a, x) => a + workOf(m, x.host), 0);
     const key = distKey(m, workTotal, wantWork);
+    /* Ziel und Abweichung in der Währung **dieses Modells** (#277, seit #287 nur
+       noch Decode). Ein Chat-Modell wird nach dem Decode-Anteil platziert, also
+       misst sein Block gegen diesen Anteil; ein Embedding-Modell läuft in reinem
+       Prefill, und dafür gibt es **keinen** Anteil, gegen den platziert würde —
+       es steht deshalb auf dem Gewichtsquotienten (`node weight`). `keyed`
+       heißt: dieses Modell hat einen Decode-Schlüssel **und** mindestens eine
+       Knotenzeile trägt seinen gemessenen Zielanteil. */
+    const keyed = distCurrency(m) === 'tg'
+      && (m.hosts || []).some(x => isNum(x.target_share));
+    const tgtTable = distTargets(th, keyed);
+    const targetLabel = t(distTargetLabel(keyed));
+    const targetSource = distTargetSource(keyed);
     /* Ohne belegten Slot gibt es keinen Ist-Anteil: 0 / 0 ist keine Messung,
        sondern eine Division durch null. Dann steht hier der Satz, der das sagt,
        statt „Ist 100,0 %“ und „Ist 0,0 %“. Die Zeilen bleiben trotzdem stehen —
@@ -3037,7 +3350,13 @@ function renderDist(h, s, c) {
     const rows = m.hosts.filter(x => x.dispatch !== false ||
         (x.threads || 0) > 0 || reqOf(m, x.host) > 0)
       .sort((a, b) => (order.get(a.host) ?? 9) - (order.get(b.host) ?? 9)).map(x => {
-      const tShare = (th.target_share || {})[x.host] ?? 0;
+      /* Das Ziel dieser Zeile (#287): der gemessene Zielanteil **nur** bei einem
+         Decode-Modell. Ein Prefill-Modell trägt in `x.target_share` seinen
+         Prefill-Anteil — genau die Zahl, die hier verschwunden ist —, also wird
+         sie für dieses Modell nicht gelesen; es steht auf dem
+         Gewichtsquotienten wie vor #277. */
+      const tShare = keyed && isNum(x.target_share) ? x.target_share
+        : tgtTable[x.host] ?? (th.target_share || {})[x.host] ?? 0;
       /* Der Ist-Anteil dieses **Modells** (#238). Der Slot gehört dem Knoten,
          aber die Frage des Blocks ist, wie dieses Modell verteilt ist — vorher
          stand hier der Anteil der ganzen Flotte, und ein Modell mit 2:0 las
@@ -3053,7 +3372,8 @@ function renderDist(h, s, c) {
          Slot-Anteil des Servers, bei `requests` aus diesem Knoten geteilt
          durch alle Anfragen des Modells im Fenster, bei `work` aus den Token
          dieses Knotens geteilt durch die Token des Modells (D5b). Das Ziel
-         bleibt in allen Fällen `target_share` — der Quotient der Gewichte. */
+         steht in `tShare` — der Zielanteil des Schlüssels oder, wo es keinen
+         gibt, der Quotient der Gewichte. */
       const share = key === 'requests'
         ? (reqTotal > 0 ? reqs / reqTotal : 0)
         : key === 'work'
@@ -3087,11 +3407,11 @@ function renderDist(h, s, c) {
           : tipText('share_a');
       const deltaTip = key === 'requests'
         ? t('dist.note_requests_key') + '  ' + t('common.source') +
-          ': hosts[].requests_by_model − threads.target_share'
+          ': hosts[].requests_by_model − ' + targetSource
         : key === 'work'
           ? t('dist.note_work_key', {n: nf(workTotal)}) + '  ' +
             t('common.source') +
-            ': hosts[].work_by_model − threads.target_share'
+            ': hosts[].work_by_model − ' + targetSource
           : tipText('delta');
       const actual = hasShare
         ? '<span class="tip flip" data-tip="' + esc(actualTip) + '">' + pct(share) + '</span>'
@@ -3176,7 +3496,7 @@ function renderDist(h, s, c) {
           <span class="dc num tip ctx" data-tip="${esc(reqTip)}"><b>${esc(t('dist.th_req'))}</b><span class="key">${esc(t('dist.th_req_sub', {n: nf(win)}))}</span></span>
           <span class="dc-band" aria-hidden="true"></span>
           <span class="dc-group">
-            <span class="dc num bal"><b>${esc(t('dist.th_target'))}</b><span class="key">${esc(t('dist.th_target_sub'))}</span></span>
+            <span class="dc num bal"><b>${esc(t('dist.th_target'))}</b><span class="key">${esc(targetLabel)}</span></span>
             <span class="dc num bal"><b>${esc(actualHead(key))}</b><span class="key">%</span></span>
             <span class="dc num bal"><b>${esc(t('dist.th_delta'))}</b><span class="key">${esc(t('dist.th_delta_sub'))}</span></span>
           </span>
@@ -3820,22 +4140,26 @@ function renderLoad(h) {
       });
     });
   }
-  /* Die Rate dieser Spalte ist seit #274 die **Kapazität des Clusters für
-     dieses Modell**: die Summe der gemessenen Decode-Raten (`tg_tps`) der
-     Knoten, die es anbieten, aus `models[].hosts[]` desselben /healthz. Was
-     hier stand, war der Quotient `Σ completion_tokens / Σ generation_seconds`
-     aus `load.models[]` — die durchschnittliche Geschwindigkeit **eines
-     Streams**. Live zeigte die Spalte 47,3 für DeepSeek, während die Karten
-     der beiden Knoten 76,3 und 26,3 meldeten: 47,3 ist eine Aussage über einen
-     Stream, nicht darüber, was der Cluster für das Modell kann. Die Betreiber-
-     frage („wie viel kann ich von diesem Modell gleichzeitig erwarten") war
-     damit falsch beantwortet.
+  /* Die Rate dieser Spalte ist die **Kapazität des Clusters für dieses
+     Modell** (seit #309 so gemessen): die Summe der Raten `tok/s now`, die die
+     Verteilung für die Knoten druckt, die es anbieten — `hosts[].series[].total`
+     im neuesten Bucket mit einer Zahl, gelesen über `modelRates()`, damit Zelle
+     und Verteilungszeile nie zwei Zahlen für denselben Bucket zeigen.
+
+     Bis #309 stand hier die Summe der `tg_tps` je Knoten: die per-Request-
+     Decode-Rate-EMA (alpha 0,3), also „ein Stream pro Knoten, addiert". Live
+     las die Zelle 58,1, während die beiden Karten 83,4 (n = 3) und 61,6
+     (n = 2) meldeten — der Cluster lieferte ≈145 tok/s für das Modell. `tg_tps`
+     bleibt, wo es hingehört (die Zelle `tok/s` am Modell und `÷ n` in der
+     Verteilung): die Rate eines Threads auf einem Knoten, gut zur Kalibrierung,
+     keine Kapazitätsmarke.
 
      Eine `null`-Rate ist **unbekannt, nicht 0**: der Knoten hat für dieses
-     Modell noch nichts gemessen (kalter Knoten, frisch geladen, Embedding).
-     Sie geht nicht in die Summe ein, und wenn kein Knoten gemessen hat, steht
-     `—` in der Zelle — nie `0`. Dieselbe Regel wie überall in dieser Tabelle:
-     abwesend, nicht null.
+     Modell in diesem Bucket nichts gemessen (kalter Knoten, frisch geladen,
+     Embedding). Sie geht nicht in die Summe ein, und wenn kein Knoten gemessen
+     hat, steht `—` in der Zelle — nie `0`. Ein Knoten mit n = 0 trägt dagegen
+     `0.0` bei; die Verteilung druckt dort ebenfalls eine gemessene Null.
+     Dieselbe Regel wie überall in dieser Tabelle: abwesend, nicht null.
 
      Die gelieferte Rate geht nicht verloren, sie wandert in den Tooltip: was
      der Cluster kann und was er im Zeitraum tatsächlich geliefert hat, sind
@@ -3845,18 +4169,22 @@ function renderLoad(h) {
   const modelRows = Array.from(byModel.values()).sort((a, b) =>
     (b.tokens - a.tokens) || (b.requests - a.requests) ||
     (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  /* Die Kapazität eines Modells: `null`, wenn kein Knoten eine Rate gemessen
-     hat — sonst die Summe und die Beiträge je Knoten, damit der Tooltip sie
-     einzeln nennen kann. `typeof … === 'number'` und nicht `Number(x)`: `Number(null)`
-     ist `0` und würde aus „unbekannt" eine gemessene Null machen. */
+  /* Die Kapazität eines Modells: `null`, wenn kein Knoten im aktuellen Bucket
+     eine Rate gemessen hat — sonst die Summe und die Beiträge je Knoten, damit
+     der Tooltip sie einzeln nennen kann. Gelesen wird `hosts[].series[].total`
+     über `modelRates()` — genau die Zahl, die die Verteilungszeile als
+     `tok/s now` druckt, kein zweiter Leseweg. `isNum` und nicht `Number(x)`:
+     `Number(null)` ist `0` und würde aus „unbekannt" eine gemessene Null
+     machen. */
   const capacityOf = id => {
     const entry = id ? ((h && h.models) || []).find(m => m && m.id === id) : null;
     if (!entry) return null;
+    const byName = hostsByName(h);
     let sum = 0;
     const parts = [];
     (entry.hosts || []).forEach(x => {
-      const rate = (x && typeof x.tg_tps === 'number' && isFinite(x.tg_tps))
-        ? x.tg_tps : null;
+      const rates = modelRates(byName.get(x && x.host), id);
+      const rate = rates && isNum(rates.total) ? rates.total : null;
       if (rate === null) return;             // unbekannt, nicht 0
       sum += rate;
       parts.push(x.host + ' ' + nf(rate, 1));
@@ -4591,12 +4919,18 @@ function paramsTableLive(c, overrides, editable, nullable) {
       add(host.name, label, value, Object.assign({host: host}, opts || {}));
     row(t('params.weight'), fmtNum(host.weight) + ' → ' + pctP(host.share),
         {path: hp + 'weight', kind: 'num', raw: host.weight});
+    /* The cap is an **override** now (issue omlx-limits): `null` here means the
+       file does not name one and the node's own `scheduler.max_concurrent_requests`
+       decides — `fmtNum(null)` prints `—`, and the fleet card above shows the
+       number in effect (`/healthz → hosts[].max_inflight`). The cell says nothing
+       about the node because this table is the declaration, not the state. */
     row(t('params.max'), fmtNum(host.max_inflight) + ' / ' + fmtNum(host.max_threads),
         {path: hp + 'max_inflight', why: restart});
     /* The utility budget has a row of its own (issue #193): it is a second
        admission cap, not a detail of the first, and `/config` sends the number
-       in effect (never null), so the cell needs no "follows max_inflight"
-       wording. Restart-bound like the cap it belongs to. */
+       in effect, so the cell needs no "follows max_inflight" wording — `—` only
+       when the file names neither budget, which the node then answers.
+       Restart-bound like the cap it belongs to. */
     row(t('params.max_utility'), fmtNum(host.max_inflight_utility),
         {path: hp + 'max_inflight_utility', why: restart});
     row(t('params.spill'), fmtNum(host.spill_threshold),

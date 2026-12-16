@@ -1480,3 +1480,116 @@ def test_series_entry_refuses_a_held_array_of_another_length() -> None:
     """A ragged mark would be attributed to the wrong bucket — refuse it."""
     with pytest.raises(ValueError):
         series_entry("m", [1, 2], [30.0, 31.0], held=[True])
+
+
+# ---------------------------------------------------------------------------
+# 10. The cache is a property of the machine (issue #286)
+# ---------------------------------------------------------------------------
+CACHE = {"enabled": True, "hot_cache_max_size": "15GB",
+         "ssd_cache_dir": "/Volumes/CACHE/.omlx/cache",
+         "ssd_cache_max_size": "133GB"}
+
+
+def _settings_with_cache(**cache) -> dict:
+    """A `global-settings` body with the `cache` block beside the scheduler."""
+    return {"scheduler": {"max_concurrent_requests": 8, "embedding_batch_size": 32},
+            "cache": dict(CACHE, **cache)}
+
+
+async def test_the_cache_block_lands_on_the_host_and_in_healthz(
+        stub_factory, ripple_factory):
+    """`global-settings → cache` becomes `/healthz → hosts[].hardware.cache`.
+
+    The sizes arrive as strings ("15GB", "133GB") and are published as GB
+    numbers; the cache rides the same tick as the scheduler limits.
+    """
+    a = stub_factory(models=[stub_model_loaded("m1")])
+    a.state.global_settings = _settings_with_cache()
+    harness = await ripple_factory(_one_host(a))
+    host = harness.host("A")
+
+    assert host.cache is not None
+    assert host.cache.enabled is True
+    assert host.cache.hot_cache_max_size_gb == 15.0
+    assert host.cache.ssd_cache_max_size_gb == 133.0
+    assert host.cache.ssd_cache_dir == "/Volumes/CACHE/.omlx/cache"
+
+    row = host_row(await harness.healthz(), "A")["hardware"]["cache"]
+    assert row == {"enabled": True, "hot_cache_max_size_gb": 15.0,
+                   "ssd_cache_max_size_gb": 133.0,
+                   "ssd_cache_dir": "/Volumes/CACHE/.omlx/cache"}
+
+
+async def test_a_node_without_a_cache_block_reports_null_not_false(
+        stub_factory, ripple_factory):
+    """An absent `cache` block is `null` in the payload, never `false`.
+
+    "off" and "unknown" are different statements: the dashboard prints `—` for
+    unknown and `Cache off` only when the node really said `enabled: false`.
+    """
+    a = stub_factory(models=[stub_model_loaded("m1")])
+    # The stub's default `global_settings` carries `scheduler` only.
+    harness = await ripple_factory(_one_host(a))
+    host = harness.host("A")
+
+    assert host.cache is None
+    row = host_row(await harness.healthz(), "A")["hardware"]
+    assert row["cache"] is None
+
+
+async def test_a_cache_block_without_enabled_stays_unknown_not_off(
+        stub_factory, ripple_factory):
+    """A missing `enabled` field is `None`, never read as `False`."""
+    a = stub_factory(models=[stub_model_loaded("m1")])
+    a.state.global_settings = {
+        "scheduler": {"max_concurrent_requests": 8, "embedding_batch_size": 32},
+        "cache": {"hot_cache_max_size": "15GB", "ssd_cache_max_size": "133GB"},
+    }
+    harness = await ripple_factory(_one_host(a))
+    host = harness.host("A")
+
+    assert host.cache is not None
+    assert host.cache.enabled is None
+    assert host.cache.hot_cache_max_size_gb == 15.0
+    row = host_row(await harness.healthz(), "A")["hardware"]["cache"]
+    assert row["enabled"] is None
+    assert row["hot_cache_max_size_gb"] == 15.0
+
+
+async def test_a_cache_change_applies_on_the_next_tick(stub_factory, ripple_factory):
+    """The cache is an operator knob like the scheduler: next tick, no restart."""
+    a = stub_factory(models=[stub_model_loaded("m1")])
+    a.state.global_settings = _settings_with_cache()
+    harness = await ripple_factory(_one_host(a))
+    host = harness.host("A")
+    assert host.cache.enabled is True
+
+    a.state.global_settings = _settings_with_cache(enabled=False)
+    await host.refresh()
+    assert host.cache.enabled is False
+    assert host_row(await harness.healthz(), "A")["hardware"]["cache"]["enabled"] is False
+
+
+async def test_a_foreign_backend_without_global_settings_keeps_hardware_working(
+        stub_factory, ripple_factory):
+    """No `/admin/api/global-settings` is no cache and no failure.
+
+    A foreign backend never asked for the route; `hosts[].hardware` keeps its
+    shape with `cache: null`, the host stays healthy, and no global-settings
+    request is made.
+    """
+    a = stub_factory(models=[stub_model_loaded("m1")])
+    cfg = make_config([host_config("A", a.url, node_id=a.state.node_id,
+                                   backend="openai_compatible")])
+    harness = await ripple_factory(cfg)
+    host = harness.host("A")
+
+    assert host.cache is None
+    # degraded only because FA-18 is off for a foreign backend; the probe itself
+    # still answered healthy and the hardware shape stayed intact.
+    assert host.healthy is True
+    row = host_row(await harness.healthz(), "A")
+    assert row["healthy"] is True
+    assert row["hardware"]["cache"] is None
+    assert "chip" in row["hardware"] and "chip_name" in row["hardware"]
+    assert a.state.count("global_settings") == 0

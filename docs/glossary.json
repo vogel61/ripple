@@ -9,7 +9,7 @@
   },
   {
     "term": "Node",
-    "body": "One oMLX installation behind RIPPLE, identified by a stable name and a `node_id`, reachable through one or more addresses. A node is where a model is actually loaded and where the tokens are actually produced.",
+    "body": "One oMLX installation behind RIPPLE, identified by a stable name, reachable through one or more addresses. The machine identity is the `owner_hash` from `/admin/api/device-info` (`/healthz → hosts[].identity_seen`); the cluster id is `node_id` and can be `None` when the cluster route is 404. A node is where a model is actually loaded and where the tokens are actually produced.",
     "see": [
       "Fleet",
       "Cluster"
@@ -118,7 +118,7 @@
   },
   {
     "term": "Inflight",
-    "body": "The requests running on this node at this moment — the left number of the `inflight` cell, against `max_inflight` on the right. It can be 0 while slots are bound (see **Slot**) and 0 while the curve still shows 1–4 (see **Series**): a running count says nothing about what the node did before. `max_inflight` is the cap on simultaneous work, `spill_threshold` the lower number from which new work prefers another node.",
+    "body": "The requests running on this node at this moment — the left number of the `inflight` cell, against `max_inflight` on the right. It can be 0 while slots are bound (see **Slot**) and 0 while the curve still shows 1–4 (see **Series**): a running count says nothing about what the node did before. `max_inflight` is the cap in effect on simultaneous work — a written `hosts[].max_inflight` wins, else the node's `scheduler.max_concurrent_requests`, else RIPPLE's default 8; `/healthz → hosts[].max_inflight_source` says which (`config`, `node`, `default`). `spill_threshold` is the lower number from which new work prefers another node; a threshold above the node's cap is reported once and never rewritten.",
     "see": [
       "Slot",
       "Spill",
@@ -135,7 +135,7 @@
   },
   {
     "term": "Embedding",
-    "body": "A model that turns text into a vector instead of answering in words — a utility model, so a call to it holds no thread and no slot and is placed by load and residency alone, against the node's utility budget. Its work is counted in tokens, not in conversation slots, because there is no conversation to hold one.",
+    "body": "A model that turns text into a vector instead of answering in words — a utility model, so a call to it holds no thread and no slot and is placed by load and residency alone, against the node's utility budget. Its work is counted in tokens, not in conversation slots, because there is no conversation to hold one. The placement deficit counts utility work beside chat work on the same GPU — `max(weighted_slots + ephemeral, inflight + inflight_utility)` — so a chat turn is placed away from a node that is embedding and vice versa.",
     "see": [
       "Reranker",
       "Inflight"
@@ -143,7 +143,7 @@
   },
   {
     "term": "Reranker",
-    "body": "A model that scores a list of documents against a query and hands them back in order — utility like an embedding, no thread, no slot, admitted against `max_inflight_utility`. Fifty one-document reranks are not fifty fifty-document reranks, which is why the Distribution block measures it in tokens when work share is on rather than counting calls.",
+    "body": "A model that scores a list of documents against a query and hands them back in order — utility like an embedding, no thread, no slot, admitted against `max_inflight_utility`. Fifty one-document reranks are not fifty fifty-document reranks, which is why the Distribution block measures it in tokens when work share is on rather than counting calls. The placement deficit counts utility work beside chat work on the same GPU, so a chat turn is placed away from a node that is reranking and vice versa.",
     "see": [
       "Embedding",
       "Inflight"
@@ -151,7 +151,7 @@
   },
   {
     "term": "Share, target share",
-    "body": "The part of the fleet's thread budget a node *should* carry, derived from its weight — weights `3` and `2` mean 60 % and 40 % — and printed in the slots cell as `target 60 %`. It is an intention, not a measurement. It is a property of the **node**: there is no per-model target, so the same 60/40 stands in every block of the Distribution and the column's sub-label says `node weight`. What a block measures against it is that model's own share of its slots (`Ist %`, from `threads.model_share`); the fleet's own split — every bound slot on the node, whatever model it holds — stands once above the blocks. The header names the currency the share is measured in, because the column beside it counts **requests** — two different quantities that read like a contradiction: three slots on each of two nodes is 50 %, while the same window may hold 116 requests on one and 6 on the other. And it is not the `relative load` the same cell's tooltip carries: the target is where the node ought to be, the relative load is what the traffic costs it right now.",
+    "body": "The part of the fleet's budget a node or a model *should* carry, printed in the slots cell as `target 60 %`. On the card it is the node's weight ratio — weights `3` and `2` mean 60 % and 40 % — an intention, not a measurement. In the Distribution a decode-keyed chat model's block carries that model's own decode share (`models[].hosts[].target_share`, from `threads.target_share_tg`) and the column's sub-label says `decode share`; a non-decode model — an embedding or a reranker — has no per-model target and falls back to the node's weight ratio, the same 60/40 in every block, with the sub-label `node weight`. What a block measures against it is that model's own share of its slots (`Ist %`, from `threads.model_share`); the fleet's own split — every bound slot on the node, whatever model it holds — stands once above the blocks. The header names the currency the share is measured in, because the column beside it counts **requests** — two different quantities that read like a contradiction: three slots on each of two nodes is 50 %, while the same window may hold 116 requests on one and 6 on the other. And it is not the `relative load` the same cell's tooltip carries: the target is where the node ought to be, the relative load is what the traffic costs it right now.",
     "see": [
       "Relative load",
       "Fleet"
@@ -192,7 +192,7 @@
   },
   {
     "term": "Curve",
-    "body": "The decode rate a node has measured at the concurrency levels it has a point for — the `curve` cell's list, e.g. `1–6, 8` on one node and `1–5, 7, 8` on another, with the age of that measurement under it. A level counts when it has at least `CURVE_MIN_BUCKETS` (3) clean 5-second buckets or a dated point in the curve store that survives a restart; a level the series knows only from a stale EMA is dropped (issue #211), because \"carried over from a request that ended an hour ago\" is not a measurement. Calibration measures a handful of levels and live traffic adds more up to `max_inflight`, so the list differs per node and per model — a level nobody measured is estimated from its neighbours. Above the **highest measured** level the *total* is held constant, `r(k) = T(k_max)/k` — not the rate — and below the lowest the rate is clamped; nothing anywhere saturates at 4. It says how fast the node delivers *at that load*, not how loaded it is now. Placement reads it to decide whether moving a conversation here is worth it, and it is written to `~/.ripple/curve.json`, so it survives a restart.",
+    "body": "The decode rate a node has measured at the concurrency levels it has a point for — the `curve` cell's list, e.g. `1–6, 8` on one node and `1–5, 7, 8` on another, with the age of that measurement under it. A level counts when it has at least `CURVE_MIN_BUCKETS` (3) clean 5-second buckets or a dated point in the curve store that survives a restart; a level the series knows only from a stale EMA is dropped (issue #211), because \"carried over from a request that ended an hour ago\" is not a measurement. Calibration measures a handful of levels and live traffic adds more up to `max_inflight`, so the list differs per node and per model — a level nobody measured is estimated from its neighbours. Above the **highest measured** level the *total* is held constant, `r(k) = T(k_max)/k` — not the rate — and below the lowest the rate is clamped; nothing anywhere saturates at 4. It says how fast the node delivers *at that load*, not how loaded it is now. Placement reads it to decide whether moving a conversation here is worth it, and it is written to `~/.ripple/curve.json`, so it survives a restart. The same word is used for the **prefill size curve**, `load_keys.<host>.models.<model>.pp_curve`: cold prefill rates at 2k / 8k / 24k / 64k tokens from `tools/prefill_bench.py`, interpolated at the prompt's own size, clamped below the smallest, held constant above the largest and a dip repaired by a running maximum of the rate. The `curve` cell on the card is the decode curve.",
     "see": [
       "Calibration",
       "Series (tachograph)"
@@ -200,7 +200,7 @@
   },
   {
     "term": "Calibration",
-    "body": "A measurement run on one node, started with its `Calibrate` button or `ripple calibrate`: the *load* half loads the node's own models one after another and times each, and the *decode* half streams a fixed prompt at 1, 2, 3 and 4 parallel requests and fills the curve with measured points. What the load half yields is **seconds**: every sample is a size in gigabytes and the time it took, and a load nobody measured is read off those points piecewise-linearly between them — which is the remaining time on a loading line. Nothing is tuned and nothing is statistical. It does not calibrate memory: no part of the run measures or corrects how many gigabytes a model occupies, and the size on the card comes from the node's own report, not from here. It needs the node quiet: the button is off while a request runs there, a script needs `--force` for a node that still holds a thread, and a model that is locked and resident refuses the load half (the sweep evicts nothing, so it does not care).",
+    "body": "A measurement run on one node, started with its `Calibrate` button or `ripple calibrate`: the *load* half loads the node's own models one after another and times each, and the *decode* half streams a fixed prompt at 1, 2, 3 and 4 parallel requests and fills the curve with measured points. What the load half yields is **seconds**: every sample is a size in gigabytes and the time it took, and a load nobody measured is read off those points piecewise-linearly between them — which is the remaining time on a loading line. Nothing is tuned and nothing is statistical. It does not calibrate memory: no part of the run measures or corrects how many gigabytes a model occupies, and the size on the card comes from the node's own report, not from here. It needs the node quiet: the button is off while a request runs there, a script needs `--force` for a node that still holds a thread, and a model that is locked and resident refuses the load half (the sweep evicts nothing, so it does not care). Since #291 `ripple calibrate --prefill` is a third kind: the prefill tour sends one cold 16 000-token prompt to every chat pair on two enabled nodes and writes `pp_tps` with `source: calibration` (utility models are skipped by design). A model the tour does not visit is priced by the estimator from its own cold minutes (`source: estimated`); the offer, its decline and the tour endpoints are in §6.3.",
     "see": [
       "Curve",
       "Series (tachograph)",
@@ -275,7 +275,7 @@
   },
   {
     "term": "Capacity (Σ tok/s)",
-    "body": "The **capacity of the cluster for this model** in the load block's model table: the sum of the per-node measured decode rates (`tg_tps`) of the hosts that offer it, from `models[].hosts[]` — what the fleet can deliver for this model at once, not what one stream averaged across all nodes and all concurrency. A host that has measured nothing is unknown, not 0, and does not enter the sum; a model no host has measured reads `—`, and so does the total row, because capacity is a property of one model and two models share the same machines. The rate the period actually delivered — `Σ completion_tokens / Σ generation_seconds`, and `—` below 30 s of generation — sits in the cell's tooltip beside the capacity, with the sample it was taken from: what the cluster can do and what it did are two numbers, and the distance between them is the explanation, not an error. It is not the **Node total** (a node's throughput in one 5 s bucket) and not the rate the distribution block prints per node, which carries `now` because it is the newest bucket.",
+    "body": "The **capacity of the cluster for this model** in the load block's model table: the sum of the per-node `tok/s now` of the hosts that offer it — `hosts[].series[].total` in the current 5 s bucket, the same number the distribution block prints (n · per-thread). It is what the fleet delivers for this model in parallel, not the sum of the per-node decode EMA (`tg_tps`, one stream per node) and not what one stream averaged across all nodes and all concurrency. A host without a sample in that bucket is unknown, not 0, and does not enter the sum; a node with n = 0 contributes 0.0; a model no host has measured reads `—`, and so does the total row, because capacity is a property of one model and two models share the same machines. The rate the period actually delivered — `Σ completion_tokens / Σ generation_seconds`, and `—` below 30 s of generation — sits in the cell's tooltip beside the capacity, with the sample it was taken from: what the cluster can do and what it did are two numbers, and the distance between them is the explanation, not an error. It is not the **Node total** (a node's aggregate throughput in one 5 s bucket); it is the sum of the per-model rates the distribution block prints per node, which carry `now` because they are the newest bucket.",
     "see": [
       "Decode",
       "Node total",
@@ -336,7 +336,7 @@
   },
   {
     "term": "Overlay",
-    "body": "The operator state RIPPLE keeps *on top of* oMLX without writing into it: maintenance windows, model policy and locks, and the fleet itself — `~/.ripple/maintenance.yaml`, `models.yaml`, `runtime.yaml`. It is an overlay in the literal sense — RIPPLE reads it before it routes, oMLX never sees it — which is why switching a model off, putting a node into maintenance or adding a machine is always reversible and never changes the oMLX installation. `config.yaml` is the baseline underneath it and is never written back to; a node in `runtime.yaml` is one that only exists there, which is why it can be removed again and why the fleet card marks it `added at the page` (§5.1). The baseline is the one thing that cannot be undone from the page: a node `config.yaml` declares answers `DELETE /admin/nodes/{name}` with `409 config_host` and the words *disable it instead*, because a click must not be able to delete a machine from the file — disabled, it stays in the file, leaves the pool, and the decision survives a restart.",
+    "body": "The operator state RIPPLE keeps *on top of* oMLX without writing into it: maintenance windows, model policy and locks, the fleet itself, and the measured load keys — `~/.ripple/maintenance.yaml`, `models.yaml`, `runtime.yaml`. `runtime.yaml` also carries `load_keys` (the measured `pp_tps`/`tg_tps`, `pp_curve` and their `source`) and `calibration_declined` (the declined prefill offers); the measurement window is its own file, `~/.ripple/quiet.yaml` (`placement.quiet_file`), not the overlay. It is an overlay in the literal sense — RIPPLE reads it before it routes, oMLX never sees it — which is why switching a model off, putting a node into maintenance or adding a machine is always reversible and never changes the oMLX installation. `config.yaml` is the baseline underneath it and is never written back to; a node in `runtime.yaml` is one that only exists there, which is why it can be removed again and why the fleet card marks it `added at the page` (§5.1). The baseline is the one thing that cannot be undone from the page: a node `config.yaml` declares answers `DELETE /admin/nodes/{name}` with `409 config_host` and the words *disable it instead*, because a click must not be able to delete a machine from the file — disabled, it stays in the file, leaves the pool, and the decision survives a restart.",
     "see": [
       "Lock",
       "Maintenance",
@@ -373,6 +373,39 @@
     "see": [
       "Maintenance",
       "Overlay"
+    ]
+  },
+  {
+    "term": "Load key, prefill price",
+    "body": "The two rates a (node, model) pair is priced in: `pp_tps` for prefill and `tg_tps` for decode. `pp_tps` is the prefill price — seconds of a move are `prompt_tokens / pp_tps` — and its author is kept in `source`: `calibration` from the prefill tour's one cold 16 000-token prompt, `estimated` from the estimator's p90 over cold minutes, or `operator` from a hand-set value, a `config.yaml` line or a hand-edited overlay; the operator's value is never overwritten. Since #290 a pair can also carry a measured prefill size curve, `load_keys.<host>.models.<model>.pp_curve`, with one rate per size (2k/8k/24k/64k), interpolated at the prompt's own size, clamped below the smallest, held constant above the largest and a dip repaired by a running maximum. The rates are stored in the runtime overlay (`~/.ripple/runtime.yaml`) and served by `/healthz → threads.load_keys` (rates, `source`, `pp_curve`, `estimates`, `estimator`); the admin API is `GET /admin/load_keys` and `POST/DELETE /admin/nodes/{name}/load_keys`.",
+    "see": [
+      "Prefill",
+      "Decode",
+      "Capacity (Σ tok/s)"
+    ]
+  },
+  {
+    "term": "Measurement window (quiet)",
+    "body": "A bounded time in which RIPPLE serves only the listed client keys and refuses every other client with `503`, `x-ripple-reason: quiet_window` and `Retry-After`, so a benchmark measures its own work and nobody else's. It is an end timestamp in `placement.quiet_file` (`~/.ripple/quiet.yaml`): the check is `now < until`, an expired or unreadable file means no window, and the window ends by itself — `DELETE /admin/quiet` ends it early. `POST /admin/quiet` takes `{minutes, keys, reason, by?}` and refuses `minutes` above `placement.quiet_max_minutes` (240), an empty or unknown key list, or an instance with `auth.enabled: false` (`quiet_window_invalid`). `/admin/*`, `/healthz`, the dashboard, `/v1/models` and loopback are never affected. `/healthz → quiet` carries `open`, `until`, `seconds_left`, `minutes_left`, `keys`, `reason`, `since`, `by` and `refused`; the dashboard shows `banner.quiet`; `ripple quiet [open|close|status]` and `ripple doctor`'s `quiet` line are the terminal side.",
+    "see": [
+      "API key",
+      "Maintenance"
+    ]
+  },
+  {
+    "term": "Hardware line",
+    "body": "The line under a node card's head that says what machine it is: chip and variant, GPU cores, memory, the load rate `1 ÷ load_seconds_per_gb` in GB/s (one decimal, `—` when missing or non-positive), the cache (`Cache 15 GB`, `Cache off`, `—`, SSD cache size and directory in the tooltip) and the first eight characters of the node's `node_id` in front of it. Its source is `/healthz → hosts[].hardware`: `chip`, `variant`, `chip_name`, `gpu_cores`, `memory_gb`, `load_seconds_per_gb`, `load_rate_gbs`, `owner_hash`, and `cache` with `enabled`, `hot_cache_max_size_gb`, `ssd_cache_max_size_gb` and `ssd_cache_dir`. The hardware is refreshed every 600 s; a missing value is `—`, never `0`, because an older oMLX without `/admin/api/device-info`, a 401 or a timeout is an unknown machine, not an empty one. The `owner_hash` is carried for a hardware swap under an unchanged name.",
+    "see": [
+      "Node",
+      "Owner hash, machine identity"
+    ]
+  },
+  {
+    "term": "Owner hash, machine identity",
+    "body": "The machine identity RIPPLE keeps for a node: the `owner_hash` from `/admin/api/device-info`, an oMLX-computed fingerprint of IOPlatformUUID, chip, GPU cores and memory with no version and no install id, so it survives restarts, updates, a rename and an address change. It is served as `/healthz → hosts[].identity_seen` and is what RB-9 and the calibration key are built on. It is not the cluster id: `node_id` is the cluster's id (it can be `None` when the cluster route answers 404) and still feeds `node_id_seen`, the `identity_mismatch` check and the coordinator choice. A declared `node_id` that can no longer be verified no longer removes the host from the fleet; a wrong one still does. Calibration entries are keyed by `owner_hash`, store the configured `host` beside their samples, merge rather than overwrite when the hash changes, log the migration, and a shared hash is a fleet warning.",
+    "see": [
+      "Node",
+      "Cluster"
     ]
   }
 ]

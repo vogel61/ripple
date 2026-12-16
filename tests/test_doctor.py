@@ -53,6 +53,10 @@ def write_config(tmp_path: Path, hosts: List[Dict[str, Any]], *,
         # the operator's `~/.ripple/curve.json` — a test would inherit a curve
         # it did not write, and a run would report on the wrong machine.
         "curve_file": str(tmp_path / "curve.json"),
+        # The measurement window (issue #281): doctor reads it, so it must never
+        # be the operator's `~/.ripple/quiet.yaml` — a test would report on a
+        # window it did not open.
+        "quiet_file": str(tmp_path / "quiet.yaml"),
     }
     if rebind is not None:
         placement["rebind"] = rebind
@@ -243,6 +247,152 @@ def test_a_node_that_answers_something_else_warns_without_failing(
     line = line_for(out, "completion")
     assert line.startswith("WARN"), line
     assert "stub answer" in line, line
+
+
+def wait_for_model_state(url: str, predicate, deadline: float = 15.0) -> None:
+    """Block until `/healthz` reports the model state the probe must read (#301)."""
+    import time
+    import urllib.request
+
+    end = time.monotonic() + deadline
+    while time.monotonic() < end:
+        with urllib.request.urlopen(url + "/healthz", timeout=2) as resp:
+            payload = json.loads(resp.read())
+        rows = payload.get("models") or []
+        if rows and all(row.get("type") for row in rows) and predicate(rows):
+            return
+        time.sleep(0.05)
+    raise AssertionError("the fleet never reached the expected model state")
+
+
+def test_the_probe_takes_a_loaded_chat_model_not_the_cold_first_entry(
+        live_proxy_factory, stub_factory, tmp_path, capsys) -> None:
+    """#301: `/v1/models` is sorted and includes cold models, so `models[0]`
+    was a model nobody asked for — on this fleet a cold, unloadable entry whose
+    503 decided the completion check. The probe picks the routable chat model,
+    costs no load, and never sends a request to the cold one.
+    """
+    cold = StubModel(id="A-cold", loaded=False, estimated_size=10 ** 12)
+    loaded = StubModel(id="z-loaded", loaded=True)
+    stub = stub_factory(models=[cold, loaded], chat_content="ok")
+    config = write_config(tmp_path, [host_entry(
+        "M5", stub.url, node_id=stub.state.node_id,
+        models=["A-cold", "z-loaded"])])
+    url = live_proxy_factory(load_config(config), wait_healthy=True)
+    wait_for_model_state(url, lambda rows: any(
+        row["id"] == "z-loaded" and row.get("routable") for row in rows))
+
+    code = run_doctor(config, url, "--json")
+    payload = json.loads(capsys.readouterr().out)
+    check = next(c for c in payload["checks"] if c["check"] == "completion")
+
+    assert code == 0, payload
+    assert check["status"] == "OK", check
+    assert check["detail"]["model"] == "z-loaded", check
+    assert stub.state.chat_bodies
+    assert all(body["model"] == "z-loaded" for body in stub.state.chat_bodies)
+    assert stub.state.load_calls == []
+
+
+def test_with_nothing_loaded_a_locked_chat_model_is_probed_first(
+        live_proxy_factory, stub_factory, tmp_path, capsys) -> None:
+    """#301: no model is routable, so the probe will pay one load — the locked
+    model's load is the one the operator asked for, so it goes before the
+    alphabetically earlier unlocked model.
+    """
+    unlocked = StubModel(id="a-unlocked", loaded=False)
+    locked = StubModel(id="b-locked", loaded=False)
+    stub = stub_factory(models=[unlocked, locked], chat_content="ok")
+    config = write_config(tmp_path, [host_entry(
+        "M5", stub.url, node_id=stub.state.node_id,
+        models=["a-unlocked", "b-locked"])])
+    (tmp_path / "models.yaml").write_text(
+        yaml.safe_dump({"version": 1, "models": {},
+                        "locks": {"b-locked": True}}), encoding="utf-8")
+    url = live_proxy_factory(load_config(config), wait_healthy=True)
+    wait_for_model_state(url, lambda rows: any(
+        row["id"] == "b-locked" and row.get("lock") for row in rows))
+
+    code = run_doctor(config, url, "--json")
+    payload = json.loads(capsys.readouterr().out)
+    check = next(c for c in payload["checks"] if c["check"] == "completion")
+
+    assert code == 0, payload
+    assert check["status"] == "OK", check
+    assert check["detail"]["model"] == "b-locked", check
+    assert stub.state.chat_bodies
+    assert all(body["model"] == "b-locked" for body in stub.state.chat_bodies)
+
+
+def test_a_utility_model_is_never_the_chat_probe(
+        live_proxy_factory, stub_factory, tmp_path, capsys) -> None:
+    """#301: the probe sends a chat completion, so an embedding is never a
+    candidate even when it is routable and sorts first.
+    """
+    embed = StubModel(id="a-embed", loaded=True, model_type="embedding")
+    chat = StubModel(id="z-chat", loaded=True, model_type="llm")
+    stub = stub_factory(models=[embed, chat], chat_content="ok")
+    config = write_config(tmp_path, [host_entry(
+        "M5", stub.url, node_id=stub.state.node_id,
+        models=["a-embed", "z-chat"])])
+    url = live_proxy_factory(load_config(config), wait_healthy=True)
+    wait_for_model_state(url, lambda rows: any(
+        row["id"] == "z-chat" and row.get("routable") for row in rows))
+
+    code = run_doctor(config, url, "--json")
+    payload = json.loads(capsys.readouterr().out)
+    check = next(c for c in payload["checks"] if c["check"] == "completion")
+
+    assert code == 0, payload
+    assert check["status"] == "OK", check
+    assert check["detail"]["model"] == "z-chat", check
+    assert stub.state.chat_bodies
+    assert all(body["model"] == "z-chat" for body in stub.state.chat_bodies)
+
+
+def test_a_fleet_of_only_utility_models_says_there_is_no_chat_model(
+        live_proxy_factory, stub_factory, tmp_path, capsys) -> None:
+    """#301: a fleet of embeddings only cannot answer a chat completion probe;
+    the check says so instead of asking an embedding for chat.
+    """
+    embed = StubModel(id="a-embed", loaded=True, model_type="embedding")
+    stub = stub_factory(models=[embed])
+    config = write_config(tmp_path, [host_entry(
+        "M5", stub.url, node_id=stub.state.node_id, models=["a-embed"])])
+    url = live_proxy_factory(load_config(config), wait_healthy=True)
+    wait_for_model_state(url, lambda rows: any(row.get("type") for row in rows))
+
+    code = run_doctor(config, url)
+    out = capsys.readouterr().out
+    line = line_for(out, "completion")
+
+    assert code == 1, out
+    assert line.startswith("FAIL"), line
+    assert "no chat model" in line and "utility" in line, line
+    assert not stub.state.chat_bodies
+
+
+def test_all_chat_models_blocked_by_the_memory_guard_is_said_not_503ed(
+        live_proxy_factory, stub_factory, tmp_path, capsys) -> None:
+    """#301: nothing routable and nothing loadable is said in the check's own
+    words — no probe, no 503 from a cold model the memory guard refuses.
+    """
+    cold = StubModel(id="cold", loaded=False, estimated_size=10 ** 12)
+    stub = stub_factory(models=[cold])
+    config = write_config(tmp_path, [host_entry(
+        "M5", stub.url, node_id=stub.state.node_id, models=["cold"])])
+    url = live_proxy_factory(load_config(config), wait_healthy=True)
+    wait_for_model_state(url, lambda rows: any(
+        row.get("level") == "blocked" for row in rows))
+
+    code = run_doctor(config, url)
+    out = capsys.readouterr().out
+    line = line_for(out, "completion")
+
+    assert code == 0, out
+    assert line.startswith("SKIP"), line
+    assert "no chat model is routable and none can be loaded" in line, line
+    assert not stub.state.chat_bodies
 
 
 def test_every_check_appears_once_per_subject(stub_factory, tmp_path,
@@ -547,7 +697,7 @@ def test_a_fleet_without_pp_tps_is_ok_and_names_the_probe(
     """No configured rate is an inventory line, not a warning (issue #218).
 
     `default_pp_tps: 0` means *not measured*, and the fleet now probes the
-    first move's destination (512 prompt tokens, `max_tokens: 1`, ~2 s) and
+    first move's destination (8 000 prompt tokens, `max_tokens: 1`, ~2 s) and
     says `measuring` until the number arrives — so rebinding does fire, and
     the line has to say that instead of telling the operator to set a field.
     Two nodes (one node is `SKIP`: a move needs a destination, issue #176).
@@ -801,6 +951,201 @@ def test_the_curve_check_skips_when_no_model_is_declared_on_two_nodes(
 
 
 # ---------------------------------------------------------------------------
+# The calibration reads the node's word about a model (issue #294)
+# ---------------------------------------------------------------------------
+def typed_pair_config(tmp_path: Path, m5, m3, models: List[str], **kw) -> Path:
+    """Two enabled nodes that declare the same models — the fleet a move needs."""
+    return write_config(tmp_path, [
+        host_entry("M5", m5.url, node_id=m5.state.node_id, models=models),
+        host_entry("M3", m3.url, node_id=m3.state.node_id, models=models)], **kw)
+
+
+def wait_for_types(url: str, deadline: float = 15.0) -> None:
+    """Block until `/healthz` types the models it lists (issue #294).
+
+    A node's type is read from its `/v1/models` list, which the first probe
+    fills; a payload that lists models with an empty `type` is a fleet that has
+    not answered that question yet, and doctor answers it with a SKIP. So a test
+    that wants the *judged* line has to wait for the fact, not for the socket.
+    """
+    import time
+    import urllib.request
+
+    end = time.monotonic() + deadline
+    while time.monotonic() < end:
+        with urllib.request.urlopen(url + "/healthz", timeout=2) as resp:
+            payload = json.loads(resp.read())
+        rows = payload.get("models") or []
+        if rows and all(h.get("type") for row in rows for h in row["hosts"]):
+            return
+        time.sleep(0.05)
+    raise AssertionError("the fleet never typed its models")
+
+
+def test_calibration_never_asks_an_embedding_for_a_prefill_price(
+        live_proxy_factory, stub_factory, tmp_path, capsys) -> None:
+    """The bug of 2026-12-14: the WARN named an embedding as an unpriced chat model.
+
+    A rebind moves a *thread*, and an embedding has none, so its prefill price
+    prices nothing. Doctor cannot know that from `config.yaml` — the file names
+    models and never types them — so it reads `/healthz → models[].type` and
+    judges with `utility.is_utility_type`, the classifier the dispatcher and the
+    banner use. The chat model stays named; the embedding disappears.
+    """
+    embed = StubModel(id="embed", loaded=True, model_type="embedding")
+    chat = StubModel(id="big", loaded=True, model_type="llm")
+    m5 = stub_factory(models=[chat, embed])
+    m3 = stub_factory(models=[chat, embed])
+    config = typed_pair_config(tmp_path, m5, m3, ["big", "embed"])
+    url = live_proxy_factory(load_config(config), wait_healthy=True)
+    wait_for_types(url)
+
+    run_doctor(config, url)
+    out = capsys.readouterr().out
+
+    line = line_for(out, "prefill")
+    assert line.startswith("WARN"), line
+    assert "M5:big" in line and "M3:big" in line, line
+    assert "embed" not in line, f"an embedding asked for a prefill price:\n{line}"
+    # The consequence is still quoted verbatim — the offer did not get quieter.
+    assert "measuring" in line, line
+
+
+def test_calibration_skips_with_its_reason_when_no_service_answers(
+        stub_factory, tmp_path, capsys) -> None:
+    """With the service down the types are unknowable, so the answer is SKIP.
+
+    Doctor has to stay useful with nothing running — that is its job — and a
+    WARN that named pairs it cannot judge was the other half of the bug. The
+    line says which fact is missing and why it cannot be guessed.
+    """
+    m5, m3 = stub_factory(), stub_factory()
+    config = typed_pair_config(tmp_path, m5, m3, ["big"])
+
+    code = run_doctor(config, dead_url())
+    out = capsys.readouterr().out
+
+    assert code == 0, out
+    line = line_for(out, "prefill")
+    assert line.startswith("SKIP"), line
+    assert "does not type models" in line, line
+    assert "no service is running to ask" in line, line
+
+
+def test_calibration_keeps_a_non_resident_pair_and_says_it_needs_a_load(
+        live_proxy_factory, stub_factory, tmp_path, capsys) -> None:
+    """The banner offers only what a tour would do now; doctor lists everything.
+
+    A pair without a price is still a pair without a price — so the line keeps
+    it — but it now says which of them a tour could not measure as it stands,
+    because a tour never loads a model it was not asked for. One story, two
+    surfaces.
+    """
+    m5 = stub_factory(models=[StubModel(id="big", loaded=True)])
+    m3 = stub_factory(models=[StubModel(id="big", loaded=False)])
+    config = typed_pair_config(tmp_path, m5, m3, ["big"])
+    url = live_proxy_factory(load_config(config), wait_healthy=True)
+    wait_for_types(url)
+
+    run_doctor(config, url, "--json")
+    payload = json.loads(capsys.readouterr().out)
+
+    check = next(c for c in payload["checks"] if c["check"] == "prefill")
+    assert check["status"] == "WARN", check
+    assert "M5:big" in check["reason"] and "M3:big" in check["reason"], check
+    assert "need a load first" in check["reason"], check
+    # The detail is machine-readable: the pair stays listed, and the ones that
+    # need a load are named separately instead of being filtered out.
+    assert {"host": "M5", "model": "big"} in check["detail"]["unpriced"]
+    assert {"host": "M3", "model": "big"} in check["detail"]["unpriced"]
+    assert check["detail"]["need_load"] == [{"host": "M3", "model": "big"}]
+    assert check["detail"]["typed_by"] == "service"
+
+
+# ---------------------------------------------------------------------------
+# The utility rate (issue #300)
+# ---------------------------------------------------------------------------
+def test_the_utility_check_names_an_unpriced_embedding_and_the_weight_fallback(
+        live_proxy_factory, stub_factory, tmp_path, capsys) -> None:
+    """A fresh install prices an embedding from the weights — and says so.
+
+    The tour skips utility models by design, so an embedding on two nodes
+    without a pp price is a pair whose share falls back to the weights until
+    the estimator has cold minutes of its traffic. Doctor names the pairs and
+    the consequence instead of staying silent.
+    """
+    embed = StubModel(id="embed", loaded=True, model_type="embedding")
+    chat = StubModel(id="big", loaded=True, model_type="llm")
+    m5 = stub_factory(models=[chat, embed])
+    m3 = stub_factory(models=[chat, embed])
+    config = typed_pair_config(tmp_path, m5, m3, ["big", "embed"])
+    url = live_proxy_factory(load_config(config), wait_healthy=True)
+    wait_for_types(url)
+    import urllib.request
+    with urllib.request.urlopen(url + "/healthz", timeout=2) as resp:
+        calibration = json.loads(resp.read())["calibration"]
+    assert {(p["host"], p["model"]) for p in calibration["utility"]} == {
+        ("M5", "embed"), ("M3", "embed")}, calibration
+    assert calibration["utility_minutes"] == 5
+    assert {(p["host"], p["model"]) for p in calibration["pairs"]} == {
+        ("M5", "big"), ("M3", "big")}, calibration
+
+    run_doctor(config, url, "--json")
+    payload = json.loads(capsys.readouterr().out)
+
+    check = next(c for c in payload["checks"] if c["check"] == "utility")
+    assert check["status"] == "WARN", check
+    assert "M5:embed" in check["reason"] and "M3:embed" in check["reason"], check
+    assert "M5:big" not in check["reason"] and "M3:big" not in check["reason"], check
+    assert "weight share" in check["reason"], check
+    assert "5 cold minutes" in check["reason"], check
+    assert "`estimated`" in check["reason"], check
+    assert "no tour visits a utility model" in check["reason"], check
+    assert {"host": "M5", "model": "embed"} in check["detail"]["pairs"]
+    assert {"host": "M3", "model": "embed"} in check["detail"]["pairs"]
+    assert check["detail"]["typed_by"] == "service"
+
+
+def test_the_utility_check_is_ok_when_the_embedding_has_a_prefill_price(
+        live_proxy_factory, stub_factory, tmp_path, capsys) -> None:
+    """A priced embedding pair is not a finding — the line says OK."""
+    embed = StubModel(id="embed", loaded=True, model_type="embedding")
+    m5 = stub_factory(models=[embed])
+    m3 = stub_factory(models=[embed])
+    a = host_entry("M5", m5.url, node_id=m5.state.node_id, models=["embed"])
+    a["pp_tps"] = 4000.0
+    b = host_entry("M3", m3.url, node_id=m3.state.node_id, models=["embed"])
+    b["pp_tps"] = 1200.0
+    config = write_config(tmp_path, [a, b])
+    url = live_proxy_factory(load_config(config), wait_healthy=True)
+    wait_for_types(url)
+
+    run_doctor(config, url, "--json")
+    payload = json.loads(capsys.readouterr().out)
+
+    check = next(c for c in payload["checks"] if c["check"] == "utility")
+    assert check["status"] == "OK", check
+    assert check["detail"]["pairs"] == []
+    assert check["detail"]["typed_by"] == "service"
+
+
+def test_the_utility_check_skips_with_its_reason_when_no_service_answers(
+        stub_factory, tmp_path, capsys) -> None:
+    """With no service the types are unknowable, so the answer is SKIP."""
+    m5, m3 = stub_factory(), stub_factory()
+    config = typed_pair_config(tmp_path, m5, m3, ["embed"])
+
+    code = run_doctor(config, dead_url())
+    out = capsys.readouterr().out
+
+    assert code == 0, out
+    line = line_for(out, "utility")
+    assert line.startswith("SKIP"), line
+    assert "does not type models" in line, line
+    assert "no service is running to ask" in line, line
+
+
+# ---------------------------------------------------------------------------
 # --json
 # ---------------------------------------------------------------------------
 def test_json_report_is_machine_readable(stub_factory, tmp_path, capsys) -> None:
@@ -814,9 +1159,12 @@ def test_json_report_is_machine_readable(stub_factory, tmp_path, capsys) -> None
     assert payload["exit_code"] == code == 0
     names = [check["check"] for check in payload["checks"]]
     # `site` sits after `admin` (issue #67): it reads the address the probes
-    # found, so it can only be answered once they are.
-    assert names == ["python", "config", "rebind", "curve", "secrets", "seed",
-                     "policy-seed",
+    # found, so it can only be answered once they are. `quiet` sits after
+    # `curve` (issue #281): it is the second configuration-derived state, read
+    # from a file and not from a probe.
+    assert names == ["python", "config", "rebind", "curve", "prefill", "utility",
+                     "quiet", "secrets",
+                     "seed", "policy",
                      "plist", "port", "node", "identity",
                      "admin", "site", "keys", "dashboard", "completion"]
     assert all(check["status"] in ("OK", "WARN", "FAIL", "SKIP")
@@ -1172,7 +1520,7 @@ def test_a_store_that_marks_a_seeded_model_unlisted_warns_and_says_who_wins(
     out = capsys.readouterr().out
 
     assert code == 0, out
-    line = line_for(out, "policy-seed")
+    line = line_for(out, "policy")
     assert line.startswith("WARN"), line
     assert "M5/m1" in line and "unlisted" in line
     assert "The store wins" in line
@@ -1199,7 +1547,7 @@ def test_a_store_that_approves_an_unseeded_model_warns(
                                            "by": "dashboard"}}})
 
     run_doctor(config, dead_url())
-    line = line_for(capsys.readouterr().out, "policy-seed")
+    line = line_for(capsys.readouterr().out, "policy")
     assert line.startswith("WARN"), line
     assert "M5/m2" in line and "approved at runtime" in line
 
@@ -1213,7 +1561,7 @@ def test_store_and_seed_agreeing_is_ok(stub_factory, tmp_path, capsys) -> None:
     config = write_config(tmp_path, [host_entry("M5", stub.url, models=["m1"])])
 
     code = run_doctor(config, dead_url())
-    line = line_for(capsys.readouterr().out, "policy-seed")
+    line = line_for(capsys.readouterr().out, "policy")
 
     assert code == 0
     assert line.startswith("OK"), line

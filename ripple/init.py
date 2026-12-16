@@ -688,6 +688,11 @@ class Options:
     config_path: Path | None = None
     name: str = ""
     check: bool = True
+    #: Run the prefill tour (issue #292, mode 1). On by default: a fresh install
+    #: must never be "unrund" by accident, so the calibration is a step of the
+    #: install and not something the operator has to know about. `--no-tour`
+    #: turns it off and says what skipping costs.
+    tour: bool = True
     # The location `init` writes (issue #67). Empty means: ask, with the network
     # derived from this machine's interface as the default; a value that strips
     # to nothing is the deliberate "no site" (see `_step_site`).
@@ -1412,7 +1417,12 @@ def config_document(*, port: int, nodes: Sequence[Node], api_key: str,
     that `ripple/config.py` documents — no invented throughput numbers."""
     defaults: dict[str, Any] = {
         "backend": "omlx",
-        "max_inflight": 8,
+        # `max_inflight` is deliberately **not** written (issue omlx-limits): the
+        # admission cap belongs to the node, which publishes its own
+        # `scheduler.max_concurrent_requests`. A generated file that pinned 8 would
+        # hand every new installation a guess — too low after the operator raises
+        # oMLX to 16, too high after he lowers it to 4. Writing one stays the
+        # operator's override, and the example file says so.
         "max_threads": 20,
         "spill_threshold": 3,
         "hard_threshold": 0.95,
@@ -1480,6 +1490,12 @@ def config_document(*, port: int, nodes: Sequence[Node], api_key: str,
         "placement": {
             "maintenance_file": _state_path(home, "maintenance.yaml"),
             "model_policy_file": _state_path(home, "models.yaml"),
+            # The quiet window and the measured curve are persisted stores too
+            # (issues #281, #210): without these two entries a `--home-dir`
+            # installation fell back to the defaults under the real `~/.ripple`
+            # and read/wrote the production instance's files (issue #302).
+            "quiet_file": _state_path(home, "quiet.yaml"),
+            "curve_file": _state_path(home, "curve.json"),
             "loading": {"calibration_file": _state_path(home, "calibration.yaml")},
         },
         "stats": {
@@ -1749,6 +1765,56 @@ def _say_port_move(answers: Answers, out: Callable[[str], None]) -> None:
             f"{answers.moved_from} was not free")
 
 
+def _tour_warn(exc: BaseException) -> str:
+    return (f"WARN prefill tour could not run ({type(exc).__name__}: {exc}) — "
+            f"the installation is configured; the pairs stay unpriced and the "
+            f"dashboard will offer them")
+
+
+def _run_tour_step(options: Options, answers: Answers, cfg: Any,
+                   out: Callable[[str], None]) -> None:
+    """The prefill tour, as the install step it is (issue #292, mode 1).
+
+    Never raises and never changes the exit code: a broken node must not block a
+    working install, and a tour that could not reach a machine is a WARN with its
+    consequence, not a failed installation. The one thing it does insist on is
+    being *read back*: `install_tour.run_tour` reloads `runtime.yaml` through the
+    proxy's own reader and names any pair whose rate did not land.
+    """
+    if not options.tour:
+        out("")
+        try:
+            from .install_tour import SKIPPED_LINE
+        except Exception as exc:                        # noqa: BLE001 — never fatal
+            out(_tour_warn(exc))
+            return
+        out(SKIPPED_LINE)
+        return
+
+    out("")
+    try:
+        # The import belongs inside the guard: a module that cannot load on this
+        # interpreter is a calibration problem, not a reason to lose an install
+        # whose configuration, keys and secrets are already on disk.
+        from .install_tour import run_tour
+        report = asyncio.run(run_tour(
+            answers.nodes, answers.api_key,
+            overlay_path=cfg.fleet.file,
+            ledger_path=getattr(cfg.stats, "file", None),
+            out=out))
+    except Exception as exc:                            # noqa: BLE001 — never fatal
+        # An install that has already written a valid configuration must not
+        # fail because the calibration did. The operator gets the reason and the
+        # offer stays in the dashboard, which is where it belongs at runtime.
+        out(_tour_warn(exc))
+        return
+    priced = report.get("priced") or []
+    if priced:
+        names = ", ".join(f"{p['host']}:{p['model']} {float(p['rate']):.1f} tok/s"
+                          for p in priced)
+        out(f"prefill price written to {cfg.fleet.file}: {names}")
+
+
 def run(options: Options, prompter: Prompter,
         out: Callable[[str], None] = print) -> int:
     """The whole cold start, from the port question to the test request.
@@ -1895,6 +1961,14 @@ def run(options: Options, prompter: Prompter,
         print(f"the written configuration does not load: {exc}", file=sys.stderr)
         return 2
 
+    # -- 7b. the prefill tour (issue #292, mode 1) --------------------------
+    # A step of the install, not a background task: it runs before the sentence
+    # that tells the operator to start the service, so a fresh installation is
+    # never unpriceable by accident. In-process — `init` writes config and never
+    # serves, so there is no proxy to POST `/admin/prefill-tour` to; the tour's
+    # three dependencies are injected directly (`install_tour.run_tour`).
+    _run_tour_step(options, answers, cfg, out)
+
     if not options.check:
         out("")
         out("--no-check: configuration check and test request skipped")
@@ -1966,6 +2040,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
                              "(default: derived from this machine's interface)")
     parser.add_argument("--no-check", action="store_true",
                         help="skip the final configuration check and test request")
+    parser.add_argument("--no-tour", action="store_true",
+                        help="skip the prefill tour — the one cold 16 000-token "
+                             "prompt per (node, model) that gives every pair its "
+                             "prefill price; without it a move is decided "
+                             "without a price and keeps answering `measuring`")
     return parser.parse_args(argv)
 
 
@@ -1986,6 +2065,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         config_path=Path(args.config) if args.config else None,
         name=args.name,
         check=not args.no_check,
+        tour=not args.no_tour,
         site_name=args.site_name,
         site_networks=args.site_networks,
     )

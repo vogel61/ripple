@@ -46,6 +46,9 @@ def write_config(tmp_path: Path, *, placement: dict[str, Any] | None = None,
         "loading": {"calibration_file": str(tmp_path / "calibration.yaml")},
         "maintenance_file": str(tmp_path / "maintenance.yaml"),
         "model_policy_file": str(tmp_path / "models.yaml"),
+        # The measurement window (issue #281) — a test never reads the
+        # operator's `~/.ripple/quiet.yaml`.
+        "quiet_file": str(tmp_path / "quiet.yaml"),
     }
     plc.update(placement or {})
     data: dict[str, Any] = {
@@ -278,7 +281,11 @@ def test_every_editable_field_accepts_a_value_and_lands_in_the_right_place(
 # equality with what `load_config` raises for the same value in the file.
 REFUSED: list[tuple[str, Any]] = [
     ("hosts.alpha.weight", -1),
-    ("hosts.alpha.spill_threshold", 99),
+    # `spill_threshold` above `max_inflight` is no longer refused *here*: this
+    # fixture declares no cap, and since issue omlx-limits the node's own
+    # `scheduler.max_concurrent_requests` answers instead. The rule survives for a
+    # declared cap and at the page, which holds the live cap — both halves are in
+    # `tests/test_omlx_limits.py`.
     ("hosts.alpha.memory_pressure", 0.99),      # above the default hard_threshold
     ("hosts.alpha.memory_pressure", 0),         # off is null, never zero
     ("hosts.alpha.memory_pressure", -0.1),
@@ -566,6 +573,258 @@ def test_a_disabled_host_has_no_share_of_new_threads(tmp_path):
     # The table prints `hosts[].share` from the same expression.
     shares = {row["name"]: row["share"] for row in cfg.summary()["hosts"]}
     assert shares == {"A": 0.6, "B": 0.4, "C": 0.0}
+
+
+# -- two load keys, derived from the measured rates --------------------------
+#
+# Measured 13.12.2026 directly at the backends, one after the other, without
+# RIPPLE in between (raw data in the bench's `kalibrierung.json`):
+#
+#   embedding prefill, batch 16   M5 10 668 tok/s   M3 2 721 tok/s   3.92 : 1
+#   embedding prefill, batch 64   M5  8 851         M3 2 836          3.12 : 1
+#   chat prefill (7 786 tokens)   M5  7 240         M3 2 097          3.45 : 1
+#   chat decode (128 tokens)      M5     51.2       M3    38.7        1.32 : 1
+#
+# The weights are 3 : 2 (60 / 40). Prefill-bound work belongs at 79.7 / 20.3
+# and decode-bound work at 56.9 / 43.1 — one weight cannot be both, and the
+# prefill rate moves with the batch size, which is why it is a measurement the
+# router reads on every placement and not a constant of the start-up.
+
+PP_M5, PP_M3 = 10_668.0, 2_721.0
+TG_M5, TG_M3 = 51.2, 38.7
+MODEL = "BGE-M3-embedding"
+
+
+def _keyed_fleet(tmp_path: Path, *, pp=(PP_M5, PP_M3), tg=(TG_M5, TG_M3)):
+    """Two hosts, 3 : 2, with the measured rates on `model_rates[MODEL]`."""
+    cfg = load_config(write_config(tmp_path, hosts=[
+        {"name": "alpha", "addresses": ["http://127.0.0.1:8000"], "weight": 3},
+        {"name": "beta", "addresses": ["http://127.0.0.1:8001"], "weight": 2},
+    ]))
+    a, b = cfg.host("alpha"), cfg.host("beta")
+    assert a is not None and b is not None
+    for host, pp_rate, tg_rate in ((a, pp[0], tg[0]), (b, pp[1], tg[1])):
+        rates = {}
+        if pp_rate:
+            rates["pp_tps"] = pp_rate
+        if tg_rate:
+            rates["tg_tps"] = tg_rate
+        if rates:
+            host.model_rates[MODEL] = rates
+    return cfg, a, b
+
+
+def test_the_prefill_key_is_the_measured_prefill_ratio(tmp_path):
+    """`target_share(host, "pp", model)` = `pp_tps_i / Σ pp_tps`.
+
+    10 668 / 13 389 = 0.7968 and 2 721 / 13 389 = 0.2032. The slot key is
+    untouched: the weight still says 60 / 40, and it still decides where a
+    thread goes.
+    """
+    cfg, a, b = _keyed_fleet(tmp_path)
+
+    assert cfg.target_share(a, "pp", MODEL) == pytest.approx(0.797, abs=1e-3)
+    assert cfg.target_share(b, "pp", MODEL) == pytest.approx(0.203, abs=1e-3)
+    assert cfg.target_share(a, "pp", MODEL) + cfg.target_share(b, "pp", MODEL) == \
+        pytest.approx(1.0)
+    assert cfg.target_share(a) == pytest.approx(0.6)
+    assert cfg.target_share(b) == pytest.approx(0.4)
+
+
+def test_the_decode_key_is_the_measured_decode_ratio(tmp_path):
+    """51.2 / 89.9 = 0.5695, 38.7 / 89.9 = 0.4305 — 1.32 : 1, not 1.5 : 1."""
+    cfg, a, b = _keyed_fleet(tmp_path)
+
+    assert cfg.target_share(a, "tg", MODEL) == pytest.approx(0.569, abs=1e-3)
+    assert cfg.target_share(b, "tg", MODEL) == pytest.approx(0.431, abs=1e-3)
+    assert cfg.target_share(a, "tg", MODEL) + cfg.target_share(b, "tg", MODEL) == \
+        pytest.approx(1.0)
+
+
+def test_without_a_calibration_every_currency_is_the_weight(tmp_path):
+    """The regression guard: a file from before the keys behaves as it did.
+
+    No rate anywhere means no key — and then `slots`, `pp` and `tg` must all
+    answer the weight quotient, for every model, because that is the share the
+    placement used before and the one it has to keep using.
+    """
+    cfg = load_config(write_config(tmp_path, hosts=[
+        {"name": "A", "addresses": ["http://127.0.0.1:8000"], "weight": 3},
+        {"name": "B", "addresses": ["http://127.0.0.1:8001"], "weight": 2},
+    ]))
+    a, b = cfg.host("A"), cfg.host("B")
+    assert a is not None and b is not None
+
+    for currency in ("slots", "pp", "tg"):
+        assert cfg.target_share(a, currency, MODEL) == pytest.approx(0.6), currency
+        assert cfg.target_share(b, currency, MODEL) == pytest.approx(0.4), currency
+    # A share of *this model's* work needs the model: without one, `pp`/`tg`
+    # must not pretend to have a number the fleet never measured.
+    assert cfg.target_share(a, "pp") == pytest.approx(0.6)
+    assert cfg.load_key_rates("pp", MODEL) is None
+
+
+def test_one_unmeasured_node_keeps_its_weight_share(tmp_path):
+    """No 100 % node, no division by zero — and the fresh node still gets work.
+
+    With one node of two measured the calibrated one would take everything in
+    an all-or-nothing rule; here it keeps 60 % (its weight) and the unmeasured
+    node 40 %, i.e. exactly the weights. That is also the Henne-Ei answer: a
+    node that gets no work is never measured, so it must not be starved.
+    """
+    cfg, a, b = _keyed_fleet(tmp_path, pp=(PP_M5, None))
+
+    assert cfg.load_key_rates("pp", MODEL) == {"alpha": PP_M5}
+    assert cfg.target_share(a, "pp", MODEL) == pytest.approx(0.6)
+    assert cfg.target_share(b, "pp", MODEL) == pytest.approx(0.4)
+    assert max(cfg.target_share(h, "pp", MODEL) for h in (a, b)) < 1.0
+    # The other currency is untouched by that.
+    assert cfg.target_share(a, "tg", MODEL) == pytest.approx(0.569, abs=1e-3)
+
+
+def test_the_unmeasured_node_keeps_its_weight_share_of_three(tmp_path):
+    """Three nodes, two measured: the third keeps `w/Σw`, the two share the rest.
+
+    Weights 3 : 1 : 1 and rates 10 668 / 15 000 on the first two. The unmeasured
+    node keeps 1/5; the measured ones divide the remaining 4/5 in their ratio
+    (0.3479 : 0.4891 of the whole). Sum: 1.0 — the two rules are complements.
+    """
+    cfg = load_config(write_config(tmp_path, hosts=[
+        {"name": "A", "addresses": ["http://127.0.0.1:8000"], "weight": 3},
+        {"name": "B", "addresses": ["http://127.0.0.1:8001"], "weight": 1},
+        {"name": "C", "addresses": ["http://127.0.0.1:8002"], "weight": 1},
+    ]))
+    a, b, c = (cfg.host(n) for n in "ABC")
+    assert a is not None and b is not None and c is not None
+    a.model_rates[MODEL] = {"pp_tps": PP_M5}
+    b.model_rates[MODEL] = {"pp_tps": 15_000.0}
+
+    shares = {h.name: cfg.target_share(h, "pp", MODEL) for h in (a, b, c)}
+    assert shares["C"] == pytest.approx(0.2)                    # its weight
+    assert shares["A"] == pytest.approx(0.8 * PP_M5 / (PP_M5 + 15_000))
+    assert shares["B"] == pytest.approx(0.8 * 15_000 / (PP_M5 + 15_000))
+    assert sum(shares.values()) == pytest.approx(1.0)
+
+
+def test_a_model_rate_wins_over_its_nodes_rate(tmp_path):
+    """The rates are per (node, model): another model's number must not leak.
+
+    The node-level rate is what a file can declare by hand and what the rebind
+    cost model prices with; the model's own entry is the more specific
+    measurement. A model *without* an entry keeps the node's, which is what
+    makes a single `pp_tps` per host still useful.
+    """
+    cfg, a, b = _keyed_fleet(tmp_path)
+    a.pp_tps, b.pp_tps = 4_000.0, 4_000.0        # the node-level number: even
+    a.model_rates["chat-model"] = {"pp_tps": 9_000.0}
+
+    assert cfg.target_share(a, "pp", "chat-model") == pytest.approx(0.6923, abs=1e-3)
+    # …and a model without its own entry falls back to the node's rate.
+    assert cfg.target_share(a, "pp", "other-model") == pytest.approx(0.5)
+    assert cfg.target_share(b, "pp", "other-model") == pytest.approx(0.5)
+
+
+def test_the_rates_reach_the_placement_without_a_restart(tmp_path):
+    """The share is computed on every call — nothing is frozen at start-up.
+
+    An estimator replaces the numbers while RIPPLE runs; the next question must
+    already answer with the new ratio. Here the first answer is the weight (no
+    rate yet), the second the measured one.
+    """
+    cfg, a, b = _keyed_fleet(tmp_path, pp=(None, None))
+    assert cfg.target_share(a, "pp", MODEL) == pytest.approx(0.6)
+
+    a.model_rates[MODEL] = {"pp_tps": PP_M5}
+    b.model_rates[MODEL] = {"pp_tps": PP_M3}
+    assert cfg.target_share(a, "pp", MODEL) == pytest.approx(0.797, abs=1e-3)
+    assert cfg.target_share(b, "pp", MODEL) == pytest.approx(0.203, abs=1e-3)
+
+
+def test_a_host_out_of_the_split_stays_out_of_a_measured_key(tmp_path):
+    """`weight: 0` is the operator's decision and a rate must not undo it."""
+    cfg, a, b = _keyed_fleet(tmp_path)
+    b.weight = 0.0
+    b.model_rates[MODEL] = {"pp_tps": 99_999.0}
+
+    assert cfg.target_share(b, "pp", MODEL) == 0.0
+    assert cfg.target_share(a, "pp", MODEL) == pytest.approx(1.0)
+
+
+def test_the_calibration_survives_the_overlay_and_a_page_click(tmp_path):
+    """Written into `runtime.yaml` under `load_keys:`, read back on restart.
+
+    The values are runtime measurements, so the overlay is where they live: a
+    page click rewrites that whole file, and the calibration must still be in
+    it afterwards (the block is part of `as_dict`). The per-model entry is one
+    level deeper and round-trips the same way.
+    """
+    path = write_config(tmp_path, hosts=[
+        {"name": "alpha", "addresses": ["http://127.0.0.1:8000"], "weight": 3},
+        {"name": "beta", "addresses": ["http://127.0.0.1:8001"], "weight": 2},
+    ])
+    cfg = load_config(path)
+    overlay = FleetOverlay(path=tmp_path / "runtime.yaml")
+    apply_overlay(cfg, overlay)
+    overlay.set_load_keys("alpha", pp_tps=79_152.0, tg_tps=50.9)
+    overlay.set_load_keys("beta", pp_tps=35_220.0, tg_tps=41.2)
+    overlay.set_load_keys("alpha", model=MODEL, pp_tps=PP_M5)
+    overlay.set_load_keys("beta", model=MODEL, pp_tps=PP_M3)
+    overlay.override("alpha", weight=2.5)           # a page click, same file
+    save_overlay(overlay)
+
+    raw = yaml.safe_load((tmp_path / "runtime.yaml").read_text(encoding="utf-8"))
+    assert raw["load_keys"]["alpha"] == {"pp_tps": 79_152.0, "tg_tps": 50.9,
+                                            "models": {MODEL: {"pp_tps": PP_M5}}}
+    assert raw["load_keys"]["beta"]["pp_tps"] == 35_220.0
+
+    fresh = load_config(path)
+    assert apply_overlay(fresh, load_overlay(tmp_path / "runtime.yaml")) == []
+    m5, m3 = fresh.host("alpha"), fresh.host("beta")
+    assert m5 is not None and m3 is not None
+    assert (m5.pp_tps, m5.tg_tps) == (79_152.0, 50.9)
+    assert m5.model_rates[MODEL] == {"pp_tps": PP_M5}
+    # The node-level keys give the fleet's 2.25 : 1 (the 24 h estimator numbers
+    # of the operator), the model's own entry the bench's 3.92 : 1 — the two
+    # levels stay distinguishable after a restart, and the model's wins.
+    assert fresh.node_target_share(m5, "pp") == pytest.approx(0.692, abs=1e-3)
+    assert fresh.target_share(m5, "pp", MODEL) == pytest.approx(0.797, abs=1e-3)
+
+
+def test_a_load_key_for_an_unknown_host_is_a_warning_not_a_host(tmp_path):
+    """A typo in `load_keys:` must not add a machine to the fleet."""
+    path = write_config(tmp_path)
+    cfg = load_config(path)
+    overlay = FleetOverlay(path=tmp_path / "runtime.yaml")
+    overlay.set_load_keys("typo-node", pp_tps=1234.0)
+
+    warnings = apply_overlay(cfg, overlay)
+
+    assert any("typo-node" in line for line in warnings), warnings
+    assert cfg.host("typo-node") is None
+
+
+def test_a_bad_rate_in_the_overlay_is_refused_not_clamped(tmp_path):
+    """`pp_tps: 0` is not a slow node, it is not a rate — and says so."""
+    path = write_config(tmp_path)
+    cfg = load_config(path)
+    overlay = load_overlay(tmp_path / "runtime.yaml")
+    overlay.load_keys = {"alpha": {"pp_tps": 0.0}}
+
+    warnings = apply_overlay(cfg, overlay)
+
+    assert any("pp_tps" in line for line in warnings), warnings
+    only = cfg.host("alpha")
+    assert only is not None and only.pp_tps is None
+
+
+def test_a_disabled_host_has_no_share_in_either_key(tmp_path):
+    """A disabled node is skipped by the dispatcher; no key may promise it work."""
+    cfg, a, b = _keyed_fleet(tmp_path)
+    b.enabled = False
+
+    assert cfg.target_share(b, "pp", MODEL) == 0.0
+    assert cfg.target_share(b, "tg", MODEL) == 0.0
+    assert cfg.target_share(a, "pp", MODEL) == pytest.approx(1.0)
 
 
 # -- the sentence that travels with every field (issue #139) ----------------

@@ -576,3 +576,47 @@ async def test_a_reasoning_model_is_measured_through_its_reasoning_deltas(
     assert [row["state"] for row in job["curve"]["levels"]] == ["done", "done"]
     assert all(row["rate"] and row["rate"] > 0 for row in job["curve"]["levels"]), \
         job["curve"]["levels"]
+
+
+async def test_a_converter_is_not_a_sweep_candidate(stub_factory, ripple_factory,
+                                                    tmp_path, caplog):
+    """`markitdown` is a converter, not chat: no sweep and no "no sample" WARN.
+
+    The sweep filter used to exclude only utility engines (embedding/reranker),
+    so MarkItDown was tried at every level, answered without a rate, and logged
+    `calibration_curve_level_skipped ... no sample` for each one. It now uses the
+    prefill tour's chat-capable classifier: llm, vlm and an untyped model stay
+    candidates; converters and utility engines do not.
+    """
+    models = [
+        StubModel(id="small", estimated_size=SMALL, loaded=True, model_type="llm"),
+        StubModel(id="big", estimated_size=BIG, loaded=True, model_type="llm"),
+        StubModel(id="vision", estimated_size=SMALL, loaded=True, model_type="vlm"),
+        StubModel(id="untyped", estimated_size=SMALL, loaded=True, model_type=""),
+        StubModel(id="MarkItDown", estimated_size=SMALL, loaded=True,
+                  engine_type="markitdown", model_type="markitdown"),
+        StubModel(id="embed", estimated_size=SMALL, loaded=True,
+                  model_type="embedding"),
+        StubModel(id="rerank", estimated_size=SMALL, loaded=True,
+                  model_type="reranker"),
+    ]
+    a = stub_factory(models=models)
+    fake = FakeStreams(tokens=4, delay=0.01)
+    harness = await ripple_factory(_cfg(tmp_path, [
+        host_config("A", a.url, node_id=a.state.node_id)], levels=1, samples=1))
+    harness.ripple.proxy_client = fake
+
+    with caplog.at_level("WARNING", logger="ripple.calibration_api"):
+        started = await _post(harness, what="curve")
+        assert started.status_code == 202, started.text
+        expected = ["big", "small", "untyped", "vision"]
+        assert started.json()["models"] == expected
+        job = await _wait_job(harness)
+
+    assert job["state"] == "done", job
+    assert job["models"] == expected
+    assert job["curve"]["models"] == expected
+    assert set(fake.models) == set(expected)
+    assert not any("calibration_curve_level_skipped" in rec.getMessage()
+                   and "MarkItDown" in rec.getMessage()
+                   for rec in caplog.records)

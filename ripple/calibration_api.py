@@ -51,7 +51,7 @@ from . import calibration as engine
 from .backends import ModelInfo
 from .curve import SOURCE_CALIBRATION
 from .hosts import epoch_seconds
-from .utility import is_utility_type
+from .prefill_tour import TOUR_DEADLINE_SECONDS, has_prefill
 
 log = logging.getLogger("ripple.calibration_api")
 
@@ -125,8 +125,15 @@ class Plan:
 # Helpers: identity, sizes, time
 # ---------------------------------------------------------------------------
 def _node_id(host) -> str | None:
-    """The FA-21 identity: configured first, then what the node reported."""
-    return host.cfg.node_id or host.node_id_seen
+    """The FA-21 key: the machine identity, then the cluster ids (issue #284).
+
+    `owner_hash` is the machine — it survives a rename, a re-address and a
+    cluster that is switched off — so it is the key. The declared `node_id` and
+    the cluster id the node reported stay as fallbacks: while `device-info` is
+    unreadable the identity is unknown, and a curve measured under the old key
+    must still be found instead of silently reading as "never calibrated".
+    """
+    return host.identity_seen or host.cfg.node_id or host.node_id_seen
 
 
 def _size_gb(info: ModelInfo) -> float:
@@ -876,6 +883,17 @@ async def _run_job(ripple, host, name: str, job: dict[str, Any],
             measured.append(info.id)
             log.info("calibration_sample node=%s model=%s size_gb=%.2f seconds=%.1f",
                      name, info.id, size_gb, seconds)
+            # Free the node before the next candidate is tried (#304): a node
+            # whose largest model nearly fills it refuses every load that
+            # follows, so the sweep would measure only one model even when two
+            # are measurable. Each load then also starts from the same
+            # residency, which is the honest measurement. `attempted` already
+            # names this model, so the final `_restore` still verifies it.
+            job["step"] = f"unload {info.id}"
+            left = await _restore(host, [info.id])
+            if left:
+                raise _CalibrationFailed(
+                    "could not unload " + ", ".join(left) + " after measuring it")
 
         job["step"] = "unload"
         leftovers = await _restore(host, attempted)
@@ -899,7 +917,7 @@ async def _run_job(ripple, host, name: str, job: dict[str, Any],
             store.nodes.update(fresh.nodes)
         engine.record(store, str(node_id), [pair for pair, _ in pairs],
                       by="dashboard", when=_now_iso(),
-                      models=[model for _, model in pairs])
+                      models=[model for _, model in pairs], host=name)
         engine.save(path, store)
         ripple.stats.calibrations_ok += 1
         # `state` and `step` are set at the end of the `finally` block: the job
@@ -1099,10 +1117,14 @@ def build_router(ripple) -> APIRouter:
         if what in ("curve", "both"):
             residency = await _residency(host)
             allow = host.cfg.models
+            # Same chat-capable classifier as the prefill tour: utility engines
+            # (`embedding`, `reranker`) and converters (`markitdown`) have no
+            # decode rate to sweep, while an empty type is "the node did not
+            # say" and stays a candidate.
             curve_models = sorted(
                 m.id for m in residency.values()
                 if m.loaded and (not allow or m.id in allow)
-                and not is_utility_type(host.model_type(m.id)))
+                and has_prefill(host, m.id))
             if what == "curve" and not curve_models:
                 return _conflict(
                     f"no resident model on {name} is one the fleet would serve; "
@@ -1225,10 +1247,14 @@ def build_router(ripple) -> APIRouter:
 
         store = ripple.fleet.calibration
         node_id = _node_id(host)
-        entry: dict[str, Any] = {}
-        if store is not None and node_id:
-            entry = store.nodes.get(str(node_id)) or {}
-        source = engine.source_for(store, node_id) if store is not None else "default"
+        # The entry, not the key: while `device-info` is unreadable the identity
+        # is unknown and the key falls back to the cluster id, so the association
+        # (`host`) is what still finds a curve that was already carried over
+        # (issue #284).
+        entry: dict[str, Any] = (engine.entry_for(store, node_id, name)
+                                 if store is not None else None) or {}
+        source = (engine.source_for(store, node_id, name)
+                  if store is not None else "default")
 
         samples: list[dict[str, Any]] = []
         stored = entry.get("samples") or []
@@ -1281,5 +1307,103 @@ def build_router(ripple) -> APIRouter:
             "plan": plan.as_dict(),
             "threads": bound,
         })
+
+    # -- the prefill tour (issue #291) --------------------------------------
+    @router.post("/admin/prefill-tour")
+    async def prefill_tour_start(request: Request) -> JSONResponse:
+        """Start the tour, or answer the pairs it *would* visit (`dry_run=1`).
+
+        Fleet-wide, not per node: the whole point is that the nodes are visited
+        in one order with one prompt size, so a per-node route would leave the
+        comparability of the ratios to the caller. `nodes` narrows the visit
+        (repeatable), `allow_load=1` lifts the residency rule, `deadline` bounds
+        the run in seconds. A dry run sends nothing to any node — it answers the
+        same selection the run would use.
+        """
+        denied = ripple._require_admin(request)
+        if denied is not None:
+            return denied
+        params = request.query_params
+        nodes = [name for name in params.getlist("nodes") if name]
+        if not nodes:
+            nodes = [name for name in params.getlist("node") if name]
+        unknown = [name for name in nodes if ripple.fleet.get(name) is None]
+        if unknown:
+            return _unknown(unknown[0])
+        allow_load = (params.get("allow_load") or "").strip().lower() in _TRUE
+        dry_run = (params.get("dry_run") or "").strip().lower() in _TRUE
+        try:
+            deadline = float(params.get("deadline") or TOUR_DEADLINE_SECONDS)
+        except ValueError:
+            return JSONResponse(
+                {"error": {"message": f"deadline must be a number of seconds; "
+                                      f"got {params.get('deadline')!r}"}},
+                status_code=400)
+        if deadline < 0:
+            return JSONResponse(
+                {"error": {"message": "deadline must not be negative"}},
+                status_code=400)
+        if dry_run:
+            return JSONResponse(ripple.prefill_tour_plan(nodes=nodes or None,
+                                                         allow_load=allow_load))
+        try:
+            view = ripple.start_prefill_tour(nodes=nodes or None,
+                                             allow_load=allow_load,
+                                             deadline=deadline)
+        except RuntimeError as exc:
+            return _conflict(str(exc))
+        return JSONResponse(view, status_code=202)
+
+    @router.get("/admin/prefill-tour")
+    async def prefill_tour_state(request: Request) -> JSONResponse:
+        """Progress (`n/m`), the visited rates and the summary of the last tour."""
+        denied = ripple._require_admin(request)
+        if denied is not None:
+            return denied
+        return JSONResponse(ripple.prefill_tour_view())
+
+    @router.post("/admin/calibration/decline")
+    async def calibration_decline(request: Request) -> JSONResponse:
+        """Record that this pair's calibration is declined (issue #292).
+
+        A decline is a record, not a silence: the pair keeps its missing price
+        and `ripple doctor` keeps naming it, but the dashboard banner stops
+        asking. `DELETE` on the same path clears the flag and the offer returns.
+        """
+        denied = ripple._require_admin(request)
+        if denied is not None:
+            return denied
+        try:
+            body = await request.json()
+        except ValueError:
+            body = {}
+        if not isinstance(body, dict):
+            body = {}
+        host, model = str(body.get("host") or ""), str(body.get("model") or "")
+        if not host or not model:
+            return JSONResponse(
+                {"error": {"message": "host and model are required"}},
+                status_code=400)
+        try:
+            return JSONResponse(ripple.decline_calibration(host, model))
+        except KeyError:
+            return _unknown(host)
+
+    @router.delete("/admin/calibration/decline")
+    async def calibration_allow(request: Request) -> JSONResponse:
+        """Clear one decline — the offer returns on the next `/healthz` poll."""
+        denied = ripple._require_admin(request)
+        if denied is not None:
+            return denied
+        params = request.query_params
+        host, model = (params.get("host") or "").strip(), (params.get("model") or "").strip()
+        if not host or not model:
+            return JSONResponse(
+                {"error": {"message": "host and model are required"}},
+                status_code=400)
+        try:
+            return JSONResponse(ripple.allow_calibration(host, model))
+        except KeyError:
+            return _unknown(host)
 
     return router

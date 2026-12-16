@@ -11,12 +11,13 @@ import ast
 import inspect
 import ipaddress
 import logging
+import math
 import os
 import re
 import textwrap
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import yaml
 
@@ -195,6 +196,15 @@ def _model_root_warnings(roots: Any, *, where: str) -> list[str]:
     return out
 
 
+#: RIPPLE's own fallback for `max_inflight`, in effect only when **neither** the
+#: file nor the node names a cap: an older oMLX without
+#: `/admin/api/global-settings`, a foreign backend, a node that timed out. The
+#: number RIPPLE hard-coded before the node's own scheduler answered
+#: (`scheduler.max_concurrent_requests`), kept as the last resort so a fleet
+#: without the admin route behaves exactly as it did.
+DEFAULT_MAX_INFLIGHT = 8
+
+
 @dataclass
 class HostConfig:
     """Layer A — static configuration of one host (§5.1)."""
@@ -215,11 +225,24 @@ class HostConfig:
     #: `~/.ripple/secrets.yaml#omlx.fleet`. A literal `api_key` wins, so older
     #: files keep working — `ripple doctor` says when one still does.
     api_key_file: str = ""
-    max_inflight: int = 8         # hard upper bound (FA-5)
+    #: The hard admission limit (FA-5) — **and an override**, not the default.
+    #: The number belongs to the node: oMLX publishes its own
+    #: `scheduler.max_concurrent_requests` and `HostRuntime` reads it on the probe
+    #: tick (`HostRuntime.max_inflight`). A file that names one wins — an operator
+    #: who writes `max_inflight: 6` has said something about this machine, and a
+    #: probe must not silently raise it back to 16.
+    #:
+    #: `None` is the **"not set"** state and means "follow the node", which is
+    #: what every file written before this field existed now says by saying
+    #: nothing. It is never 0 and never "unlimited": every reader goes through
+    #: `HostRuntime.max_inflight`, which resolves it to the node's number and
+    #: falls back to `DEFAULT_MAX_INFLIGHT` (8) when the node does not answer.
+    max_inflight: int | None = None
     #: The same bound for utility traffic — embeddings and reranks (issue #193).
     #: Its own budget, because a bulk ingest runs for hours and would otherwise
-    #: hold every slot a conversation needs. `None` follows `max_inflight`, so
-    #: an existing file keeps behaving exactly as it did.
+    #: hold every slot a conversation needs. `None` follows `max_inflight` — the
+    #: number *in effect*, so an unconfigured host still follows the node's cap
+    #: and an existing file keeps behaving exactly as it did.
     max_inflight_utility: int | None = None
     max_threads: int = 20         # thread slots (FA-19)
     spill_threshold: int = 3      # considered full from here on (FA-5)
@@ -230,9 +253,43 @@ class HostConfig:
     #: forecast would refuse the load first and the preference would be dead.
     #: It steers bytes, it never vetoes one — see `placement.choose()`.
     memory_pressure: float | None = None
+    #: The two measured rates of the machine — the **load keys**.
+    #: `pp_tps` is prefill (prompt processing), `tg_tps` is decode (token
+    #: generation); both optional and both measured, never a preference. These
+    #: two are the *node's* number: the rate the machine delivers for any model
+    #: it serves, which is what a file can declare by hand and what the rebind
+    #: cost model prices a cold prefill with (`prompt_tokens / pp_tps`, #81).
+    #: A rate that belongs to one model lives in `model_rates` and wins there.
     pp_tps: float | None = None   # measured cold prefill tok/s (rebind cost model)
     tg_tps: float | None = None   # measured idle decode tok/s — the capability, not
                                   # the moment: live rates follow the current load
+    #: The same two rates per model — `{"BGE-M3-embedding": {"pp_tps": 10668.0,
+    #: "tg_tps": 51.2}}`. Measured per (node, model), because a
+    #: prefill rate is a property of the engine and the batch size, not of the
+    #: machine alone: 3.92 : 1 between the two nodes at batch 16 and 3.12 : 1 at
+    #: batch 64 on the *same* pair. A model without an entry uses the node's
+    #: `pp_tps` / `tg_tps`; a node with neither is unmeasured and its share is
+    #: the weight (`Config.target_share`).
+    model_rates: dict[str, dict[str, float]] = field(default_factory=dict)
+    #: The measured prefill **size curve** per model (issue #290):
+    #: `{"DeepSeek-...": {2059: 3041.9, 7992: 3688.6, ...}}` — prompt tokens
+    #: (int keys in memory) → cold prefill tok/s. A rebind price is interpolated
+    #: from this at the thread's own `prompt_tokens`; the scalar `pp_tps` is the
+    #: fallback for a pair without a curve. Model-level only, like `model_rates`:
+    #: a prefill rate is a property of the engine and the prompt size, not of the
+    #: machine alone. Filled by `apply_overlay` from
+    #: `load_keys.<host>.models.<model>.pp_curve`; never read from `config.yaml`.
+    pp_curves: dict[str, dict[int, float]] = field(default_factory=dict)
+    #: Who owns each rate — `{"*:pp": "operator", "BGE-M3:tg": "estimated"}`.
+    #: A rate is a measurement, and two parties take measurements: the operator
+    #: (an admin POST, a hand edit of the overlay, a line in `config.yaml`) and
+    #: the estimator over the ledger (`ripple/estimator.py`). The estimator
+    #: never overwrites an operator value, so it has to be able to tell them
+    #: apart — and "which of the two wrote this" cannot be recovered from the
+    #: number itself. Absent means the operator: a value nobody marked was
+    #: written by hand, which is the rule the overlay read applies too. Not read
+    #: from YAML; it is assigned by whoever writes the rate.
+    rate_source: dict[str, str] = field(default_factory=dict)
     models: list[str] = field(default_factory=list)   # allow-list
     warmup: list[str] = field(default_factory=list)   # FA-16
     prefer_resident: bool = True  # FA-12
@@ -272,17 +329,106 @@ class HostConfig:
         return not self.models or model in self.models
 
     @property
-    def utility_budget(self) -> int:
-        """The cap utility traffic is admitted against, never `None`.
+    def utility_budget(self) -> int | None:
+        """The utility cap **as declared** — `None` when it follows `max_inflight`.
 
-        The field is optional so that an existing config follows `max_inflight`;
-        every reader — admission, the new-thread gate, `/config`, the page —
-        wants the number in effect, not the declaration, so the fallback lives
-        here once instead of at each call site.
+        The field is optional so that an existing config follows `max_inflight`.
+        This property is the *declaration* resolved one step (a configured
+        utility budget is itself; otherwise whatever `max_inflight` says, which
+        is `None` when the file does not name one either). It cannot go further
+        than that: whether `max_inflight` is 6 or the node's 16 is known only to
+        `HostRuntime`, which is where the number in effect comes from
+        (`HostRuntime.utility_budget`). Admission reads that one, never this.
         """
         if self.max_inflight_utility is None:
             return self.max_inflight
         return self.max_inflight_utility
+
+
+# -- who owns a load key ---------------------------------------------------
+# A rate has two authors: the operator and the estimator over the ledger. The
+# mark has to live next to the number, because "which of the two wrote this" is
+# not recoverable from the value — and the estimator's one rule is that it never
+# overwrites the operator's (`ripple/estimator.py`).
+#: Who may write a rate. `operator` is the default for a value nobody marked (a
+#: hand-written number, a `config.yaml` rate, an admin POST before the mark
+#: existed); `estimated` is the load-key estimator's own, which it may replace;
+#: `calibration` is the prefill tour's (issue #291), which **only the next tour**
+#: replaces — the estimator must not overwrite a 16 000-token cold measurement
+#: with a p90 over whatever minutes the traffic happened to produce.
+LOAD_KEY_SOURCES = ("operator", "estimated", "calibration")
+#: The default for a rate nobody marked: a hand-written number, from an admin
+#: POST before the mark existed, from `config.yaml` or from a hand-edited
+#: overlay. The estimator therefore only ever writes a value it can recognise as
+#: its own, and a fleet that has never run it keeps every number it had.
+LOAD_KEY_SOURCE_DEFAULT = "operator"
+#: The longest window the estimator may read: the ledger keeps the minute grid
+#: for 24 h (`host_stats.MINUTE_RETENTION`), so a longer span would silently be
+#: a 24 h read that claims more.
+ESTIMATOR_WINDOW_MAX = 24 * 3600.0
+
+
+def load_key_source_key(currency: str, model: str | None = None) -> str:
+    """The `HostConfig.rate_source` key for one rate — `"*:pp"`, `"<model>:tg"`.
+
+    One key per (model, currency), `*` for the node's own rate. A single string
+    per rate rather than a nested map: the mark is read on the request path
+    (`target_share` is not, but the estimator asks for every pair every few
+    minutes), and a flat dict is one lookup instead of three.
+    """
+    return f"{model or '*'}:{currency}"
+
+
+def _read_rate_source(raw: Any) -> dict[str, str]:
+    """One `source:` block of the overlay: `{field: "estimated"}` and nothing else.
+
+    Only a field name the block can hold and one of `LOAD_KEY_SOURCES` survive.
+    A typo (`"estimate"`) must not become a mark, and an unknown key must not
+    ride into `HostConfig.rate_source` where the estimator reads it.
+    """
+    if not isinstance(raw, dict):
+        return {}
+    allowed = (*LOAD_KEY_FIELDS, "pp_curve")
+    return {str(key): str(value) for key, value in raw.items()
+            if key in allowed and value in LOAD_KEY_SOURCES}
+
+
+def parse_pp_curve(raw: Any, name: str = "pp_curve") -> dict[int, float]:
+    """Validate a prefill size curve: `{prompt_tokens: tok/s}` (issue #290).
+
+    A curve is a measurement, so a malformed one is refused with a sentence
+    instead of being silently dropped: at least one point, every size an
+    integer ≥ 1, every rate a positive finite number. String keys (the YAML
+    shape) are normalised to `int` in memory, sorted by size. Returns a new
+    dict; never mutates `raw`.
+    """
+    if not isinstance(raw, dict) or not raw:
+        raise ConfigError(
+            f"{name}: a size curve must be a non-empty mapping of prompt "
+            f"tokens to tok/s, got {raw!r}")
+    out: dict[int, float] = {}
+    for key, value in raw.items():
+        if isinstance(key, bool):
+            raise ConfigError(f"{name}: {key!r} is not a prompt size")
+        try:
+            size = int(str(key).strip())
+        except (TypeError, ValueError) as exc:
+            raise ConfigError(
+                f"{name}: {key!r} is not a prompt size (whole prompt tokens)") from exc
+        if size < 1:
+            raise ConfigError(f"{name}: prompt size must be >= 1, got {size}")
+        try:
+            rate = float(value)
+        except (TypeError, ValueError) as exc:
+            raise ConfigError(
+                f"{name}: rate for {size} must be a number, got {value!r}") from exc
+        if not math.isfinite(rate) or rate <= 0.0:
+            raise ConfigError(
+                f"{name}: rate for {size} must be > 0 and finite, got {rate!r}")
+        out[size] = rate
+    if not out:
+        raise ConfigError(f"{name}: at least one point is required")
+    return dict(sorted(out.items()))
 
 
 @dataclass
@@ -349,6 +495,41 @@ class OptimizerConfig:
 
 
 @dataclass
+class EstimatorConfig:
+    """The load-key estimator: both rates, derived from the ledger's counters.
+
+    The two keys (`pp_tps`, `tg_tps`) are measurements, and the fleet takes them
+    all day without anyone asking: every answered request already lands in
+    `host_stats` with its tokens and its prefill/decode seconds. This block is
+    the schedule and the thresholds of the reader that turns that into the two
+    rates (`ripple/estimator.py`), so a node that joins the fleet wanders to its
+    place and a model switch pulls its own numbers after it — no button, no
+    synthetic benchmark.
+
+    `interval_seconds` is how often the estimator looks (a few minutes: the
+    numbers move on the scale of a workday, not of a request), `window_seconds`
+    the rolling span it reads (24 h — the ledger's minute map). `min_minutes` is
+    the sample size below which a pair gets **no** value: a rate from two
+    minutes of traffic is noise, and a value the estimator invented would feed
+    back into the placement that produced the traffic.
+
+    `write_seconds` and `write_share` are the file policy. A recomputation every
+    few minutes sets the rate in memory (`persist: false`); the overlay is
+    rewritten only when an hour has passed or a rate moved by more than
+    `write_share` — an atomic write is cheap but not free, and a file rewritten
+    every five minutes with the third decimal of a tok/s is churn nobody reads.
+    """
+
+    enabled: bool = True
+    interval_seconds: float = 300.0     # 5 min
+    window_seconds: float = 86400.0     # 24 h — the minute map's span
+    min_minutes: int = 5
+    quantile: float = 0.9
+    write_seconds: float = 3600.0
+    write_share: float = 0.10
+
+
+@dataclass
 class MigrateConfig:
     """The arriving turn (issue #95, §6.4): may *this* turn move the thread?
 
@@ -382,11 +563,12 @@ class MigrateConfig:
     #: (issue #218). The price of a move is `prompt_tokens / pp_tps`, and a node
     #: with no `hosts[].pp_tps`, no `rebind.default_pp_tps` and no cold request
     #: in the ledger had no price at all — the decision answered `no pp_tps`
-    #: 6889 times and never moved. A probe (one ~512-token completion,
-    #: `max_tokens: 1`) produces the measurement, and this cooldown keeps it to
-    #: one per `(host, model)` per window: a node that cannot answer is asked
-    #: again in 15 minutes, not on every 30 s scan. In memory only — a restart
-    #: may measure once more.
+    #: 6889 times and never moved. A probe (one ~8 000-token completion,
+    #: `max_tokens: 1` — issue #290: at 512 tokens it measured the fixed cost of
+    #: the request, not the prefill) produces the measurement, and this cooldown
+    #: keeps it to one per `(host, model)` per window: a node that cannot answer
+    #: is asked again in 15 minutes, not on every 30 s scan. In memory only — a
+    #: restart may measure once more.
     probe_cooldown_seconds: float = 900.0
 
 
@@ -590,6 +772,10 @@ class PlacementConfig:
     balance_rel_threshold: float = 1.5
     rebind: "RebindConfig" = field(default_factory=lambda: RebindConfig())
     optimizer: "OptimizerConfig" = field(default_factory=lambda: OptimizerConfig())
+    # The estimator that derives both load keys from the ledger (see
+    # `ripple/estimator.py`). Its own block: it reads the same counters the
+    # ledger writes and writes the same rates the operator may set by hand.
+    estimator: "EstimatorConfig" = field(default_factory=lambda: EstimatorConfig())
     # The arriving turn (issue #95): the same price as `rebind`, asked at the
     # moment a prompt is about to be prefilled, where a move can still pay.
     migrate: "MigrateConfig" = field(default_factory=lambda: MigrateConfig())
@@ -613,6 +799,12 @@ class PlacementConfig:
     # pair that is `disabled` (no dispatch) or `hidden` (gone from /v1/models).
     # Persisted for the same reason.
     model_policy_file: str = "~/.ripple/models.yaml"
+    # The measurement window (`ripple/quiet.py`, issue #281): while it is open
+    # only the listed client keys are served. Persisted as an end timestamp, so
+    # it expires without a process — the return path that does not need a
+    # `finally`. `quiet_max_minutes` bounds what `POST /admin/quiet` accepts.
+    quiet_file: str = "~/.ripple/quiet.yaml"
+    quiet_max_minutes: float = 240.0
     # The measured concurrency curve (`ripple/curve.py`, issue #210). The live
     # ring holds one hour; this file is what makes a level survive the restart
     # that would otherwise leave the optimizer with nothing to divide by.
@@ -859,12 +1051,17 @@ FIELD_HELP: dict[str, str] = {
                       "conversations here.",
     "hosts.*.max_inflight": "The hard cap on concurrent requests this host may "
                             "carry; at the cap it takes nothing more and the "
-                            "request spills to another node or waits.",
+                            "request spills to another node or waits. An empty "
+                            "value follows the node's own scheduler cap "
+                            "(`scheduler.max_concurrent_requests`), then the "
+                            "default 8.",
     "hosts.*.max_inflight_utility": "The hard cap for utility traffic alone "
                                     "(embeddings, reranks), so a bulk ingest "
                                     "cannot hold the slots a conversation needs; "
-                                    "empty follows `max_inflight`, and a value "
-                                    "above it is refused.",
+                                    "empty follows the effective `max_inflight` "
+                                    "— the configured number or the node's own "
+                                    "scheduler cap — and a value above it is "
+                                    "refused.",
     "hosts.*.spill_threshold": "From this many running requests the host counts as "
                                "full for new threads, even while it still has free "
                                "slots; it must not exceed `max_inflight`.",
@@ -943,8 +1140,118 @@ class Config:
     def total_weight(self) -> float:
         return sum(h.weight for h in self.hosts if h.enabled) or 1.0
 
-    def target_share(self, host: HostConfig) -> float:
-        """The host's share of new threads — `0.0` for a host that is switched off.
+    #: The two load-key fields, `currency` → the `HostConfig` attribute it reads.
+    LOAD_KEY_FIELD: ClassVar[dict[str, str]] = {"pp": "pp_tps", "tg": "tg_tps"}
+
+    def load_key_rate(self, host: HostConfig, currency: str,
+                      model: str | None = None) -> float | None:
+        """This host's measured rate in `currency`, or `None`.
+
+        The model's own rate wins over the node's, in that order: a prefill
+        rate is a property of the engine and the batch it is fed, so the entry
+        under `model_rates[model]` is the more specific measurement and the
+        node-level `pp_tps` is what an older file (and the rebind cost model)
+        carries for every model. `None` is *unmeasured* — not zero, and not
+        slow.
+        """
+        field = self.LOAD_KEY_FIELD.get(currency)
+        if field is None:
+            return None
+        if model:
+            own = (host.model_rates.get(model) or {}).get(field)
+            if own and own > 0:
+                return float(own)
+        node = getattr(host, field)
+        return float(node) if node and node > 0 else None
+
+    def load_key_source(self, host: HostConfig, currency: str,
+                        model: str | None = None) -> str | None:
+        """Who wrote this rate — `"operator"`, `"estimated"`, or `None`.
+
+        `None` means there is no rate to argue about. Everything that is not
+        explicitly marked `estimated` is the operator's: a value from
+        `config.yaml`, from a hand-edited overlay, from an admin POST before the
+        mark existed. The rule is one-way on purpose — a rate the estimator did
+        not write must never be replaced by one it computed, and the alternative
+        (treating an unmarked value as "mine") would silently overwrite a
+        measurement the operator took himself.
+        """
+        field = self.LOAD_KEY_FIELD.get(currency)
+        if field is None:
+            return None
+        mark = host.rate_source.get(load_key_source_key(currency, model))
+        if model:
+            has = bool((host.model_rates.get(model) or {}).get(field))
+        else:
+            has = bool(getattr(host, field))
+        if not has:
+            return None
+        if mark in LOAD_KEY_SOURCES:
+            return mark
+        return LOAD_KEY_SOURCE_DEFAULT
+
+    def load_key_curve(self, host: HostConfig, model: str | None) -> dict[int, float] | None:
+        """The measured prefill **size curve** of this (host, model), or `None`.
+
+        Model-level only (issue #290): the curve is `prompt_tokens → tok/s` with
+        integer keys in memory, validated on every read so a hand-edited or
+        legacy value cannot become a price. `None` means absent or invalid —
+        the caller falls back to the scalar rate / probe chain.
+        """
+        if not model:
+            return None
+        raw = (host.pp_curves or {}).get(str(model))
+        if not isinstance(raw, dict) or not raw:
+            return None
+        try:
+            return parse_pp_curve(raw, f"load_keys.{host.name}.models.{model}.pp_curve")
+        except ConfigError:
+            return None
+
+    def load_key_curve_source(self, host: HostConfig, model: str | None) -> str | None:
+        """Who wrote the size curve — `"calibration"`, `"estimated"` or `"operator"`.
+
+        `None` when there is no valid curve to argue about; an unmarked curve is
+        the operator's, the same rule `load_key_source` applies to a scalar.
+        """
+        if self.load_key_curve(host, model) is None:
+            return None
+        mark = host.rate_source.get(load_key_source_key("pp_curve", str(model)))
+        if mark in LOAD_KEY_SOURCES:
+            return mark
+        return LOAD_KEY_SOURCE_DEFAULT
+
+    def load_key_rates(self, currency: str,
+                       model: str | None = None) -> dict[str, float] | None:
+        """Every enabled host that *has* a rate in `currency` — or `None`.
+
+        The measured hosts only, and that is deliberate: a node
+        that was just added has no rate yet, and dropping the whole fleet back
+        to the weights because of it would freeze the calibration at every
+        join. The shares are then split in two — the unmeasured nodes keep the
+        share their weight says, the measured ones divide the rest in their
+        measured ratio (`target_share`). A node without a rate therefore always
+        keeps *some* work, which is what lets it be measured at all.
+
+        `None` when no host has a rate: nothing to derive, the weights rule.
+        A host the operator took out of the split (`weight: 0`) is never in
+        here — his decision, and a share derived from a rate would silently put
+        the node back in.
+        """
+        if currency not in self.LOAD_KEY_FIELD:
+            return None
+        rates: dict[str, float] = {}
+        for host in self.enabled_hosts():
+            if host.weight <= 0:
+                continue
+            rate = self.load_key_rate(host, currency, model)
+            if rate:
+                rates[host.name] = rate
+        return rates or None
+
+    def target_share(self, host: HostConfig, currency: str = "slots",
+                     model: str | None = None) -> float:
+        """The host's share of new work — `0.0` for a host that is switched off.
 
         `total_weight` counts the enabled hosts only, so the plain quotient would
         hand a disabled host a share it can never receive: the parameter table
@@ -953,10 +1260,81 @@ class Config:
         takes candidates from `enabled` hosts only). The weight stays what it
         is — a wish for the day the node comes back — but the share is what the
         fleet does, and a disabled node gets nothing.
+
+        `currency` says *which* work the share is about:
+
+        * `slots` — the thread slots, i.e. the hand-written `weight`. This is
+          the default and the exact behaviour of every caller written before the
+          two keys existed;
+        * `pp` — prefill-bound work (embedding, rerank): `pp_tps_i / Σ pp_tps`;
+        * `tg` — decode-bound work (chat): `tg_tps_i / Σ tg_tps`.
+
+        `model` is the model the work is for, and without it `pp`/`tg` answer
+        the weight quotient: the rates are measured **per (node, model)**, and a
+        number that mixes models must not pretend to be a share of this one.
+        `placement` always passes the model it is placing.
+
+        **Partial calibration.** A node without a rate does not sink the
+        currency: it keeps the share its weight says (`w_i / Σw`), and the
+        measured nodes divide the remainder `1 − Σw_unmeasured / Σw` in their
+        measured ratio. With every node measured the remainder is 1 and this is
+        the plain `rate_i / Σrate`; with none measured it is the weights. With
+        one measured node of two it is the weights again (60 / 40 for 3 : 2) —
+        the calibration of a single node has nothing to compare against, and
+        the unmeasured node keeps enough work to be measured next time. That is
+        the whole reason the rule is not all-or-nothing: a fresh node that got
+        0 % would never get a rate, and never getting a rate is how it stays at
+        0 %.
         """
         if not host.enabled:
             return 0.0
+        if currency in self.LOAD_KEY_FIELD and model:
+            rates = self.load_key_rates(currency, model)
+            if rates is not None:
+                return self._split_share(host, rates)
         return host.weight / self.total_weight
+
+    def node_target_share(self, host: HostConfig, currency: str) -> float:
+        """The node-level share — what `/healthz → hosts[].target_share_pp` says.
+
+        The same arithmetic as `target_share`, but from the *node's* rate
+        (`hosts[].pp_tps` / `tg_tps`) instead of a model's. It answers "how
+        would this machine's own rate split the work", which is the number an
+        operator can check against the two `tok/s` figures in the node row; a
+        model with its own rate has its own share on the model row, and that is
+        the one placement uses. Never called by placement: a request always
+        knows its model.
+        """
+        if not host.enabled:
+            return 0.0
+        if currency in self.LOAD_KEY_FIELD:
+            rates: dict[str, float] = {}
+            for h in self.enabled_hosts():
+                if h.weight <= 0:
+                    continue
+                field = self.LOAD_KEY_FIELD[currency]
+                rate = getattr(h, field)
+                if rate and rate > 0:
+                    rates[h.name] = float(rate)
+            if rates:
+                return self._split_share(host, rates)
+        return host.weight / self.total_weight
+
+    def _split_share(self, host: HostConfig, rates: dict[str, float]) -> float:
+        """One host's share of a partly measured fleet (`target_share`).
+
+        `rates` holds the hosts that *have* a measurement. The unmeasured ones
+        keep `w_i / Σw`; the measured ones divide what is left in the ratio of
+        their rates. Both branches sum to 1 over the enabled hosts with a
+        weight — the two rules are complements, not two guesses.
+        """
+        eligible = [h for h in self.enabled_hosts() if h.weight > 0]
+        total = sum(h.weight for h in eligible) or 1.0
+        unmeasured = sum(h.weight for h in eligible if h.name not in rates)
+        measured_part = max(0.0, 1.0 - unmeasured / total)
+        if host.name in rates:
+            return measured_part * rates[host.name] / sum(rates.values())
+        return host.weight / total
 
     def host(self, name: str) -> HostConfig | None:
         for h in self.hosts:
@@ -1041,9 +1419,16 @@ class Config:
                 "share": round(self.target_share(h), 4),
                 "addresses": list(h.addresses),
                 "node_id": h.node_id or "not configured",
+                # The declaration: `null` is "not set", which means the node's
+                # own `scheduler.max_concurrent_requests` decides (issue
+                # omlx-limits). The number in effect is `hosts[].max_inflight`
+                # in `/healthz`, next to where it came from.
                 "max_inflight": h.max_inflight,
-                # The number in effect, never null (issue #193): `null` means
-                # "follow max_inflight", which is what the operator reads here.
+                # The declaration, resolved one step: a configured budget is
+                # itself, `null` means "follow max_inflight" — which is what the
+                # operator reads here, and `null` only when the file names
+                # neither, in which case the node's cap decides at runtime
+                # (issue #193).
                 "max_inflight_utility": h.utility_budget,
                 "max_threads": h.max_threads,
                 "spill_threshold": h.spill_threshold,
@@ -1137,6 +1522,32 @@ _HOST_KEYS: frozenset[str] = frozenset({
     "models", "warmup", "prefer_resident", "replication", "pp_tps", "tg_tps",
     "cluster", "member_ids", "memory_pressure",
 })
+
+
+def _parse_model_rates(raw: Any, host: str) -> dict[str, dict[str, float]]:
+    """`hosts.<n>.model_rates` — the load keys per model.
+
+    Shape: `{model: {"pp_tps": 10668.0, "tg_tps": 51.2}}`. A key that is not a
+    measured rate is dropped rather than refused, the same leniency the loader
+    shows for the other optional host fields: a file with a typo in one model's
+    block must still start, and the model simply keeps the node's rate.
+    """
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, dict[str, float]] = {}
+    for model, block in raw.items():
+        if not isinstance(block, dict) or not str(model).strip():
+            continue
+        rates = {}
+        for key in ("pp_tps", "tg_tps"):
+            value = block.get(key)
+            if value is None:
+                continue
+            rates[key] = _num(value, f"host {host}: model_rates.{model}.{key}",
+                              minimum=1.0)
+        if rates:
+            out[str(model).strip()] = rates
+    return out
 
 
 def _parse_host(raw: dict[str, Any], defaults: dict[str, Any], idx: int) -> HostConfig:
@@ -1292,7 +1703,14 @@ def _parse_host(raw: dict[str, Any], defaults: dict[str, Any], idx: int) -> Host
         backend=backend,
         api_key=str(merged.get("api_key") or ""),
         api_key_file=str(merged.get("api_key_file") or ""),
-        max_inflight=_int(merged.get("max_inflight", 8), f"host {name}: max_inflight", minimum=1),
+        # The override, not the default: `null` or absent means "follow the
+        # node's own `scheduler.max_concurrent_requests`" and the resolution
+        # happens in `HostRuntime.max_inflight` (issue omlx-limits). A written
+        # value is validated here like any other capacity — `0` is refused
+        # rather than read as "no traffic" or "unlimited".
+        max_inflight=(
+            _int(merged["max_inflight"], f"host {name}: max_inflight", minimum=1)
+            if merged.get("max_inflight") is not None else None),
         # Absent or null means "follow max_inflight" (issue #193). The check
         # below is what keeps a budget from being larger than the machine's
         # whole admission limit — the same shape as `spill_threshold`.
@@ -1320,17 +1738,24 @@ def _parse_host(raw: dict[str, Any], defaults: dict[str, Any], idx: int) -> Host
                 if merged.get("pp_tps") else None),
         tg_tps=(_num(merged["tg_tps"], f"host {name}: tg_tps", minimum=1.0)
                 if merged.get("tg_tps") else None),
+        model_rates=_parse_model_rates(merged.get("model_rates"), name),
     )
     if host.weight <= 0:
         host.weight = 0.0
-    if host.spill_threshold > host.max_inflight:
-        raise ConfigError(f"host {name}: spill_threshold ({host.spill_threshold}) "
-                          f"must not exceed max_inflight ({host.max_inflight})")
-    if (host.max_inflight_utility is not None
-            and host.max_inflight_utility > host.max_inflight):
-        raise ConfigError(
-            f"host {name}: max_inflight_utility ({host.max_inflight_utility}) "
-            f"must not exceed max_inflight ({host.max_inflight})")
+    # The cross-field rules only apply to a cap the *file* names. Without one,
+    # the number comes from the node at probe time (issue omlx-limits) and cannot
+    # be checked here: a `spill_threshold` above the node's answer simply never
+    # triggers (admission refuses at the cap first), and a utility budget follows
+    # `max_inflight` by construction, so the two cannot contradict each other.
+    if host.max_inflight is not None:
+        if host.spill_threshold > host.max_inflight:
+            raise ConfigError(f"host {name}: spill_threshold ({host.spill_threshold}) "
+                              f"must not exceed max_inflight ({host.max_inflight})")
+        if (host.max_inflight_utility is not None
+                and host.max_inflight_utility > host.max_inflight):
+            raise ConfigError(
+                f"host {name}: max_inflight_utility ({host.max_inflight_utility}) "
+                f"must not exceed max_inflight ({host.max_inflight})")
     if host.hard_threshold > 1.0:
         raise ConfigError(f"host {name}: hard_threshold must be <= 1.0")
     # A preference above the admission target is not a preference (issue #203):
@@ -1444,7 +1869,7 @@ _HOST_STARTUP_FIELDS: dict[str, str] = {
     "node_id": "node_id is the identity RIPPLE verifies on every probe",
     "api_key": "the api_key is a credential, not a routing decision",
     "backend": "the backend decides how the host is spoken to",
-    "max_inflight": "max_inflight is the hard admission limit (FA-5)",
+    "max_inflight": "max_inflight overrides the node's own admission limit (FA-5)",
     "max_inflight_utility": "max_inflight_utility is part of the admission contract",
     "max_threads": "max_threads is the slot account of the machine",
     "models": "models is what the machine carries",
@@ -1452,6 +1877,7 @@ _HOST_STARTUP_FIELDS: dict[str, str] = {
     "replication": "replication is transport and credentials",
     "pp_tps": "pp_tps is a measurement of the machine, not a preference",
     "tg_tps": "tg_tps is a measurement of the machine, not a preference",
+    "model_rates": "model_rates are measurements of the machine, not a preference",
     "hard_threshold": "hard_threshold is part of the admission contract",
     "role": "role is a declaration about the machine",
     "name": "the name is the identity slots and affinity hang off",
@@ -1542,7 +1968,8 @@ def policy_read(cfg: Config, path: str) -> Any:
     return getattr(cfg.placement, field)
 
 
-def policy_value(cfg: Config, path: str, value: Any) -> Any:
+def policy_value(cfg: Config, path: str, value: Any, *,
+                 max_inflight: int | None = None) -> Any:
     """`value` as the loader would read it, or `ConfigError` in the loader's words.
 
     This is the point of the issue, so it is worth being explicit about what it
@@ -1553,6 +1980,12 @@ def policy_value(cfg: Config, path: str, value: Any) -> Any:
     the cross-field ones (`spill_threshold` above `max_inflight`, a
     `match_threshold` outside `(0, 1]`), and a value the loader would coerce is
     coerced the same way.
+
+    `max_inflight` is the cap **in effect** for that host when the caller knows it
+    (the page does, from the live `HostRuntime`): since the cap belongs to the
+    node (issue omlx-limits), a file that declares none would otherwise make the
+    cross-field rule unjudgeable. It is only used when the block names no cap of
+    its own — a declared value always wins, exactly as at start-up.
 
     The one addition is the boolean: the loader reads `bool(x)`, so the string
     `"false"` would mean true. A JSON body says `true`/`false` and nothing else,
@@ -1571,6 +2004,8 @@ def policy_value(cfg: Config, path: str, value: Any) -> Any:
             raise ConfigError(f"host {sub!r} is not declared in config.yaml")
         block = host_block(host)
         block[field] = value
+        if block.get("max_inflight") is None and max_inflight is not None:
+            block["max_inflight"] = max_inflight
         return getattr(_parse_host(block, {}, 0), field)
     if section == "affinity":
         raw = asdict(cfg.affinity)
@@ -1663,6 +2098,11 @@ OVERLAY_VERSION = 1
 # edit and the overlay drop it on the next start (#140).
 OVERLAY_KEYS = ("enabled", "weight", "site", "spill_threshold", "prefer_resident",
                 "memory_pressure")
+#: The two rates a calibration writes, per host, under `load_keys:` in the
+#: runtime overlay. They are measurements, so they are *not* in `OVERLAY_KEYS`:
+#: the page may not type one, and `hosts.overrides` keeps meaning "the
+#: operator's routing decision" (see `FleetOverlay.load_keys`).
+LOAD_KEY_FIELDS: tuple[str, ...] = ("pp_tps", "tg_tps")
 DEFAULT_FLEET_FILE = "~/.ripple/runtime.yaml"
 # Before #78 the file was `fleet.yaml` and held only the fleet. It is read once
 # under the old name so an upgrade does not lose a node the operator added; the
@@ -1686,6 +2126,22 @@ class FleetOverlay:
     # `affinity:` and `placement:` — `{"affinity": {"ttl_seconds": 900},
     # "placement": {"rebind": {"max_per_hour": 6}}}`.
     policy: dict[str, Any] = field(default_factory=dict)
+    #: The measured rates per host — `{"alpha": {"pp_tps": 79152.0,
+    #: "tg_tps": 50.9, "models": {"BGE-M3-embedding": {"pp_tps": 10668.0}}}}`
+    #: A block of its own and not a key in `hosts.overrides`, for
+    #: three reasons: `overrides` holds the *operator's* decisions and every key
+    #: there is validated as a routing policy the page may set
+    #: (`_HOST_STARTUP_FIELDS`: "a measurement of the machine, not a
+    #: preference"); a rate is written by a measurement, not by a click; and
+    #: keeping it separate means a page click that rewrites this file cannot
+    #: drop the calibration by forgetting a field it does not know.
+    load_keys: dict[str, dict[str, Any]] = field(default_factory=dict)
+    #: The pairs whose calibration the operator **declined** (issue #292) —
+    #: `{"alpha": ["deepseek-v4"]}`. A record, not a silence: the pair still
+    #: has no price, `ripple doctor` keeps saying so, and the dashboard banner
+    #: stops nagging until the flag is cleared. Cleared by
+    #: `allow_calibration()`, which is what "the offer returns" means.
+    calibration_declined: dict[str, list[str]] = field(default_factory=dict)
     error: str | None = None
 
     # -- writes ------------------------------------------------------------
@@ -1718,6 +2174,135 @@ class FleetOverlay:
                     f"{', '.join(OVERLAY_KEYS)} may be overridden")
             entry[key] = value
         return entry
+
+    def set_load_keys(self, name: str, *, model: str | None = None,
+                      auto: bool = False, source: str | None = None,
+                      pp_curve: Any = None,
+                      **rates: float) -> dict[str, Any]:
+        """Write measured rates for one host — or one model on it.
+
+        `pp_tps` and/or `tg_tps`, each a positive rate. Without `model` the
+        entry is the node's own rate (`load_keys.<host>.pp_tps`), with it the
+        rate belongs to that model (`load_keys.<host>.models.<model>.pp_tps`).
+        `pp_curve` is the model-level prefill **size curve** (issue #290):
+        `{prompt_tokens: tok/s}`, stored beside the scalar as
+        `load_keys.<host>.models.<model>.pp_curve` with integer keys in memory
+        (YAML writes them as strings). It requires `model` and is validated by
+        `parse_pp_curve`; a malformed curve raises `ConfigError` instead of
+        being dropped. `set_path` is deliberately not used: a load key is not a
+        policy path, and `hosts.overrides` is the operator's store.
+
+        `auto` marks the value as the estimator's (`source: {pp_tps:
+        estimated}`), and it is the one thing a restart has to be able to read
+        back: the estimator must not take its own number for the operator's and
+        freeze it. `source` is the same mark by name, for the third author the
+        fleet has: the prefill tour writes `calibration` (issue #291), and the
+        estimator must not overwrite that either — only the next tour may.
+        An operator write **removes** the mark instead of writing
+        `operator` — a value nobody marked is the operator's by
+        `LOAD_KEY_SOURCE_DEFAULT`, and a hand-written file keeps the shape it
+        always had.
+        """
+        if source is not None and source not in LOAD_KEY_SOURCES:
+            raise ConfigError(
+                f"load_keys: {source!r} is not an author — one of "
+                f"{', '.join(LOAD_KEY_SOURCES)}")
+        curve: dict[int, float] | None = None
+        if pp_curve is not None:
+            if not model:
+                raise ConfigError(
+                    f"load_keys.{name}.pp_curve: a size curve belongs to a "
+                    f"model — send 'model'")
+            curve = parse_pp_curve(
+                pp_curve, f"load_keys.{name}.models.{model}.pp_curve")
+        mark = source if source is not None else ("estimated" if auto else None)
+        entry = self.load_keys.setdefault(name, {})
+        target = entry
+        if model:
+            models = entry.get("models")
+            if not isinstance(models, dict):
+                models = {}
+                entry["models"] = models
+            target = models.setdefault(str(model), {})
+        for key, value in rates.items():
+            if key not in LOAD_KEY_FIELDS:
+                raise ConfigError(
+                    f"load_keys: {key!r} is not a measured rate — only "
+                    f"{', '.join(LOAD_KEY_FIELDS)} may be written here")
+            target[key] = float(_num(value, f"load_keys.{name}.{key}", minimum=1.0))
+        if curve is not None:
+            target["pp_curve"] = dict(curve)
+        # The source mark, per field, so a mixed pair (the operator set the
+        # prefill rate by hand, the estimator derived the decode rate) survives a
+        # restart as what it is.
+        marks = target.get("source")
+        if not isinstance(marks, dict):
+            marks = {}
+        marked = list(rates)
+        if curve is not None:
+            marked.append("pp_curve")
+        for key in marked:
+            if mark:
+                marks[key] = mark
+            else:
+                marks.pop(key, None)
+        if marks:
+            target["source"] = marks
+        else:
+            target.pop("source", None)
+        if not entry:
+            self.load_keys.pop(name, None)
+        return target
+
+    def clear_load_keys(self, name: str, *, model: str | None = None) -> bool:
+        """Forget one host's rates, or one model's rates on that host."""
+        entry = self.load_keys.get(name)
+        if not entry:
+            return False
+        if model:
+            models = entry.get("models")
+            if not isinstance(models, dict) or models.pop(str(model), None) is None:
+                return False
+            if not models:
+                entry.pop("models", None)
+            if not entry:
+                self.load_keys.pop(name, None)
+            return True
+        self.load_keys.pop(name, None)
+        return True
+
+    # -- the calibration offer (issue #292) --------------------------------
+    def decline_calibration(self, name: str, model: str) -> bool:
+        """Record that the operator said no to this pair. True when it was new.
+
+        A decline is written, never swallowed: the pair keeps its missing price
+        and `doctor` keeps naming it, but the banner stops asking. Stored under
+        its own key and not inside `load_keys` for the same reason the rates are
+        not in `hosts.overrides` — a record of a decision is not a measurement,
+        and a page that rewrites this file must not lose either.
+        """
+        if not str(name).strip() or not str(model).strip():
+            raise ConfigError("calibration_declined: a host and a model are "
+                              "needed")
+        models = self.calibration_declined.setdefault(str(name), [])
+        if str(model) in models:
+            return False
+        models.append(str(model))
+        return True
+
+    def allow_calibration(self, name: str, model: str) -> bool:
+        """Forget one decline — the offer returns. True when something went."""
+        models = self.calibration_declined.get(str(name))
+        if not models or str(model) not in models:
+            return False
+        models.remove(str(model))
+        if not models:
+            self.calibration_declined.pop(str(name), None)
+        return True
+
+    def calibration_declined_for(self, name: str) -> list[str]:
+        """The models this host's calibration was declined for, sorted."""
+        return sorted(self.calibration_declined.get(str(name)) or ())
 
     def clear_override(self, name: str, *keys: str) -> bool:
         """Drop one or all overrides of a config node. True when something went."""
@@ -1831,12 +2416,35 @@ class FleetOverlay:
                 "be deleted again; 'hosts.overrides' may only change the routing "
                 "decisions of a host from config.yaml (enabled, weight, site, "
                 "spill_threshold, prefer_resident), never its identity; 'policy' "
-                "holds affinity.* and placement.* values set at the page."),
+                "holds affinity.* and placement.* values set at the page; "
+                "'load_keys' holds the measured prefill/decode rates per host "
+                "(pp_tps, tg_tps) that the two target shares are derived from; "
+                "'calibration_declined' records the (host, model) pairs whose "
+                "prefill calibration the operator declined — the price is still "
+                "missing, the offer is just not repeated."),
             "hosts": {
                 "overrides": {name: dict(entry) for name, entry in self.overrides.items()},
                 "nodes": {name: dict(block) for name, block in self.hosts.items()},
             },
             "policy": _plain(self.policy),
+            # The calibration. Written back with every save even
+            # though no page action writes it: a click that changes a weight
+            # rewrites this whole file, and a measured rate that vanished
+            # because the page did not know the key would be a restart away
+            # from silently re-deriving the shares from the weights again.
+            # Omitted while empty, so an overlay without a calibration reads
+            # exactly as it did before.
+            **({"load_keys": _plain(self.load_keys)}
+               if self.load_keys else {}),
+            # The declines (issue #292), beside the rates they are about. Written
+            # back on every save for the same reason as `load_keys`: a weight
+            # click rewrites this file, and a decline that vanished because the
+            # page did not know the key would put the banner back on the screen
+            # the operator already answered.
+            **({"calibration_declined": {name: list(models)
+                                          for name, models in
+                                          self.calibration_declined.items()}}
+               if self.calibration_declined else {}),
         }
 
 
@@ -1877,6 +2485,10 @@ def host_block(host: HostConfig) -> dict[str, Any]:
         block["pp_tps"] = host.pp_tps
     if host.tg_tps:
         block["tg_tps"] = host.tg_tps
+    if host.model_rates:
+        # Per-model rates: a node added at the page keeps the
+        # measurements it was given, or the first weight change would drop them.
+        block["model_rates"] = {m: dict(rates) for m, rates in host.model_rates.items()}
     # A cluster is a declaration, so it has to survive the round trip through
     # the overlay and the policy endpoint (issue #194); otherwise the first
     # weight change would turn one logical node back into a plain host.
@@ -1986,6 +2598,55 @@ def load_overlay(path: str | Path | None = None, *, persist: bool = True) -> Fle
             if kept:
                 store.overrides[str(name).strip()] = kept
 
+    def read_load_keys(entries: Any) -> None:
+        """`load_keys:` — the measured rates per host.
+
+        Read leniently: the block is written by hand (or by an estimator) and a
+        bad number must not cost the operator his fleet. A value that is not a
+        positive number is dropped by `apply_overlay`, which has the warnings
+        list; the shape is checked once, in one place.
+
+        `source` is carried through when it is a map of field → `estimated`
+        (`{"pp_tps": "estimated"}`). Anything else is dropped, and a rate
+        without a mark is the operator's — which is exactly what a file written
+        before the mark existed means.
+        """
+        if not isinstance(entries, dict):
+            return
+        for name, block in entries.items():
+            if not isinstance(block, dict) or not str(name).strip():
+                continue
+            kept: dict[str, Any] = {k: v for k, v in block.items()
+                                    if k in LOAD_KEY_FIELDS}
+            source = _read_rate_source(block.get("source"))
+            if source:
+                kept["source"] = source
+            models = block.get("models")
+            if isinstance(models, dict):
+                kept["models"] = {}
+                for model, rates in models.items():
+                    if not isinstance(rates, dict):
+                        continue
+                    model_rates = dict(rates)
+                    mark = _read_rate_source(rates.get("source"))
+                    model_rates.pop("source", None)
+                    # YAML keys are strings; the in-memory curve has int keys
+                    # (issue #290). A malformed curve is kept as written so
+                    # `apply_overlay` can report it instead of dropping it.
+                    raw_curve = model_rates.get("pp_curve")
+                    if isinstance(raw_curve, dict):
+                        try:
+                            model_rates["pp_curve"] = parse_pp_curve(
+                                raw_curve,
+                                f"load_keys.{str(name).strip()}.models.{model}.pp_curve")
+                        except ConfigError:
+                            pass
+                    if mark:
+                        model_rates["source"] = mark
+                    kept["models"][str(model)] = model_rates
+            if kept:
+                store.load_keys[str(name).strip()] = kept
+
     hosts_raw = raw.get("hosts")
     if isinstance(hosts_raw, dict) and ("overrides" in hosts_raw or "nodes" in hosts_raw):
         read_overrides(hosts_raw.get("overrides"))
@@ -1994,6 +2655,20 @@ def load_overlay(path: str | Path | None = None, *, persist: bool = True) -> Fle
         # The #70 layout: `hosts:` was the map of node blocks.
         read_nodes(hosts_raw)
     read_overrides(raw.get("overrides"))
+    read_load_keys(raw.get("load_keys"))
+    # The declines (issue #292). Read leniently like every other block: a
+    # hand-edited `calibration_declined: {M5: deepseek}` (a string, not a list)
+    # must not cost the operator the rest of the file.
+    declined = raw.get("calibration_declined")
+    if isinstance(declined, dict):
+        for name, models in declined.items():
+            if isinstance(models, str):
+                models = [models]
+            if not isinstance(models, list) or not str(name).strip():
+                continue
+            kept = [str(model) for model in models if str(model).strip()]
+            if kept:
+                store.calibration_declined[str(name).strip()] = kept
     store.policy = _read_policy(raw.get("policy"))
     return store
 
@@ -2087,6 +2762,9 @@ def apply_overlay(cfg: Config, overlay: FleetOverlay) -> list[str]:
       declarations of one machine would mean two slot accounts for it;
     * a node declared in `config.yaml` is never removed here. Deleting it is the
       API's refusal (issue #70), not a merge accident;
+    * `load_keys:` overwrites the measured `pp_tps` / `tg_tps` of a host with the
+      number the overlay carries — the calibration is newer than
+      the baseline, and it is a measurement, not a preference;
     * `policy:` is merged by `apply_policy`, with the same validator.
 
     Returns the warnings for `cfg.warnings`; the caller extends the list, so a
@@ -2160,6 +2838,78 @@ def apply_overlay(cfg: Config, overlay: FleetOverlay) -> list[str]:
             applied[path] = effective
         log.info("fleet_overlay_override host=%s %s", name,
                  ", ".join(f"{k}={entry[k]!r}" for k in OVERLAY_KEYS if k in entry))
+    # The calibration last: it overwrites the `pp_tps` / `tg_tps`
+    # that `config.yaml` may still carry from an older measurement. The file is
+    # the newer number — it is written when the fleet is measured — and the
+    # merge is one-way on purpose: nothing writes a rate back into the baseline.
+    # A name the fleet does not know is a warning, like an override: a typo must
+    # not add a machine.
+    for name, entry in overlay.load_keys.items():
+        host = cfg.host(name)
+        if host is None:
+            warnings.append(
+                f"fleet overlay: load_keys for {name!r}, which the fleet does "
+                f"not declare — ignored")
+            continue
+        for key, value in entry.items():
+            if key in ("models", "source"):
+                continue                    # below, one level deeper
+            try:
+                effective = _num(value, f"load_keys.{name}.{key}", minimum=1.0)
+            except ConfigError as exc:
+                warnings.append(f"fleet overlay: {exc} — ignored")
+                continue
+            setattr(host, key, float(effective))
+            log.info("fleet_overlay_load_key host=%s %s=%r", name, key, effective)
+        # Who wrote it. A rate without a mark is the operator's; the estimator
+        # writes `estimated` so it can recognise its own value after a restart
+        # and replace it (`ripple/estimator.py`). Read from the entry, not from
+        # the file's shape: `read_load_keys` already dropped anything unknown.
+        node_source = entry.get("source")
+        if isinstance(node_source, dict):
+            for field_name, mark in node_source.items():
+                currency = next((c for c, f in cfg.LOAD_KEY_FIELD.items()
+                                 if f == field_name), None)
+                if currency is not None:
+                    host.rate_source[load_key_source_key(currency)] = str(mark)
+        models = entry.get("models")
+        if isinstance(models, dict):
+            for model, rates in models.items():
+                for key, value in rates.items():
+                    if key == "pp_curve":
+                        try:
+                            curve = parse_pp_curve(
+                                value,
+                                f"load_keys.{name}.models.{model}.pp_curve")
+                        except ConfigError as exc:
+                            warnings.append(f"fleet overlay: {exc} — ignored")
+                            continue
+                        host.pp_curves[str(model)] = curve
+                        log.info("fleet_overlay_pp_curve host=%s model=%s points=%d",
+                                 name, model, len(curve))
+                        continue
+                    if key not in LOAD_KEY_FIELDS:
+                        continue
+                    try:
+                        effective = _num(value, f"load_keys.{name}.models.{model}.{key}",
+                                         minimum=1.0)
+                    except ConfigError as exc:
+                        warnings.append(f"fleet overlay: {exc} — ignored")
+                        continue
+                    host.model_rates.setdefault(str(model), {})[key] = float(effective)
+                    log.info("fleet_overlay_load_key host=%s model=%s %s=%r",
+                             name, model, key, effective)
+                model_source = rates.get("source")
+                if isinstance(model_source, dict):
+                    for field_name, mark in model_source.items():
+                        if field_name == "pp_curve":
+                            host.rate_source[load_key_source_key(
+                                "pp_curve", str(model))] = str(mark)
+                            continue
+                        currency = next((c for c, f in cfg.LOAD_KEY_FIELD.items()
+                                         if f == field_name), None)
+                        if currency is not None:
+                            host.rate_source[load_key_source_key(currency, str(model))] = str(mark)
     warnings.extend(apply_policy(cfg, overlay, applied))
     # What the overlay actually set, for `/config` (issue #78): the page reads
     # its origin marks and its reset controls from here and hardcodes nothing.
@@ -2216,6 +2966,12 @@ def _parse_placement(raw: dict[str, Any]) -> PlacementConfig:
                              or PlacementConfig().maintenance_file),
         model_policy_file=str(raw.get("model_policy_file")
                               or PlacementConfig().model_policy_file),
+        # The measurement window (issue #281). Same rule: a working default, so
+        # an existing config file keeps loading.
+        quiet_file=str(raw.get("quiet_file") or PlacementConfig().quiet_file),
+        quiet_max_minutes=_num(raw.get("quiet_max_minutes",
+                                       PlacementConfig().quiet_max_minutes),
+                               "placement.quiet_max_minutes", minimum=1.0),
         # The persisted curve (issue #210): the file the fleet's one store reads
         # and writes. A default path, so an existing config keeps loading.
         curve_file=str(raw.get("curve_file") or PlacementConfig().curve_file),
@@ -2262,6 +3018,45 @@ def _parse_placement(raw: dict[str, Any]) -> PlacementConfig:
         raise ConfigError("placement.optimizer.interval_seconds must be > 0 "
                           f"(a scan interval of {plc.optimizer.interval_seconds:g} s "
                           "is a busy loop, not a schedule)")
+
+    # The load-key estimator. Every key has a working default, so a config
+    # written before this block existed keeps loading and the estimator starts
+    # on its own — the point of the feature is that nobody has to configure it.
+    est_raw = raw.get("estimator") or {}
+    if not isinstance(est_raw, dict):
+        raise ConfigError("placement.estimator must be a mapping")
+    plc.estimator = EstimatorConfig(
+        enabled=bool(est_raw.get("enabled", True)),
+        interval_seconds=_num(est_raw.get("interval_seconds", 300.0),
+                              "placement.estimator.interval_seconds", minimum=0.0),
+        window_seconds=_num(est_raw.get("window_seconds", 86400.0),
+                            "placement.estimator.window_seconds", minimum=60.0),
+        min_minutes=_int(est_raw.get("min_minutes", 5),
+                         "placement.estimator.min_minutes", minimum=1),
+        # A quantile outside (0, 1] has no meaning for the rule that makes the
+        # estimate honest (a high quantile of the minute rates skips the stalled
+        # minutes), so it is refused rather than clamped.
+        quantile=_num(est_raw.get("quantile", 0.9),
+                      "placement.estimator.quantile", minimum=0.0),
+        write_seconds=_num(est_raw.get("write_seconds", 3600.0),
+                           "placement.estimator.write_seconds", minimum=0.0),
+        write_share=_num(est_raw.get("write_share", 0.10),
+                         "placement.estimator.write_share", minimum=0.0),
+    )
+    if plc.estimator.interval_seconds <= 0:
+        # Same reason as the optimizer's: a zero interval is a busy loop that
+        # re-reads 24 h of buckets and rewrites the config several times a second.
+        raise ConfigError("placement.estimator.interval_seconds must be > 0")
+    if not 0.0 < plc.estimator.quantile <= 1.0:
+        raise ConfigError("placement.estimator.quantile must be in (0, 1] — it is "
+                          "a quantile of the per-minute rates, not a percentage")
+    if plc.estimator.window_seconds > ESTIMATOR_WINDOW_MAX:
+        # The window is read from the minute map, which keeps 24 h
+        # (`host_stats.MINUTE_RETENTION`). A longer window would silently read
+        # only the last 24 h and claim more.
+        raise ConfigError(
+            f"placement.estimator.window_seconds must not exceed "
+            f"{ESTIMATOR_WINDOW_MAX:g} — the ledger keeps the minute grid for 24 h")
 
     # The arriving turn (issue #95). `rebind` stays the sweep; this block prices
     # the same move at the moment a turn arrives. Every key has a working

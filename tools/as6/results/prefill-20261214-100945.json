@@ -1,0 +1,57 @@
+{
+ "model": "DeepSeek-V4.1-Flash-1017-oQ4e-mtp",
+ "hosts": [
+  {
+   "host": "alpha",
+   "address": "http://127.0.0.1:8000",
+   "model": "DeepSeek-V4.1-Flash-1017-oQ4e-mtp",
+   "overhead_s": 0.289,
+   "sizes": [
+    {
+     "target_tokens": 200,
+     "prompt_tokens_median": 233,
+     "pp_tps_median": 11430.2,
+     "pp_tps_min": 11430.2,
+     "pp_tps_max": 11430.2,
+     "valid_runs": 1,
+     "samples": [
+      {
+       "target_tokens": 200,
+       "prompt_tokens": 233,
+       "wall_s": 0.309,
+       "prefill_s": 0.02,
+       "pp_tps": 11430.2
+      }
+     ]
+    }
+   ],
+   "dry_run": true
+  },
+  {
+   "host": "beta",
+   "address": "http://192.0.2.9:8000",
+   "model": "DeepSeek-V4.1-Flash-1017-oQ4e-mtp",
+   "overhead_s": 0.335,
+   "sizes": [
+    {
+     "target_tokens": 200,
+     "prompt_tokens_median": 229,
+     "pp_tps_median": 626.4,
+     "pp_tps_min": 626.4,
+     "pp_tps_max": 626.4,
+     "valid_runs": 1,
+     "samples": [
+      {
+       "target_tokens": 200,
+       "prompt_tokens": 229,
+       "wall_s": 0.701,
+       "prefill_s": 0.366,
+       "pp_tps": 626.4
+      }
+     ]
+    }
+   ],
+   "dry_run": true
+  }
+ ]
+}

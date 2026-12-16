@@ -267,10 +267,15 @@ async def test_fa5_spill_threshold_moves_new_thread_to_the_other_host(
 # ---------------------------------------------------------------------------
 @dataclass
 class _Runtime:
-    """What `_deficit` reads off a host: its config and its `inflight`."""
+    """What `_deficit` reads off a host: its config and its two counters.
+
+    `inflight` counts chat, `inflight_utility` counts embeddings and reranks
+    (issue #193). The deficit reads both (issue #282), so the stub carries both.
+    """
 
     cfg: HostConfig
     inflight: int = 0
+    inflight_utility: int = 0
 
 
 @dataclass
@@ -279,10 +284,10 @@ class _Fleet:
 
 
 def _deficit_of(hosts: list[_Runtime], cfg, registry: ThreadRegistry,
-                name: str) -> float:
+                name: str, currency: str = "slots") -> float:
     cand = Candidate(host=next(h for h in hosts if h.cfg.name == name),
                      tier=TIER_RESIDENT)
-    return _deficit(cand, cfg, registry, "m1", _Fleet(hosts))
+    return _deficit(cand, cfg, registry, "m1", _Fleet(hosts), currency)
 
 
 def _fleet_3_2() -> tuple[list[_Runtime], object]:
@@ -337,6 +342,71 @@ def test_fa2_the_same_work_is_not_counted_twice() -> None:
     with_inflight = _deficit_of(hosts, cfg, registry, "alpha")
 
     assert with_inflight == without
+
+
+# ---------------------------------------------------------------------------
+# Issue #282: utility work is load on the node that runs it
+# ---------------------------------------------------------------------------
+def test_a_utility_flood_is_load_on_the_node_that_runs_it() -> None:
+    """An embedding or a rerank makes a node busy for *every* request.
+
+    Measured on a real ingest: 573 of 573 embeddings went to alpha while
+    beta — weight 2 of 5, same model resident — sat idle for the whole run.
+    `inflight` counts chat only; utility work increments `inflight_utility`
+    (`hosts.py` `acquire`), which the deficit never read. Both nodes therefore
+    looked idle for every embedding, the scores came out equal, and the
+    tie-break `-c.host.cfg.weight` pinned the ingest to the heavier node until
+    its budget was spent.
+    """
+    hosts, cfg = _fleet_3_2()
+    registry = ThreadRegistry(AffinityConfig())
+
+    idle = _deficit_of(hosts, cfg, registry, "alpha")
+    idle_other = _deficit_of(hosts, cfg, registry, "beta")
+    hosts[0].inflight_utility = 1              # one embedding running there
+    embedding = _deficit_of(hosts, cfg, registry, "alpha")
+
+    assert embedding < idle - 0.3, "the utility load was invisible to the deficit"
+    # The other host gains from it too: the work is in the fleet total, not only
+    # in the busy host's own score.
+    assert _deficit_of(hosts, cfg, registry, "beta") > idle_other
+
+    # One node, one load term: the same concurrency as chat scores the same.
+    hosts[0].inflight_utility = 0
+    hosts[0].inflight = 1
+    assert _deficit_of(hosts, cfg, registry, "alpha") == pytest.approx(
+        embedding, abs=1e-9)
+
+
+def test_the_deficit_adds_both_counters_and_counts_a_slot_once() -> None:
+    """The two counters are disjoint, so the sum is the node's concurrency.
+
+    A host with one chat request and two embeddings runs three requests, and
+    must score as one with three chat requests. A *bound* thread whose request
+    is in flight is already 1.0 in `weighted_slots` — adding the utility work
+    on top of it gives two, not three, because that slot is the same work.
+    """
+    hosts, cfg = _fleet_3_2()
+    registry = ThreadRegistry(AffinityConfig())
+    hosts[0].inflight, hosts[0].inflight_utility = 1, 2
+    mixed = _deficit_of(hosts, cfg, registry, "alpha")
+
+    hosts[0].inflight, hosts[0].inflight_utility = 3, 0
+    three_chat = _deficit_of(hosts, cfg, registry, "alpha")
+    assert mixed == pytest.approx(three_chat, abs=1e-9)
+
+    # A bound thread with its request running is one slot; one embedding beside
+    # it makes two — the slot is not counted twice, the embedding is not lost.
+    bound = ThreadRegistry(AffinityConfig())
+    bound.register(key="seed", model="m1", host="alpha", text="x",
+                   holds_slot=True, source="header")
+    bound.enter(bound.threads["seed"])
+    hosts[0].inflight, hosts[0].inflight_utility = 1, 1
+    slot_and_embedding = _deficit_of(hosts, cfg, bound, "alpha")
+
+    hosts[0].inflight, hosts[0].inflight_utility = 2, 0
+    two_chat = _deficit_of(hosts, cfg, bound, "alpha")
+    assert slot_and_embedding == pytest.approx(two_chat, abs=1e-9)
 
 
 def test_fa2_a_host_never_claims_more_than_one_thread_of_deficit() -> None:
@@ -421,3 +491,78 @@ async def test_fa2_a_finished_short_request_keeps_counting_for_its_window(
 
     assert resp.headers["x-ripple-reason"] == "ephemeral"
     assert harness.ripple.registry.ephemeral_count(host, "m1") == 1
+
+
+# ---------------------------------------------------------------------------
+# Two load keys: the deficit is priced in the key of the request class
+# ---------------------------------------------------------------------------
+# RIPPLE had one key — the weight 3 : 2 — and the nodes have two rates. Measured
+# 13.12.2026 at the backends: embedding prefill 10 668 / 2 721 tok/s (3.92 : 1),
+# chat decode 51.2 / 38.7 (1.32 : 1). An embedding is pure prefill, a chat turn
+# is both; `choose()` passes `pp` for utility work and `tg` for chat, and the
+# deficit must read exactly that number.
+
+def _keyed_3_2() -> tuple[list[_Runtime], object]:
+    """The live pair with the measured rates on the model `_deficit_of` places."""
+    hosts = [
+        _Runtime(host_config("alpha", "http://m5:1", weight=3.0,
+                             model_rates={"m1": {"pp_tps": 10_668.0,
+                                                 "tg_tps": 51.2}})),
+        _Runtime(host_config("beta", "http://m3:1", weight=2.0,
+                             model_rates={"m1": {"pp_tps": 2_721.0,
+                                                 "tg_tps": 38.7}})),
+    ]
+    return hosts, make_config([h.cfg for h in hosts])
+
+
+def test_the_deficit_reads_the_key_of_the_request_class() -> None:
+    """Idle, a host's deficit *is* its target share — in the key asked for.
+
+    `pp`: 10 668 / 13 389 = 0.797 and 2 721 / 13 389 = 0.203.
+    `tg`: 51.2 / 89.9 = 0.569 and 38.7 / 89.9 = 0.431.
+    `slots` (the default) is the weight, 0.6 / 0.4 — unchanged.
+    """
+    hosts, cfg = _keyed_3_2()
+    registry = ThreadRegistry(AffinityConfig())
+
+    assert _deficit_of(hosts, cfg, registry, "alpha", "pp") == pytest.approx(0.797, abs=1e-3)
+    assert _deficit_of(hosts, cfg, registry, "beta", "pp") == pytest.approx(0.203, abs=1e-3)
+    assert _deficit_of(hosts, cfg, registry, "alpha", "tg") == pytest.approx(0.569, abs=1e-3)
+    assert _deficit_of(hosts, cfg, registry, "beta", "tg") == pytest.approx(0.431, abs=1e-3)
+    assert _deficit_of(hosts, cfg, registry, "beta") == pytest.approx(0.4)
+
+
+def test_the_two_keys_disagree_about_the_same_load() -> None:
+    """One thread on M5: 0.594 of a slot behind in prefill, 0.139 in decode.
+
+    That gap is the whole issue. The load is one thread and one number; which
+    key it is measured in decides whether M5 looks like the node that should
+    take the next request.
+    """
+    hosts, cfg = _keyed_3_2()
+    registry = ThreadRegistry(AffinityConfig())
+    registry.register(key="seed", model="m1", host="alpha", text="x",
+                      holds_slot=True, source="header")
+
+    # claim = share × (active + 1), minus what the node already holds
+    assert _deficit_of(hosts, cfg, registry, "alpha", "pp") == pytest.approx(0.594, abs=1e-3)
+    assert _deficit_of(hosts, cfg, registry, "alpha", "tg") == pytest.approx(0.139, abs=1e-3)
+    assert _deficit_of(hosts, cfg, registry, "beta", "pp") == pytest.approx(0.406, abs=1e-3)
+    assert _deficit_of(hosts, cfg, registry, "beta", "tg") == pytest.approx(0.861, abs=1e-3)
+
+
+def test_without_a_rate_every_key_is_the_weight() -> None:
+    """The regression guard at the deficit itself: no rate, no change.
+
+    A file from before the keys must place exactly as it did — one thread on
+    M5, M3 takes the next one, in all three currencies.
+    """
+    hosts, cfg = _fleet_3_2()
+    registry = ThreadRegistry(AffinityConfig())
+    registry.register(key="seed", model="m1", host="alpha", text="x",
+                      holds_slot=True, source="header")
+
+    scores = {c: _deficit_of(hosts, cfg, registry, "alpha", c)
+              for c in ("slots", "pp", "tg")}
+    assert scores == {c: pytest.approx(0.2) for c in scores}
+    assert _deficit_of(hosts, cfg, registry, "beta", "pp") == pytest.approx(0.8)

@@ -449,6 +449,15 @@
   .host-addr{text-align:right;flex:0 0 auto}
   .addr{color:var(--fg-2);font-size:var(--t-xs)}
   .addr-note{display:block;font-size:var(--t-xs);color:var(--fg-3);margin-top:2px}
+  /* Die Maschine (Issue hw-card): eine Zeile unter dem Kopf — Chip, GPU-Kerne,
+     Speicher, Laderate und die `node_id` davor. Kein neues Raster und keine
+     neue Zelle: die Zeile ist Text wie die Fusszeile, nur über der
+     Speicherleiste. `--fg-3` wie die Nebenangaben der Karte; die Id steht in
+     `--fg-2`, weil sie den Knoten identifiziert und nicht nur beschreibt. */
+  .host-hw{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px var(--s3);
+           padding-bottom:var(--s3);font-size:var(--t-xs);color:var(--fg-3)}
+  .host-hw .hw-id{color:var(--fg-2);letter-spacing:.04em;cursor:help}
+  .host-hw span{white-space:nowrap}
 
   /* Speicher: ein Vorrat gegen eine Decke, nicht ein Haarstrich. */
   .mem{padding:var(--s3) 0 var(--s3);border-top:1px solid var(--line)}
@@ -853,10 +862,15 @@
      gemessenen Maxima ueber alle sechzehn Sprachen; wird eine Sprache breiter
      als ihre Spalte, ist ein Balken die ehrliche Antwort und kein Ueberlauf. */
   .table-wrap{padding:0;overflow-x:auto;overflow-y:hidden;border-radius:var(--radius)}
-  /* Acht Spalten mit Ueberschriften in sechzehn Sprachen: 714 px fest plus
-     mindestens 126 px fuer den Modellnamen. Unter 840 px scrollt der Block,
+  /* Neun Spalten mit Ueberschriften in sechzehn Sprachen: 946 px fest plus
+     mindestens 80 px fuer den Modellnamen. Unter 1026 px scrollt der Block,
      statt die Modellspalte auf null zu quetschen; darueber nimmt sie den Rest. */
-  #models table{min-width:840px}
+  #models table{min-width:1026px}
+  /* Preis und warme Latenz in einer Zelle (#288): zwei Zeilen, zwei Einheiten.
+     Untereinander, weil „4 543 tok/s · 0,80 s" in einer Zeile wie eine Summe
+     aussaehe; die Latenz ist die leisere Aussage und steht in `--fg-3`. */
+  #models td.dpp .pp-line{display:block}
+  #models td.dpp .pp-line + .pp-line{color:var(--fg-3)}
   /* Block 2.1 (Auslastung je Host, #33): sieben Zahlenspalten. Mit der
      Standard-Polsterung (2 × 10 px) und 0.075em Sperrung passte
      "COMPLETION-TOKENS" nicht in seine Kopfzelle — die Zelle lief 2 px über,
@@ -1308,6 +1322,13 @@
   .banners:empty{display:none}
   .banner{border:1px solid var(--warn-bd);background:var(--warn-bg);color:var(--warn);
           padding:9px 12px;border-radius:8px;font-size:var(--t-s)}
+  .banner-calibration{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2)}
+  .banner-calibration>span{flex:1 1 240px}
+  .banner-utility{border-color:var(--load-bd);background:var(--load-bg);color:var(--load)}
+  .banner-action{font:inherit;font-size:var(--t-xs);background:var(--surface-2);color:var(--fg);
+                 border:1px solid var(--line-2);border-radius:6px;padding:3px 9px;cursor:pointer}
+  .banner-action:hover:not(:disabled){border-color:var(--line-3)}
+  .banner-action:disabled{color:var(--fg-3);border-color:var(--line);cursor:not-allowed}
 
   /* Ladephase eines Knotens (docs/loading-state-contract.md §8): eigener
      Streifen in der Karte, in der Farbe des Zustands `loading`. */

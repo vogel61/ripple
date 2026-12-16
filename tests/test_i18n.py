@@ -361,6 +361,41 @@ def test_a_measurement_age_has_one_id_per_unit():
             assert "{v}" in cat[i], (path.name, i)
 
 
+def test_every_catalog_has_the_hardware_ids():
+    """Issue hw-card: the machine's line on the fleet card, in all 16 catalogs.
+
+    Four labels with a `{v}` for the value and two tooltips. The id is the
+    contract, not the wording: `dashboard.js` asks for these six, and a catalog
+    without one renders the id or English on a translated page. The three
+    numbered ids must keep their placeholder — the page fills the number, the
+    catalog only says what it is.
+    """
+    ids = ("fleet.hw_chip", "fleet.hw_gpu", "fleet.hw_ram", "fleet.hw_rate",
+           "fleet.hw_tip", "fleet.hw_id_tip",
+           "fleet.hw_cache", "fleet.hw_cache_off", "fleet.hw_cache_ssd",
+           "fleet.hw_cache_tip")
+    paths = sorted(I18N.glob("*.json"))
+    assert len(paths) == 16, [p.name for p in paths]
+    for path in paths:
+        cat = json.loads(path.read_text(encoding="utf-8"))
+        for key in ids:
+            assert key in cat, (path.name, key)
+            assert cat[key].strip(), (path.name, key)
+        for key in ("fleet.hw_gpu", "fleet.hw_ram", "fleet.hw_rate", "fleet.hw_cache"):
+            assert "{v}" in cat[key], (path.name, key)
+        for placeholder in ("{size}", "{dir}"):
+            assert placeholder in cat["fleet.hw_cache_ssd"], (path.name, placeholder)
+
+    en = json.loads((I18N / "en.json").read_text(encoding="utf-8"))
+    de = json.loads((I18N / "de.json").read_text(encoding="utf-8"))
+    # The German page says "Laderate" where the English one says "load" — a
+    # copied sentence would pass every parity test above.
+    assert de["fleet.hw_rate"] != en["fleet.hw_rate"]
+    assert de["fleet.hw_gpu"] != en["fleet.hw_gpu"]
+    assert de["fleet.hw_cache_off"] != en["fleet.hw_cache_off"]
+    assert de["fleet.hw_cache_tip"] != en["fleet.hw_cache_tip"]
+
+
 def test_a_refused_admin_key_has_its_own_sentence_in_every_catalog():
     """#156: a rotated admin key must not read as the generic failure.
 
@@ -873,3 +908,121 @@ def test_every_catalog_has_the_utility_budget_help():
     assert de["params.help.hosts.*.max_inflight_utility"] != \
         en["params.help.hosts.*.max_inflight_utility"]
     assert de["params.max_utility"] != en["params.max_utility"]
+
+
+# -- the measurement window (#283) ------------------------------------------
+def test_the_window_banner_is_a_catalog_id_in_every_catalog(js):
+    """`banner.quiet` is one sentence the page asks for, not prose in the script.
+
+    Two ids, not one: the reason is optional, and a single sentence with an empty
+    `{reason}` would end every window without a note in a dangling `Reason: .`.
+    The placeholder sets are compared here rather than eyeballed — a translator
+    who drops `{refused}` would ship a banner that never says how many clients
+    were turned away, which is the number the operator opened the page for.
+    """
+    paths = sorted(I18N.glob("*.json"))
+    assert len(paths) == 16, [p.name for p in paths]
+    for path in paths:
+        cat = json.loads(path.read_text(encoding="utf-8"))
+        for key in ("banner.quiet", "banner.quiet_reason"):
+            assert key in cat, (path.name, key)
+        assert set(re.findall(r"\{(\w+)\}", cat["banner.quiet"])) == {
+            "until", "left", "keys", "refused"}, path.name
+        assert set(re.findall(r"\{(\w+)\}", cat["banner.quiet_reason"])) == {
+            "reason"}, path.name
+    # the script asks for both ids — an id nobody reads is dead weight
+    assert "t('banner.quiet'," in js and "t('banner.quiet_reason'," in js
+    # and German is German: the translation wave carried the other fourteen too.
+    de = json.loads((I18N / "de.json").read_text(encoding="utf-8"))
+    en = json.loads((I18N / "en.json").read_text(encoding="utf-8"))
+    assert de["banner.quiet"] != en["banner.quiet"]
+    assert "Messfenster" in de["banner.quiet"]
+
+
+# -- the calibration offer (#292) -------------------------------------------
+def test_the_calibration_banner_is_a_catalog_id_in_every_catalog(js):
+    """Three ids, one sentence each, in all sixteen catalogs.
+
+    `banner.calibration` names the pairs and the size of the one measurement,
+    `banner.calibration_consequence` is the sentence the issue quotes verbatim —
+    the same one `ripple doctor` prints — and `banner.calibration_decline` is the
+    button. The placeholder sets are compared, not eyeballed: a translator who
+    drops `{pairs}` ships a banner that never says which model is unpriceable.
+    """
+    from ripple.prefill_tour import CALIBRATION_CONSEQUENCE
+
+    paths = sorted(I18N.glob("*.json"))
+    assert len(paths) == 16, [p.name for p in paths]
+    for path in paths:
+        cat = json.loads(path.read_text(encoding="utf-8"))
+        for key in ("banner.calibration", "banner.calibration_consequence",
+                    "banner.calibration_decline"):
+            assert key in cat, (path.name, key)
+        assert set(re.findall(r"\{(\w+)\}", cat["banner.calibration"])) == {
+            "pairs", "tokens"}, path.name
+        assert set(re.findall(r"\{(\w+)\}", cat["banner.calibration_decline"])) == {
+            "pair"}, path.name
+    assert "t('banner.calibration'," in js
+    assert "t('banner.calibration_consequence')" in js
+    assert "t('banner.calibration_decline'," in js
+
+    en = json.loads((I18N / "en.json").read_text(encoding="utf-8"))
+    # one sentence, two places: the catalog the tooltip reads and the string the
+    # doctor line prints. A copy that drifted would be two answers to one question.
+    assert en["banner.calibration_consequence"] == CALIBRATION_CONSEQUENCE
+
+
+def test_the_german_calibration_sentences_are_german():
+    en = json.loads((I18N / "en.json").read_text(encoding="utf-8"))
+    de = json.loads((I18N / "de.json").read_text(encoding="utf-8"))
+    for key in ("banner.calibration", "banner.calibration_consequence",
+                "banner.calibration_decline"):
+        assert de[key] != en[key], key
+    assert "Kalibrierung" in de["banner.calibration_consequence"]
+    assert "Prefill-Preis" in de["banner.calibration"]
+
+
+def test_the_other_fourteen_catalogs_translate_the_banner_sentences():
+    """The translation wave is done: the four ids differ from the English source."""
+    en = json.loads((I18N / "en.json").read_text(encoding="utf-8"))
+    for path in sorted(I18N.glob("*.json")):
+        if path.stem in ("en", "de"):
+            continue
+        cat = json.loads(path.read_text(encoding="utf-8"))
+        for key in ("banner.calibration", "banner.calibration_consequence",
+                    "banner.calibration_decline", "banner.utility_rates"):
+            assert cat[key] != en[key], (path.name, key)
+            assert cat[key].strip(), (path.name, key)
+
+
+def test_the_other_fourteen_catalogs_translate_the_capacity_tooltip():
+    """#309: every catalog names the series total the Σ cell sums."""
+    en = json.loads((I18N / "en.json").read_text(encoding="utf-8"))
+    assert "hosts[].series[].total" in en["tip.load_capacity"]
+    assert "delivered" in en["tip.load_capacity"]
+    for path in sorted(I18N.glob("*.json")):
+        if path.stem == "en":
+            continue
+        cat = json.loads(path.read_text(encoding="utf-8"))
+        text = cat["tip.load_capacity"]
+        assert text != en["tip.load_capacity"], path.name
+        assert "hosts[].series[].total" in text, path.name
+        assert text.startswith("Σ tok/s —"), path.name
+        assert "tok/s" in text and "n = 0" in text, path.name
+
+
+# -- the utility rate notice (#300) -----------------------------------------
+def test_the_utility_rate_banner_is_a_catalog_id_in_every_catalog(js):
+    """One id, two placeholders, all sixteen catalogs; German is German."""
+    paths = sorted(I18N.glob("*.json"))
+    assert len(paths) == 16, [p.name for p in paths]
+    for path in paths:
+        cat = json.loads(path.read_text(encoding="utf-8"))
+        assert "banner.utility_rates" in cat, path.name
+        assert set(re.findall(r"\{(\w+)\}", cat["banner.utility_rates"])) == {
+            "pairs", "minutes"}, path.name
+    assert "t('banner.utility_rates'," in js
+    en = json.loads((I18N / "en.json").read_text(encoding="utf-8"))
+    de = json.loads((I18N / "de.json").read_text(encoding="utf-8"))
+    assert de["banner.utility_rates"] != en["banner.utility_rates"]
+    assert "Nutzmodell" in de["banner.utility_rates"]

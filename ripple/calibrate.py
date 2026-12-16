@@ -25,6 +25,15 @@ The rules this module keeps:
   printed — it travels in one request header (FA-15).
 * **Every failure names the URL, the status and the next thing to do.**
   Exit 0 only when every requested node finished `done`.
+
+`--prefill` (issue #291) is the third kind and the only one that is *not*
+per node: the prefill tour visits one cold 16 000-token prompt per (node, chat
+model offered by at least two nodes), sequentially, and writes the measured
+rate as that node's `pp_tps` with `source: calibration`. It runs inside the
+proxy (`ripple/prefill_tour.py`), because the reading has to land in the ledger
+`cold_pp_tps` reads in the same process; this module starts it, polls it and
+prints one line per pair. `--dry-run` asks the proxy which pairs it *would*
+visit and sends nothing to any node.
 """
 
 from __future__ import annotations
@@ -41,6 +50,7 @@ import httpx
 
 from . import __version__
 from .config import Config, ConfigError, default_config_path, load_config
+from .prefill_tour import TOUR_DEADLINE_SECONDS, TOUR_TOKENS
 
 #: The port `Config` binds by default; only used when the config cannot be
 #: read, exactly like `doctor.DEFAULT_URL`.
@@ -317,13 +327,154 @@ def _run_node(client: httpx.Client, cfg: Config, base: str, name: str, what: str
 
 
 # ---------------------------------------------------------------------------
+# The prefill tour (issue #291)
+# ---------------------------------------------------------------------------
+def _tour_call(client: httpx.Client, base: str, headers: Dict[str, str], *,
+               names: List[str], allow_load: bool, deadline: float,
+               dry_run: bool) -> Tuple[Optional[Dict[str, Any]], int]:
+    """POST the tour (or its plan). Returns (view, exit code)."""
+    params: Dict[str, Any] = {"allow_load": "1" if allow_load else "",
+                              "deadline": f"{deadline:g}"}
+    if dry_run:
+        params["dry_run"] = "1"
+    url = f"{base}/admin/prefill-tour"
+    try:
+        response = client.post(url, params=params, headers=headers,
+                               timeout=httpx.Timeout(30.0, connect=10.0))
+    except httpx.HTTPError as exc:
+        return None, _unreachable(base, exc)
+    if response.status_code not in (200, 202):
+        if response.status_code == 409:
+            print(_server_message(response), file=sys.stderr)
+            return None, EXIT_CONFLICT
+        return None, _explain_refusal(response, base, "prefill tour",
+                                      str(client.base_url or ""))
+    try:
+        view = response.json()
+    except ValueError:
+        print(f"{base}: the tour route answered {response.status_code} but not "
+              f"JSON — this is not RIPPLE", file=sys.stderr)
+        return None, EXIT_FAILED
+    return (view if isinstance(view, dict) else {}), EXIT_OK
+
+
+def _tour_state(client: httpx.Client, base: str, headers: Dict[str, str]
+                ) -> Tuple[Optional[Dict[str, Any]], int]:
+    try:
+        response = client.get(f"{base}/admin/prefill-tour", headers=headers,
+                              timeout=httpx.Timeout(10.0, connect=5.0))
+    except httpx.HTTPError as exc:
+        print(f"lost the tour — {type(exc).__name__}: {exc}", file=sys.stderr)
+        return None, EXIT_UNREACHABLE
+    if response.status_code != 200:
+        print(f"{base}/admin/prefill-tour: HTTP {response.status_code} — "
+              f"{_server_message(response)}", file=sys.stderr)
+        return None, EXIT_FAILED
+    try:
+        view = response.json()
+    except ValueError:
+        return None, EXIT_FAILED
+    return (view if isinstance(view, dict) else {}), EXIT_OK
+
+
+def _print_pair_lines(view: Dict[str, Any], seen: set) -> None:
+    """One line per finished pair, printed once — the tour's own order.
+
+    The report is cumulative and the poll repeats it, so the caller keeps a set
+    of what it already printed; a pair is keyed by `(host, model)` and the kind
+    of verdict, because a pair can be visited in one tour and skipped in the
+    next one.
+    """
+    for kind, label in (("visited", None), ("failed", "failed"), ("skipped", "skipped")):
+        for entry in view.get(kind) or []:
+            if not isinstance(entry, dict):
+                continue
+            host, model = entry.get("host"), entry.get("model")
+            if kind == "skipped" and not host:
+                # Model-level skip: one line, printed from `notes` below.
+                continue
+            key = (kind, host, model)
+            if key in seen:
+                continue
+            seen.add(key)
+            progress = entry.get("progress") or view.get("progress") or ""
+            if kind == "visited":
+                print(f"  {progress:>6} · {host} · {model} · "
+                      f"{int(entry.get('prompt_tokens') or 0)} tokens · "
+                      f"{float(entry.get('rate') or 0):.1f} tok/s", flush=True)
+            else:
+                print(f"  {progress:>6} · {host} · {model} · {label} — "
+                      f"{entry.get('reason') or ''}", flush=True)
+
+
+def _run_prefill(cfg: Config, base: str, names: List[str],
+                 headers: Dict[str, str], args: argparse.Namespace) -> int:
+    """Drive the tour over the admin API: start, poll, print, summarise."""
+    deadline = TOUR_DEADLINE_SECONDS if args.deadline is None else float(args.deadline)
+    if deadline < 0:
+        print("configuration error: --deadline must not be negative",
+              file=sys.stderr)
+        return EXIT_CONFIG
+    with httpx.Client(timeout=httpx.Timeout(30.0, connect=10.0)) as client:
+        view, code = _tour_call(client, base, headers, names=names,
+                                allow_load=args.allow_load, deadline=deadline,
+                                dry_run=args.dry_run)
+        if view is None:
+            return code
+        for line in view.get("notes") or []:
+            print(f"  {line}", flush=True)
+        if args.dry_run:
+            pairs = view.get("pairs") or []
+            for pair in pairs:
+                print(f"  would visit · {pair.get('host')} · {pair.get('model')}",
+                      flush=True)
+            for entry in view.get("skipped") or []:
+                print(f"  would skip  · {entry.get('reason')}", flush=True)
+            print(f"dry run: {len(pairs)} pair(s) would be visited, "
+                  f"{len(view.get('skipped') or [])} skipped — nothing was sent")
+            return EXIT_OK
+
+        seen: set = set()
+        _print_pair_lines(view, seen)
+        started = time.monotonic()
+        while view.get("state") in ("starting", "running"):
+            time.sleep(POLL_SECONDS)
+            view, code = _tour_state(client, base, headers)
+            if view is None:
+                return code
+            _print_pair_lines(view, seen)
+        elapsed = time.monotonic() - started
+
+    visited = view.get("visited") or []
+    skipped = view.get("skipped") or []
+    failed = view.get("failed") or []
+    state = view.get("state")
+    _line("visited:", f"{len(visited)}/{view.get('total') or 0} pair(s)")
+    if skipped:
+        _line("skipped:", f"{len(skipped)} pair(s) — see the lines above")
+    if failed:
+        _line("failed:", f"{len(failed)} pair(s) — see the lines above")
+    _line("elapsed:", f"{elapsed:.1f} s (deadline {deadline:g} s)")
+    if state == "deadline":
+        print("the tour stopped at its deadline; the pairs it did visit are "
+              "written", file=sys.stderr)
+    if failed or state == "deadline":
+        print("result: FAILED — at least one pair was not measured", file=sys.stderr)
+        return EXIT_FAILED
+    print(f"result: OK — {len(visited)} node rate(s) written with "
+          f"source: calibration")
+    return EXIT_OK
+
+
+# ---------------------------------------------------------------------------
 # Argument parsing and the driver
 # ---------------------------------------------------------------------------
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="ripple calibrate",
         description="Run a node calibration through the running proxy: the load "
-                    "curve, the decode sweep, or both.")
+                    "curve, the decode sweep, both, or the prefill tour "
+                    "(--prefill, issue #291).")
     parser.add_argument("-c", "--config", default=default_config_path(),
                         help="path to the YAML configuration (default: "
                              "~/.ripple/config.yaml, else ./config.yaml)")
@@ -337,8 +488,22 @@ def _parser() -> argparse.ArgumentParser:
                        help="the load calibration (the default)")
     which.add_argument("--both", dest="what", action="store_const", const="both",
                        help="the load calibration, then the decode sweep")
+    which.add_argument("--prefill", dest="what", action="store_const",
+                       const="prefill",
+                       help="the prefill tour: one cold 16 000-token prompt per "
+                            "(node, chat model offered by >= 2 nodes), written as "
+                            "the node's pp_tps with source: calibration (#291)")
     parser.add_argument("--node", action="append", metavar="NAME",
                         help="one node, repeatable; default: every enabled host")
+    parser.add_argument("--allow-load", action="store_true",
+                        help="--prefill: also visit a node whose model is not "
+                             "resident (that request may load it — expensive)")
+    parser.add_argument("--deadline", type=float, default=None, metavar="SECONDS",
+                        help=f"--prefill: wall-clock bound for the whole tour "
+                             f"(default {TOUR_DEADLINE_SECONDS:g})")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="--prefill: print the pairs that would be visited "
+                             "and send nothing")
     parser.add_argument("--force", action="store_true",
                         help="calibrate a node that holds bound threads "
                              "(force=1; does not override a model lock)")
@@ -371,6 +536,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = _parser().parse_args(argv)
     what = args.what or "load"          # the API's default, and the old habit
 
+    if what != "prefill" and (args.allow_load or args.deadline is not None
+                              or args.dry_run):
+        # Refuse before a round trip: these three only mean something to the
+        # tour, and silently ignoring them would look like they were honoured.
+        print("configuration error: --allow-load, --deadline and --dry-run "
+              "belong to --prefill", file=sys.stderr)
+        return EXIT_CONFIG
+
     try:
         cfg = load_config(args.config)
     except (ConfigError, OSError) as exc:
@@ -394,6 +567,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"levels: {cfg.placement.curve.levels} × "
               f"{cfg.placement.curve.samples_per_level} sample(s) "
               f"(placement.curve)", flush=True)
+    if what == "prefill":
+        print(f"tour: {TOUR_TOKENS}-token cold prompt per pair · "
+              f"deadline {TOUR_DEADLINE_SECONDS if args.deadline is None else args.deadline:g} s"
+              f" · allow-load {'yes' if args.allow_load else 'no'}"
+              f"{' · DRY RUN' if args.dry_run else ''}", flush=True)
+        return _run_prefill(cfg, base, names, headers, args)
 
     worst = EXIT_OK
     name = names[0] if names else ""

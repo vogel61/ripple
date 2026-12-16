@@ -22,16 +22,22 @@ import os
 import subprocess
 import sys
 import threading
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import httpx
 import pytest
+import yaml
 
 from ripple import __main__ as cli
-from ripple import calibrate, service
-from ripple.config import Config, HostConfig
+from ripple import calibrate, quiet_cli, service
+from ripple import quiet as quiet_store
+from ripple.config import Config, HostConfig, load_config
+from ripple.doctor import OK, WARN, _check_quiet
+from ripple.keys import KeyStore
 
-from tests.support import darwin_only
+from tests.support import (StubModel, darwin_only, host_config, keyed_config)
 
 
 # --- dispatch ---------------------------------------------------------------
@@ -39,7 +45,10 @@ from tests.support import darwin_only
 def test_the_first_run_words_are_wired():
     assert cli.FIRST_RUN_WORDS == ("init", "discover", "doctor", "calibrate")
     assert cli.SERVICE_WORDS == ("start", "status", "shutdown", "restart", "update")
-    assert cli.SUBCOMMANDS == cli.FIRST_RUN_WORDS + cli.SERVICE_WORDS
+    # #283: `ripple quiet` is its own word — the module behind it is `quiet_cli`,
+    # because `ripple.quiet` is the store the proxy reads.
+    assert cli.QUIET_WORDS == ("quiet",)
+    assert cli.SUBCOMMANDS == cli.FIRST_RUN_WORDS + cli.SERVICE_WORDS + cli.QUIET_WORDS
 
 
 @pytest.mark.parametrize("word", ["init", "discover", "doctor", "calibrate"])
@@ -102,6 +111,37 @@ def test_help_says_which_word_starts_and_which_reports(capsys):
     assert "ripple status       running/stopped, pid, port, version, uptime, log path" in out
     assert "RIPPLE_LABEL" in out and "RIPPLE_PORT" in out
     assert "RIPPLE_UPDATE_SUITE" in out
+
+
+def test_the_help_summary_names_every_first_run_word(capsys):
+    # #296: the summary line stopped at `doctor` while `calibrate` was already
+    # a first-run word (described further down) — a reader scanning the line
+    # concluded the command did not exist.
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["--help"])
+    assert exc.value.code == 0
+    out = capsys.readouterr().out
+    summary = next(line for line in out.splitlines()
+                   if line.startswith("first-run commands:"))
+    for word in cli.FIRST_RUN_WORDS:
+        assert f"ripple {word}" in summary
+
+
+def test_the_help_table_keeps_its_columns_and_width(capsys):
+    # #297: the second half of the epilog was hard-wrapped prose. Every row of
+    # the table starts its description at column 23, and no line is wider than
+    # the widest line the help had before (83).
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["--help"])
+    assert exc.value.code == 0
+    out = capsys.readouterr().out
+    lines = out.splitlines()
+    assert max(len(line) for line in lines) <= 83
+    rows = [line for line in lines
+            if line.startswith("  ripple ") and len(line) > 22 and line[21] == " "]
+    assert len(rows) >= 10
+    for line in rows:
+        assert line[22] != " ", line
 
 
 # --- the contract: label and port from the environment ----------------------
@@ -994,3 +1034,539 @@ def test_calibrate_says_which_url_has_no_ripple(calibrating, capsys, monkeypatch
     err = capsys.readouterr().err
     assert "no RIPPLE on http://127.0.0.1:9" in err
     assert "ripple status" in err
+
+
+# --- ripple quiet: the measurement window from a terminal (#283) -------------
+#
+# Three things are measured here, and none of them needs a real RIPPLE:
+#
+# 1. the exit codes (0 closed, 3 open, 2 usage error) — the half a script reads;
+# 2. that the admin key never leaves the configuration (no flag, no output);
+# 3. that a refusal happens *before* the request, so the operator is not left
+#    with a bare 400 from the API.
+#
+# The last group is the one sentence the issue calls "one source, three readers":
+# a live uvicorn instance, the CLI and `ripple doctor` must not disagree about
+# whether a window is open.
+
+QUIET_ADMIN = "test-admin-key"
+
+
+def _quiet_config(tmp_path, *, admin_key=QUIET_ADMIN, keys_file=None,
+                  quiet_file=None) -> Path:
+    """A real `config.yaml` for the CLI, with every path inside tmp_path."""
+    keys = Path(keys_file or tmp_path / "keys.yaml")
+    quiet = Path(quiet_file or tmp_path / "quiet.yaml")
+    data = {
+        "listen_host": "127.0.0.1",
+        "listen_port": 8011,
+        "log_level": "warning",
+        "hosts": [{"name": "n1", "addresses": ["http://127.0.0.1:8000"],
+                   "weight": 1}],
+        "placement": {
+            "loading": {"calibration_file": str(tmp_path / "calibration.yaml")},
+            "maintenance_file": str(tmp_path / "maintenance.yaml"),
+            "model_policy_file": str(tmp_path / "models.yaml"),
+            "curve_file": str(tmp_path / "curve.json"),
+            "quiet_file": str(quiet),
+        },
+        "stats": {"file": str(tmp_path / "host_stats.json"), "persist": False},
+        "fleet": {"file": str(tmp_path / "runtime.yaml"), "persist": False},
+        "auth": {"enabled": True, "keys_file": str(keys)},
+    }
+    if admin_key:
+        data["auth"]["admin_key"] = admin_key
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    return path
+
+
+def _key_store(path, *names, disabled=()):
+    """Write a key store with these names; the secrets never reach a test."""
+    store = KeyStore(path)
+    for name in names:
+        store.create(name, "batch" if name == "bench" else "interactive")
+    for name in disabled:
+        store.set_enabled(name, False)
+    return store
+
+
+def _open_window(path, *, minutes=30, keys=("bench",), reason="embedding benchmark"):
+    """The store file an earlier `open` would have left — read, never written."""
+    one = quiet_store.Quiet(path=path)
+    one.open(minutes=minutes, keys=list(keys), reason=reason)
+    quiet_store.save(one)
+    return one
+
+
+def _window_view(minutes=30, keys=("bench",), reason="", refused=0, by="cli"):
+    """The `/healthz → quiet` object, exactly as `Quiet.view()` builds it."""
+    one = quiet_store.Quiet()
+    one.open(minutes=minutes, keys=list(keys), reason=reason, by=by)
+    view = one.view()
+    view["refused"] = refused
+    return view
+
+
+@pytest.fixture
+def quiet_server():
+    """A stub proxy: `/healthz` plus the two `/admin/quiet` verbs.
+
+    It records every call (method, path, bearer header, parsed body), so a test
+    can assert both what went out and — for a refusal — that nothing did.
+    """
+    state = {"healthz": {"ok": True}, "calls": [], "answer": {}, "url": ""}
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):          # no noise on the test output
+            pass
+
+        def _answer(self, code, payload):
+            body = json.dumps(payload).encode("utf-8")
+            self.send_response(code)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _record(self, body=None):
+            state["calls"].append({"method": self.command, "path": self.path,
+                                   "authorization": self.headers.get("authorization"),
+                                   "body": body})
+
+        def do_GET(self):
+            self._record()
+            if self.path.split("?")[0] == "/healthz":
+                self._answer(200, state["healthz"])
+            else:
+                self._answer(404, {"error": {"message": "not found"}})
+
+        def do_POST(self):
+            length = int(self.headers.get("content-length") or 0)
+            raw = self.rfile.read(length) if length else b""
+            self._record(json.loads(raw) if raw else {})
+            self._answer(*(state["answer"].get("POST") or (200, _window_view())))
+
+        def do_DELETE(self):
+            self._record()
+            self._answer(*(state["answer"].get("DELETE")
+                           or (200, {"open": False, "keys": [], "seconds_left": 0})))
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    state["url"] = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        yield state
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_the_quiet_word_reaches_its_module_with_the_rest_of_argv(monkeypatch):
+    seen: dict = {}
+
+    def fake_main(argv=None):
+        seen["argv"] = argv
+        return 3
+
+    monkeypatch.setattr(quiet_cli, "main", fake_main)
+    assert cli.main(["quiet", "open", "--minutes", "5"]) == 3
+    assert seen["argv"] == ["open", "--minutes", "5"]
+
+
+def test_quiet_status_is_closed_exit_zero_and_reads_the_store_file(tmp_path, capsys):
+    """No proxy on that port: the file is the answer, and the output says so."""
+    cfg = _quiet_config(tmp_path)
+    code = quiet_cli.main(["--config", str(cfg), "--base-url",
+                           "http://127.0.0.1:9", "status"])
+    out = capsys.readouterr().out
+    assert code == quiet_cli.EXIT_CLOSED == 0
+    assert "measurement window: closed" in out
+    assert str(tmp_path / "quiet.yaml") in out
+    assert "no proxy answered at http://127.0.0.1:9/healthz" in out
+
+
+def test_quiet_status_of_an_open_file_exit_three(tmp_path, capsys):
+    cfg = _quiet_config(tmp_path)
+    _open_window(tmp_path / "quiet.yaml", minutes=5, keys=("bench", "hermes"),
+                 reason="embedding benchmark")
+    assert quiet_cli.main(["--config", str(cfg), "--base-url",
+                           "http://127.0.0.1:9"]) == 3
+    out = capsys.readouterr().out
+    assert "measurement window: open" in out
+    assert "bench, hermes" in out
+    assert "embedding benchmark" in out
+    # `refused` lives in the proxy, not in the file: the status says so instead
+    # of printing a zero it cannot know.
+    assert "unknown" in out and "the counter lives in the proxy" in out
+
+
+def test_quiet_status_prefers_healthz_when_the_proxy_answers(tmp_path, quiet_server,
+                                                             capsys):
+    """One source, three readers: the running instance wins over the file.
+
+    The file here is deliberately closed while the server says open. The status
+    must follow the server — a status that read the file behind the proxy's back
+    would be a second source of truth.
+    """
+    cfg = _quiet_config(tmp_path)
+    quiet_server["healthz"] = {"ok": True, "quiet": _window_view(minutes=7,
+                                                                refused=12)}
+    assert quiet_cli.main(["--config", str(cfg), "--base-url", quiet_server["url"]]) == 3
+    out = capsys.readouterr().out
+    assert "measurement window: open" in out
+    assert quiet_server["url"] + "/healthz" in out
+    assert "12 request(s) in this window" in out
+    assert "7.0 min" in out
+    # exactly one call: the healthz read, no /admin/quiet, no second guess
+    assert [c["path"] for c in quiet_server["calls"]] == ["/healthz"]
+
+
+def test_quiet_open_posts_the_window_with_the_configured_key(tmp_path, quiet_server,
+                                                            capsys):
+    cfg = _quiet_config(tmp_path)
+    _key_store(tmp_path / "keys.yaml", "bench", "hermes")
+    quiet_server["answer"]["POST"] = (200, _window_view(minutes=5, refused=0))
+    code = quiet_cli.main(["--config", str(cfg), "--base-url", quiet_server["url"],
+                           "open", "--minutes", "5", "--key", "bench",
+                           "--reason", "embedding benchmark"])
+    call = quiet_server["calls"][-1]
+    assert code == quiet_cli.EXIT_OPEN == 3
+    assert call["method"] == "POST" and call["path"] == "/admin/quiet"
+    assert call["authorization"] == f"Bearer {QUIET_ADMIN}"
+    assert call["body"] == {"minutes": 5.0, "keys": ["bench"],
+                            "reason": "embedding benchmark", "by": "cli"}
+    # The secret is in the header and nowhere else: not in the output, and the
+    # parser has no flag that could carry it into argv.
+    printed = capsys.readouterr()
+    assert QUIET_ADMIN not in printed.out and QUIET_ADMIN not in printed.err
+
+
+def test_quiet_has_no_admin_key_flag():
+    """A flag would recreate the problem it exists to solve (#283)."""
+    with pytest.raises(SystemExit) as exc:
+        quiet_cli.main(["open", "--admin-key", "x"])
+    assert exc.value.code == 2
+
+
+def test_quiet_open_refuses_an_unknown_key_before_any_request(tmp_path, quiet_server,
+                                                             capsys):
+    """The 400 the API would answer is answered here instead, with the names."""
+    cfg = _quiet_config(tmp_path)
+    _key_store(tmp_path / "keys.yaml", "bench", "hermes")
+    assert quiet_cli.main(["--config", str(cfg), "--base-url", quiet_server["url"],
+                           "open", "--minutes", "5", "--key", "bnech"]) == 2
+    err = capsys.readouterr().err
+    assert "unknown client key(s): bnech" in err
+    assert "available: bench, hermes" in err
+    assert quiet_server["calls"] == []          # nothing went out
+
+
+def test_quiet_open_without_key_and_without_all_says_what_the_api_says(tmp_path,
+                                                                      quiet_server,
+                                                                      capsys):
+    cfg = _quiet_config(tmp_path)
+    _key_store(tmp_path / "keys.yaml", "bench")
+    assert quiet_cli.main(["--config", str(cfg), "--base-url", quiet_server["url"],
+                           "open", "--minutes", "5"]) == 2
+    err = capsys.readouterr().err
+    assert "keys must name at least one client key" in err
+    assert "an empty list would refuse every client, including us" in err
+    assert quiet_server["calls"] == []
+
+
+def test_quiet_open_all_lists_every_enabled_key(tmp_path, quiet_server):
+    cfg = _quiet_config(tmp_path)
+    _key_store(tmp_path / "keys.yaml", "bench", "hermes", "retired",
+               disabled=("retired",))
+    quiet_cli.main(["--config", str(cfg), "--base-url", quiet_server["url"],
+                    "open", "--minutes", "30", "--all"])
+    body = quiet_server["calls"][-1]["body"]
+    assert body["keys"] == ["bench", "hermes"]   # enabled only
+    assert body["minutes"] == 30.0
+    assert body["reason"] == ""
+
+
+def test_quiet_open_without_an_admin_key_is_a_usage_error(tmp_path, quiet_server,
+                                                          capsys):
+    cfg = _quiet_config(tmp_path, admin_key=None)
+    _key_store(tmp_path / "keys.yaml", "bench")
+    assert quiet_cli.main(["--config", str(cfg), "--base-url", quiet_server["url"],
+                           "open", "--minutes", "5", "--key", "bench"]) == 2
+    err = capsys.readouterr().err
+    assert "no admin key" in err and "auth.admin_key_file" in err
+    assert quiet_server["calls"] == []
+
+
+def test_quiet_close_deletes_and_reports_closed(tmp_path, quiet_server, capsys):
+    cfg = _quiet_config(tmp_path)
+    assert quiet_cli.main(["--config", str(cfg), "--base-url", quiet_server["url"],
+                           "close"]) == quiet_cli.EXIT_CLOSED == 0
+    call = quiet_server["calls"][-1]
+    assert call["method"] == "DELETE" and call["path"] == "/admin/quiet"
+    assert call["authorization"] == f"Bearer {QUIET_ADMIN}"
+    assert "measurement window: closed" in capsys.readouterr().out
+
+
+def test_quiet_open_names_the_refusal_of_the_proxy(tmp_path, quiet_server, capsys):
+    """A 400 from the API still reads as a sentence, not as a status code."""
+    cfg = _quiet_config(tmp_path)
+    _key_store(tmp_path / "keys.yaml", "bench")
+    quiet_server["answer"]["POST"] = (400, {"error": {
+        "message": "minutes 500 exceeds the maximum of 240", "code":
+        "quiet_window_invalid"}})
+    assert quiet_cli.main(["--config", str(cfg), "--base-url", quiet_server["url"],
+                           "open", "--minutes", "500", "--key", "bench"]) == 2
+    err = capsys.readouterr().err
+    assert "answered 400" in err and "exceeds the maximum of 240" in err
+
+
+def test_quiet_open_on_a_dead_port_does_not_claim_a_window(tmp_path, capsys):
+    cfg = _quiet_config(tmp_path)
+    _key_store(tmp_path / "keys.yaml", "bench")
+    assert quiet_cli.main(["--config", str(cfg), "--base-url",
+                           "http://127.0.0.1:9", "open", "--minutes", "5",
+                           "--key", "bench"]) == 2
+    assert "is NOT open" in capsys.readouterr().err
+
+
+def test_quiet_help_documents_the_exit_codes(capsys):
+    with pytest.raises(SystemExit) as exc:
+        quiet_cli.main(["--help"])
+    assert exc.value.code == 0
+    out = capsys.readouterr().out
+    assert "exit codes:" in out
+    assert "3   a measurement window is open" in out
+    assert "2   usage error" in out
+    assert "--base-url" in out and "http://127.0.0.1:8010" in out
+    assert "auth.admin_key_file" in out
+
+
+def test_the_top_level_help_names_the_quiet_command(capsys):
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["--help"])
+    assert exc.value.code == 0
+    out = capsys.readouterr().out
+    assert "ripple quiet [open|close|status]" in out
+    assert "0 closed, 3 open, 2 usage error" in out
+
+
+def test_the_cli_the_healthz_block_and_doctor_agree(tmp_path, stub_factory,
+                                                    live_proxy_factory, capsys):
+    """One source, three readers — measured against a live uvicorn instance.
+
+    The acceptance sentence of #283: `ripple quiet`, `/healthz → quiet` and
+    `ripple doctor` must never disagree about whether a window is open. The
+    instance is a real RIPPLE app on an ephemeral port; the CLI reaches it over
+    the socket, exactly as the operator would.
+    """
+    stub = stub_factory(models=[StubModel(id="m1", loaded=True,
+                                          estimated_size=100_000_000)])
+    cfg = keyed_config([host_config("n1", stub.url)], str(tmp_path / "keys.yaml"))
+    cfg.placement = replace(cfg.placement, quiet_file=str(tmp_path / "quiet.yaml"))
+    KeyStore(cfg.auth.keys_file).create("bench", "batch")
+    url = live_proxy_factory(cfg, wait_healthy=True)
+    path = _quiet_config(tmp_path, admin_key=QUIET_ADMIN,
+                         keys_file=cfg.auth.keys_file,
+                         quiet_file=cfg.placement.quiet_file)
+
+    # 1. open through the CLI, read the window back from /healthz
+    assert quiet_cli.main(["--config", str(path), "--base-url", url, "open",
+                           "--minutes", "5", "--key", "bench",
+                           "--reason", "e2e"]) == 3
+    health = httpx.get(url + "/healthz", timeout=10).json()
+    quiet = health["quiet"]
+    assert quiet["open"] is True
+    assert quiet["keys"] == ["bench"]
+    assert quiet["reason"] == "e2e"
+    assert quiet["by"] == "cli"                  # not "dashboard"
+    assert 290 <= quiet["seconds_left"] <= 300
+
+    # 2. the CLI status reads the same object, and says where it read it
+    capsys.readouterr()
+    assert quiet_cli.main(["--config", str(path), "--base-url", url]) == 3
+    out = capsys.readouterr().out
+    assert url + "/healthz" in out and "bench" in out
+
+    # 3. doctor reads the file and sees the same window
+    check = _check_quiet(load_config(str(path)))
+    assert check.status == WARN and "measurement window open" in check.reason
+
+    # 4. close through the CLI: the file is gone, the payload is closed
+    assert quiet_cli.main(["--config", str(path), "--base-url", url, "close"]) == 0
+    assert not Path(cfg.placement.quiet_file).exists()
+    assert httpx.get(url + "/healthz", timeout=10).json()["quiet"]["open"] is False
+    assert _check_quiet(load_config(str(path))).status == OK
+
+
+# --- calibrate --prefill: the tour from a terminal (#291) --------------------
+def _tour_view(state="done", *, visited=(), skipped=(), failed=(), notes=(),
+               total=2, progress="2/2"):
+    return {"state": state, "total": total, "progress": progress,
+            "visited": list(visited), "skipped": list(skipped),
+            "failed": list(failed), "notes": list(notes)}
+
+
+def test_calibrate_prefill_dry_run_prints_the_pairs_and_sends_nothing(calibrating, capsys):
+    calibrating["post"] = (200, {"state": "plan", "total": 2, "progress": "0/2",
+                                 "pairs": [{"host": "a", "model": "qwen"},
+                                           {"host": "b", "model": "qwen"}],
+                                 "skipped": [{"reason": "skip model=solo: one provider"}],
+                                 "notes": [], "visited": [], "failed": []})
+    assert calibrate.main(["--url", calibrating["url"], "--prefill", "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert "would visit · a · qwen" in out
+    assert "would visit · b · qwen" in out
+    assert "skip model=solo" in out
+    assert "nothing was sent" in out
+    assert calibrating["posts"][0]["path"].startswith("/admin/prefill-tour")
+    assert "dry_run=1" in calibrating["posts"][0]["path"]
+    # The dry run never polls: it has its answer from the POST.
+    assert calibrating["gets"] == []
+
+
+def test_calibrate_prefill_follows_the_tour_and_reports_its_summary(calibrating, capsys):
+    calibrating["post"] = (202, _tour_view("starting", total=2, progress="0/2"))
+    views = [_tour_view("running", total=2, progress="1/2",
+                        visited=[{"host": "a", "model": "qwen", "rate": 3974.0,
+                                  "prompt_tokens": 15980}]),
+             _tour_view("done", total=2, progress="2/2",
+                        visited=[{"host": "a", "model": "qwen", "rate": 3974.0,
+                                  "prompt_tokens": 15980},
+                                 {"host": "b", "model": "qwen", "rate": 1070.0,
+                                  "prompt_tokens": 15990}]),
+             _tour_view("done", total=2, progress="2/2",
+                        visited=[{"host": "a", "model": "qwen", "rate": 3974.0,
+                                  "prompt_tokens": 15980},
+                                 {"host": "b", "model": "qwen", "rate": 1070.0,
+                                  "prompt_tokens": 15990}])]
+    calibrating["get"] = lambda n: (200, views[min(n, len(views)) - 1])
+    assert calibrate.main(["--url", calibrating["url"], "--prefill"]) == 0
+    out = capsys.readouterr().out
+    assert "a · qwen · 15980 tokens · 3974.0 tok/s" in out
+    assert "b · qwen · 15990 tokens · 1070.0 tok/s" in out
+    assert "visited:" in out and "2/2 pair(s)" in out
+    assert "source: calibration" in out
+
+
+def test_calibrate_prefill_reports_a_failed_pair_as_failure(calibrating):
+    calibrating["post"] = (202, _tour_view("starting", total=1, progress="0/1"))
+    calibrating["get"] = lambda n: (200, _tour_view(
+        "done", total=1, progress="0/1",
+        failed=[{"host": "a", "model": "qwen", "reason": "HTTP 500"}]))
+    assert calibrate.main(["--url", calibrating["url"], "--prefill"]) == 1
+
+
+def test_the_tour_flags_are_refused_without_prefill(capsys):
+    for flag in ("--dry-run", "--allow-load"):
+        assert calibrate.main([flag]) == 2
+    assert calibrate.main(["--deadline", "5"]) == 2
+    assert "belong to --prefill" in capsys.readouterr().err
+
+
+def test_a_running_tour_is_a_conflict(calibrating):
+    calibrating["post"] = (409, {"error": {"message": "a prefill tour is already running"}})
+    assert calibrate.main(["--url", calibrating["url"], "--prefill"]) == 6
+
+
+# --- the calibration offer in doctor (#292) ----------------------------------
+def _calibration_config(tmp_path):
+    """Two enabled nodes that both declare one chat model, no price anywhere."""
+    from dataclasses import replace as _replace
+
+    from ripple.config import FleetConfig
+    from tests.support import host_config, make_config
+
+    cfg = make_config([
+        host_config("M5", "127.0.0.1:8000", models=["qwen"]),
+        host_config("M3", "127.0.0.1:8001", models=["qwen"]),
+    ])
+    cfg.fleet = _replace(FleetConfig(), file=str(tmp_path / "runtime.yaml"),
+                         persist=True)
+    return cfg
+
+
+def _chat_words(*hosts, model="qwen", loaded=True):
+    """What the running fleet says about a pair (issue #294).
+
+    The check cannot type a model from the file, so its input is the node's own
+    word — `/healthz → models[].hosts[].type` — in the shape doctor reads it.
+    """
+    from ripple.doctor import _NodeWords
+
+    return _NodeWords({host: {model: {"type": "llm", "loaded": loaded}}
+                       for host in hosts})
+
+
+def test_doctor_warns_about_a_pair_without_a_prefill_price(tmp_path):
+    """The CLI half of the offer: the same sentence the banner tooltip carries.
+
+    WARN, not FAIL: an unpriced pair still routes, it just cannot price a move.
+    The line is what makes "I declined it at the page" a remembered state rather
+    than a forgotten one.
+    """
+    from ripple.config import load_overlay
+    from ripple.doctor import _check_calibration
+    from ripple.prefill_tour import CALIBRATION_CONSEQUENCE
+
+    cfg = _calibration_config(tmp_path)
+    check = _check_calibration(cfg, load_overlay(cfg.fleet.file),
+                               _chat_words("M5", "M3"))
+    assert check.status == WARN, check.reason
+    assert "M5:qwen" in check.reason and "M3:qwen" in check.reason, check.reason
+    assert CALIBRATION_CONSEQUENCE in check.reason, check.reason
+    assert check.detail["unpriced"] == [{"host": "M3", "model": "qwen"},
+                                        {"host": "M5", "model": "qwen"}]
+
+
+def test_doctor_keeps_saying_it_after_the_banner_was_declined(tmp_path):
+    """Declining silences the banner; it does not price anything."""
+    from ripple.config import load_overlay, save_overlay
+    from ripple.doctor import _check_calibration
+
+    cfg = _calibration_config(tmp_path)
+    overlay = load_overlay(cfg.fleet.file)
+    overlay.decline_calibration("M5", "qwen")
+    overlay.decline_calibration("M3", "qwen")
+    save_overlay(overlay, cfg.fleet.file)
+
+    check = _check_calibration(cfg, load_overlay(cfg.fleet.file),
+                               _chat_words("M5", "M3"))
+    assert check.status == WARN, check.reason
+    assert "declined at the page" in check.reason, check.reason
+    assert check.detail["declined"] == ["M3:qwen", "M5:qwen"]
+
+
+def test_doctor_is_quiet_once_the_pair_carries_a_price(tmp_path):
+    from ripple.config import load_overlay, save_overlay
+    from ripple.doctor import _check_calibration
+
+    cfg = _calibration_config(tmp_path)
+    overlay = load_overlay(cfg.fleet.file)
+    for host in ("M5", "M3"):
+        overlay.set_load_keys(host, model="qwen", pp_tps=4543.23,
+                              source="calibration")
+    save_overlay(overlay, cfg.fleet.file)
+
+    check = _check_calibration(cfg, load_overlay(cfg.fleet.file),
+                               _chat_words("M5", "M3"))
+    assert check.status == OK, check.reason
+
+
+def test_doctor_skips_a_fleet_where_no_model_has_two_nodes(tmp_path):
+    """One provider is not a pair, and doctor cannot see a node's own list."""
+    from dataclasses import replace as _replace
+
+    from ripple.config import FleetConfig
+    from ripple.doctor import _check_calibration
+    from ripple.config import load_overlay
+    from tests.support import host_config, make_config
+
+    cfg = make_config([host_config("M5", "127.0.0.1:8000", models=["qwen"]),
+                       host_config("M3", "127.0.0.1:8001", models=["other"])])
+    cfg.fleet = _replace(FleetConfig(), file=str(tmp_path / "runtime.yaml"),
+                         persist=True)
+    check = _check_calibration(cfg, load_overlay(cfg.fleet.file),
+                               _chat_words("M5", "M3"))
+    assert check.status == "SKIP", check.reason
