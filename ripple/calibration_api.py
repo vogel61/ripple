@@ -52,6 +52,7 @@ from .backends import ModelInfo
 from .curve import SOURCE_CALIBRATION
 from .hosts import epoch_seconds
 from .prefill_tour import TOUR_DEADLINE_SECONDS, has_prefill
+from .sizes import derive_resident_size
 
 log = logging.getLogger("ripple.calibration_api")
 
@@ -136,9 +137,23 @@ def _node_id(host) -> str | None:
     return host.identity_seen or host.cfg.node_id or host.node_id_seen
 
 
-def _size_gb(info: ModelInfo) -> float:
-    """`estimated_size` in GB — the same number the dashboard shows."""
-    return round(float(info.estimated_size or 0) / 1e9, 2)
+def _resident_bytes(host, info: ModelInfo) -> int:
+    """The planned resident bytes for `info` on `host` (issue #319).
+
+    One call to the host's accessor — the same number `placement.residency_tier`
+    and `HostRuntime._forecast` use — so calibration never grows a second size
+    rule. A test double without a `HostRuntime` still uses the canonical rule
+    with no offload metadata.
+    """
+    accessor = getattr(host, "resident_size", None)
+    if accessor is not None:
+        return accessor(info.id).bytes or 0
+    return derive_resident_size(info, None).bytes or 0
+
+
+def _size_gb(host, info: ModelInfo) -> float:
+    """Planned resident size in GB — the same number placement prices (#319)."""
+    return round(float(_resident_bytes(host, info)) / 1e9, 2)
 
 
 def _now_iso() -> str:
@@ -168,9 +183,9 @@ async def _residency(host) -> dict[str, ModelInfo]:
 # ---------------------------------------------------------------------------
 # Model choice (§6.3.2) and the eviction forecast (§6.3.5)
 # ---------------------------------------------------------------------------
-def _size_ratio(models: list[ModelInfo]) -> float:
-    """Largest / smallest `estimated_size` in a candidate set (>= 1.0)."""
-    sizes = [float(m.estimated_size or 0) for m in models]
+def _size_ratio(host, models: list[ModelInfo]) -> float:
+    """Largest / smallest resident size in a candidate set (>= 1.0)."""
+    sizes = [float(_resident_bytes(host, m)) for m in models]
     if len(sizes) < 2:
         return 0.0
     smallest, largest = min(sizes), max(sizes)
@@ -199,12 +214,13 @@ def _pick_models(host, residency: dict[str, ModelInfo], entry_loaded: set[str],
     """
     allow = host.cfg.models
     usable = [m for m in residency.values()
-              if (not allow or m.id in allow) and (m.estimated_size or 0) > 0]
+              if (not allow or m.id in allow) and _resident_bytes(host, m) > 0]
     # Size first, so largest/smallest are the extremes; `loaded` only breaks a
     # tie in favour of the model the job does not have to unload.
-    usable.sort(key=lambda m: (m.estimated_size or 0, m.loaded))
+    usable.sort(key=lambda m: (_resident_bytes(host, m), m.loaded))
     fresh = [m for m in usable if not m.loaded]
-    pool = fresh if len(fresh) >= 2 and _size_ratio(fresh) >= MIN_SIZE_RATIO else usable
+    pool = (fresh if len(fresh) >= 2 and _size_ratio(host, fresh) >= MIN_SIZE_RATIO
+            else usable)
     if len(pool) < 2:
         return Plan(error=(f"{host.cfg.name} offers {len(pool)} usable model(s); "
                            f"a calibration needs at least two"))
@@ -215,10 +231,10 @@ def _pick_models(host, residency: dict[str, ModelInfo], entry_loaded: set[str],
         # the M5) and left 111,6 vs 159,2 GB — a 1,4× range, which says nothing
         # about the slope. Drop them only while what remains still spans 3×.
         preferred = [m for m in pool if m.id not in entry_loaded]
-        if len(preferred) >= 2 and _size_ratio(preferred) >= MIN_SIZE_RATIO:
+        if len(preferred) >= 2 and _size_ratio(host, preferred) >= MIN_SIZE_RATIO:
             pool = preferred
     smallest, largest = pool[0], pool[-1]
-    ratio = _size_ratio(pool)
+    ratio = _size_ratio(host, pool)
     if ratio < MIN_SIZE_RATIO:
         return Plan(error=(f"the usable models on {host.cfg.name} differ by only "
                            f"{ratio:.1f}× in size; a calibration needs at least "
@@ -229,10 +245,11 @@ def _pick_models(host, residency: dict[str, ModelInfo], entry_loaded: set[str],
     if wanted >= 3 and len(pool) > 2:
         # The geometric mean is the size where a fixed cost would show up: it is
         # the middle of the curve, not the middle of the range.
-        middle = math.sqrt(float(smallest.estimated_size or 0) *
-                           float(largest.estimated_size or 0))
+        middle = math.sqrt(float(_resident_bytes(host, smallest)) *
+                           float(_resident_bytes(host, largest)))
         rest = [m for m in pool if m.id not in (smallest.id, largest.id)]
-        chosen.append(min(rest, key=lambda m: abs(float(m.estimated_size or 0) - middle)))
+        chosen.append(min(rest,
+                          key=lambda m: abs(float(_resident_bytes(host, m)) - middle)))
     elif wanted >= 3:
         note = (f"only two usable models on {host.cfg.name}: measuring two sizes "
                 f"instead of {wanted}")
@@ -250,7 +267,7 @@ def _forecast_evicts(host, residency: dict[str, ModelInfo], chosen: list[ModelIn
     """What oMLX would drop to fit the calibration models — read-only.
 
     Same arithmetic as `placement.residency_tier` (FA-18): oMLX's own
-    `estimated_size` of everything loaded plus the models we are about to load,
+    `resident_size()` of everything loaded plus the models we are about to load,
     against `hard_threshold × ceiling`, evicting in LRU order until it fits.
     Nothing is evicted by us; the job only *reports* what actually disappeared.
 
@@ -264,8 +281,8 @@ def _forecast_evicts(host, residency: dict[str, ModelInfo], chosen: list[ModelIn
     gone = set(unloads or ())
     loaded = [m for m in residency.values() if m.loaded and m.id not in gone]
     target = host.cfg.hard_threshold * ceiling
-    remaining = sum(m.estimated_size or 0 for m in loaded)
-    remaining += sum(m.estimated_size or 0 for m in chosen)
+    remaining = sum(_resident_bytes(host, m) for m in loaded)
+    remaining += sum(_resident_bytes(host, m) for m in chosen)
     if remaining <= target:
         return []
     evicts: list[str] = []
@@ -273,7 +290,7 @@ def _forecast_evicts(host, residency: dict[str, ModelInfo], chosen: list[ModelIn
         if remaining <= target:
             break
         evicts.append(m.id)
-        remaining -= m.estimated_size or 0
+        remaining -= _resident_bytes(host, m)
     return evicts
 
 
@@ -372,7 +389,7 @@ async def _reload(host, models: list[str], max_seconds: float) -> list[str]:
     failed: list[str] = []
     for model in models:
         info = (host.models or {}).get(model)
-        size_gb = _size_gb(info) if info is not None else None
+        size_gb = _size_gb(host, info) if info is not None else None
         host.begin_loading(model, size_gb=size_gb,
                            eta_seconds=host.estimate_load_seconds(size_gb),
                            source="calibration_restore")
@@ -846,7 +863,7 @@ async def _run_job(ripple, host, name: str, job: dict[str, Any],
         resident_now = {m.id for m in residency.values() if m.loaded}
         before = set(resident_now)
         for info in plan.models:
-            size_gb = _size_gb(info)
+            size_gb = _size_gb(host, info)
             if info.id in resident_now:
                 # A resident model measures zero seconds: it has to leave the
                 # node before the load that is to be timed. `_reload` brings it

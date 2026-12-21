@@ -220,6 +220,32 @@ def test_the_english_catalog_is_the_original(en):
     assert [k for k, v in en.items() if re.search(r"[äöüßÄÖÜ]", v)] == []
 
 
+def test_every_catalog_has_the_resident_size_ids(en, de):
+    """Issue #320: the resident plan, its source and its uncertainty.
+
+    All 16 catalogs carry the four ids; the fourteen untranslated catalogs
+    carry the English sentence until the translation wave, and German is real
+    German for the three prose ids (the runtime line is the operator's own
+    wording, `{v} GB resident`).
+    """
+    paths = sorted(I18N.glob("*.json"))
+    assert len(paths) == 16, [p.name for p in paths]
+    ids = ("models.size_resident_offload", "models.size_resident_runtime",
+           "tip.size_resident", "tip.size_uncertain")
+    for path in paths:
+        catalog = json.loads(path.read_text(encoding="utf-8"))
+        for key in ids:
+            assert key in catalog, (path.name, key)
+            assert catalog[key].strip(), (path.name, key)
+        if path.stem not in ("en", "de"):
+            for key in ids:
+                assert catalog[key] == en[key], (path.name, key)
+    assert de["models.size_resident_offload"] != en["models.size_resident_offload"]
+    assert "SSD-Offload" in de["models.size_resident_offload"]
+    assert de["tip.size_resident"] != en["tip.size_resident"]
+    assert de["tip.size_uncertain"] != en["tip.size_uncertain"]
+
+
 def test_the_german_catalog_is_not_a_copy_of_the_english_one(en, de):
     """A translation pass that copied the English would pass every parity test.
 
@@ -960,6 +986,8 @@ def test_the_calibration_banner_is_a_catalog_id_in_every_catalog(js):
             assert key in cat, (path.name, key)
         assert set(re.findall(r"\{(\w+)\}", cat["banner.calibration"])) == {
             "pairs", "tokens"}, path.name
+        # #316: the command that runs the tour stays English in every catalog
+        assert "`ripple calibrate --prefill`" in cat["banner.calibration"], path.name
         assert set(re.findall(r"\{(\w+)\}", cat["banner.calibration_decline"])) == {
             "pair"}, path.name
     assert "t('banner.calibration'," in js

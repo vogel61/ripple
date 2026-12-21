@@ -188,6 +188,129 @@ async def test_a_row_without_cluster_facts_reads_as_false_and_none(stub_factory)
     assert info.cluster is None
 
 
+# -- resident size and offload metadata (issue #318) ------------------------
+async def test_the_status_parses_resident_estimated_size(stub_factory):
+    """`/v1/models/status` carries the runtime plan beside `estimated_size`.
+
+    A loaded model reports its planned resident bytes; an older oMLX omits the
+    field, and the parse must leave it None rather than defaulting to 0.
+    """
+    stub = stub_factory(models=[
+        StubModel(id="whale", loaded=True, estimated_size=187 * 10**9,
+                  resident_estimated_size=79 * 10**9),
+        StubModel(id="cold", loaded=False, estimated_size=100 * 10**9),
+    ])
+    async with httpx.AsyncClient() as client:
+        residency = await (OmlxBackend(stub.url, client=client)).residency()
+
+    assert residency is not None
+    assert residency["whale"].resident_estimated_size == 79 * 10**9
+    assert residency["cold"].resident_estimated_size is None
+
+
+async def test_the_admin_list_parses_the_offload_fields_and_settings(stub_factory):
+    """`/admin/api/models` → `OffloadInfo`: table bytes, flags and settings.
+
+    The payload shape is the one measured on the live M5 (oMLX 0.8.6rc2,
+    2026-12-21): the v41 table publishes resident/mmap bytes and forced;
+    unrelated families carry false/0 flags on the same row.
+    """
+    stub = stub_factory(models=[StubModel(
+        id="DeepSeek-V4.1-Flash", estimated_size=453_635_136_603, loaded=False,
+        offload={
+            "deepseek_v41_engram_ssd_offload_supported": True,
+            "deepseek_v41_engram_ssd_offload_forced": True,
+            "deepseek_v41_engram_resident_bytes": 453_635_136_603,
+            "deepseek_v41_engram_mmap_bytes": 324_640_852_235,
+            "qwen4_ple_ssd_offload_supported": False,
+            "qwen4_ple_ssd_offload_forced": False,
+            "qwen4_ple_resident_bytes": 0,
+            "qwen4_ple_mmap_bytes": 0,
+            "hy4_engram_ssd_offload_supported": False,
+            "moe_expert_offload_supported": True,
+            "moe_offload_allows_mtp": True,
+            "settings": {
+                "deepseek_v41_engram_ssd_offload": False,
+                "qwen4_ple_ssd_offload": False,
+                "hy4_engram_ssd_offload": False,
+                "moe_expert_offload_enabled": True,
+                "moe_expert_offload_resident_fraction": 0.25,
+                "mtp_enabled": True,
+            },
+        })])
+    async with httpx.AsyncClient() as client:
+        metadata = await (OmlxBackend(stub.url, client=client)).offload_metadata()
+
+    assert metadata is not None
+    info = metadata["DeepSeek-V4.1-Flash"]
+    assert info.present is True
+    assert info.table_family == "deepseek_v41_engram"
+    assert info.table_forced is True
+    assert info.table_requested is False
+    assert info.table_resident_bytes == 453_635_136_603
+    assert info.table_mmap_bytes == 324_640_852_235
+    assert info.hy4_engram_supported is False
+    assert info.moe_expert_offload_supported is True
+    assert info.moe_expert_offload_enabled is True
+    assert info.moe_offload_allows_mtp is True
+    assert info.moe_expert_offload_resident_fraction == pytest.approx(0.25)
+    assert info.mtp_enabled is True
+
+
+async def test_the_table_is_picked_by_the_supported_flag_not_the_model_id(stub_factory):
+    """The name says v41, the supported flag says qwen4: the flag wins.
+
+    oMLX publishes all `*_supported` keys on every row with false/0 for the
+    unrelated families; choosing by `config_model_type` or the id's shape
+    would attach the wrong table to a renamed model.
+    """
+    stub = stub_factory(models=[StubModel(
+        id="DeepSeek-V4.1-Flash", estimated_size=119_329_058_679, loaded=False,
+        offload={
+            "deepseek_v41_engram_ssd_offload_supported": False,
+            "qwen4_ple_ssd_offload_supported": True,
+            "qwen4_ple_ssd_offload_forced": False,
+            "qwen4_ple_resident_bytes": 119_329_058_679,
+            "qwen4_ple_mmap_bytes": 76_320_095_300,
+            "settings": {"qwen4_ple_ssd_offload": True},
+        })])
+    async with httpx.AsyncClient() as client:
+        metadata = await (OmlxBackend(stub.url, client=client)).offload_metadata()
+
+    assert metadata is not None
+    info = metadata["DeepSeek-V4.1-Flash"]
+    assert info.table_family == "qwen4_ple"
+    assert info.table_requested is True
+    assert info.table_resident_bytes == 119_329_058_679
+    assert info.table_mmap_bytes == 76_320_095_300
+
+
+async def test_missing_offload_fields_are_absent_not_unreadable(stub_factory):
+    """A readable list without any offload key is an older oMLX (`absent`).
+
+    `present=False` is the distinction the host needs: the list answered, it
+    just carries no offload metadata. An unreadable list is `None` instead.
+    """
+    stub = stub_factory(models=[StubModel(id="old", loaded=True,
+                                          estimated_size=10**9)])
+    async with httpx.AsyncClient() as client:
+        metadata = await (OmlxBackend(stub.url, client=client)).offload_metadata()
+
+    assert metadata is not None
+    assert metadata["old"].present is False
+    assert metadata["old"].table_family is None
+
+
+async def test_an_unreadable_admin_list_returns_none(stub_factory):
+    """A 401 or 404 on `/admin/api/models` is no metadata, never an exception."""
+    for status in (401, 404):
+        stub = stub_factory(models=[StubModel(id="m", loaded=True)],
+                            admin_models_status=status)
+        async with httpx.AsyncClient() as client:
+            metadata = await (OmlxBackend(stub.url, client=client)).offload_metadata()
+        assert metadata is None
+
+
 # -- admin surface ----------------------------------------------------------
 async def test_calibration_endpoints_are_mounted_and_need_the_admin_key(
         ripple_factory, stub_factory, tmp_path):

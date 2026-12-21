@@ -122,6 +122,10 @@
       "term": "Sert eşik",
       "body": "Korumanın bir yüklemeyi reddettiği tavan payı — `0.95`, yani %95, bellek çubuğundaki kesikli işaret, `limit 95 % (estimated)` olarak yazılır. Koruma onu ölçümle değil *tahminle* (`used_bytes`) karşılaştırır, bu yüzden işaret çubuğun taralı tahmin aralığı için geçerlidir, dolu kısım için değil."
     },
+    "resident_size": {
+      "term": "resident_size",
+      "body": "`resident_size` — the bytes oMLX plans to hold resident for this model on this node under the node's current runtime settings, the number its own admission compares against the ceiling. `/healthz → models[].hosts[]` carries it with `size_source`: `runtime` (a loaded model's own `resident_estimated_size` from `/v1/models/status`), `offload` (the SSD-offload table bytes from `/admin/api/models`, e.g. DeepSeek V4.1 Engram or Qwen4 PLE) or `estimate` (the full `estimated_size` when no offloaded plan is published). `size_uncertain` is true when offload is active but oMLX publishes no byte figure for it — MoE expert offload on a family without a table, or hy4 Engram — so the value is the full estimate and the load forecast uses that full estimate. oMLX's own admission compares `resident_size` against its ceiling; `estimated_size` remains the full checkpoint."
+    },
     "Prefix cache": {
       "term": "Prefix önbelleği",
       "body": "Bir konuşmanın promptunun, düğümün yanıtladıktan sonra tuttuğu KV durumu; böylece threadin sonraki isteği prefill'i yeniden ödemek yerine onu kullanır — bir threadi yerinde tutmaya değmesinin nedeni. `cache` satırı, son yanıtın ondan gelen tokenlarını o isteğin promptuna göre gösterir (`689 / 694`); `0` önekin soğuk olduğu, `—` düğümün hiçbir şey bildirmediği anlamına gelir."

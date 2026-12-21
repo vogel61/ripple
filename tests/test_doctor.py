@@ -406,7 +406,7 @@ def test_every_check_appears_once_per_subject(stub_factory, tmp_path,
 
     assert code == 0, out
     for name in ("python", "config", "port", "node", "identity", "admin",
-                 "keys", "dashboard", "completion"):
+                 "offload", "resident", "keys", "dashboard", "completion"):
         assert len(lines(out, name)) == 1, f"{name}: {out}"
 
 
@@ -502,6 +502,90 @@ def test_the_installed_config_reports_admin_rights_as_ok(live_proxy_factory,
     assert admin.startswith("OK"), admin
     assert "admin rights (HTTP 200 on /admin/api/activity)" in admin
     assert "state curves" not in admin
+
+
+# ---------------------------------------------------------------------------
+# Offload metadata and size uncertainty (issue #320)
+# ---------------------------------------------------------------------------
+def test_an_unreadable_offload_list_warns_and_names_the_admin_key(
+        stub_factory, tmp_path, capsys) -> None:
+    """`offload_state == unavailable` is a WARN, not silence.
+
+    The admin model list answers 401, so the offload metadata is unknown; the
+    line names the host, what could not be read, and the way out — the oMLX
+    admin key under `hosts[].api_key`.
+    """
+    stub = stub_factory(models=[StubModel(id="m1", loaded=True)],
+                        admin_models_status=401)
+    config = write_config(tmp_path, [host_entry("M5", stub.url,
+                                                node_id=stub.state.node_id)])
+
+    code = run_doctor(config, dead_url())
+    out = capsys.readouterr().out
+
+    assert code == 0, out
+    line = line_for(out, "offload")
+    assert line.startswith("WARN"), line
+    assert "M5" in line
+    assert "offload metadata unknown" in line
+    assert "GET /admin/api/models" in line
+    assert "hosts[].api_key" in line
+    assert not failed_lines(out), out
+
+
+def test_a_model_with_offload_but_no_published_size_warns(
+        stub_factory, tmp_path, capsys) -> None:
+    """A model that reads `size_uncertain` is a WARN naming model and estimate.
+
+    MoE expert offload is enabled on a family without a table, so oMLX
+    publishes no offloaded size (jundot/omlx#6669); the line names the host,
+    the model, the full estimate in GB and that the forecast uses it.
+    """
+    model = StubModel(
+        id="big", loaded=True, estimated_size=100_000_000_000,
+        offload={"moe_expert_offload_supported": True,
+                 "settings": {"moe_expert_offload_enabled": True}})
+    stub = stub_factory(models=[model])
+    config = write_config(tmp_path, [host_entry("M5", stub.url,
+                                                node_id=stub.state.node_id)])
+
+    code = run_doctor(config, dead_url())
+    out = capsys.readouterr().out
+
+    assert code == 0, out
+    line = line_for(out, "resident")
+    assert line.startswith("WARN"), line
+    assert "M5" in line and "big" in line
+    assert "100.0 GB" in line
+    assert "publishes no offloaded size" in line
+    assert "jundot/omlx#6669" in line
+    assert not failed_lines(out), out
+
+
+def test_readable_offload_metadata_without_uncertainty_is_clean(
+        stub_factory, tmp_path, capsys) -> None:
+    """A table-backed offload is `available` and not uncertain — both OK."""
+    model = StubModel(
+        id="big", loaded=False, estimated_size=453_635_136_603,
+        offload={"deepseek_v41_engram_ssd_offload_supported": True,
+                 "deepseek_v41_engram_ssd_offload_forced": True,
+                 "deepseek_v41_engram_resident_bytes": 453_635_136_603,
+                 "deepseek_v41_engram_mmap_bytes": 324_640_852_235})
+    stub = stub_factory(models=[model])
+    config = write_config(tmp_path, [host_entry("M5", stub.url,
+                                                node_id=stub.state.node_id)])
+
+    code = run_doctor(config, dead_url())
+    out = capsys.readouterr().out
+
+    assert code == 0, out
+    offload = line_for(out, "offload")
+    resident = line_for(out, "resident")
+    assert offload.startswith("OK"), offload
+    assert "offload metadata read" in offload
+    assert resident.startswith("OK"), resident
+    assert "no model runs offload without a published size" in resident
+    assert not failed_lines(out), out
 
 
 # ---------------------------------------------------------------------------
@@ -1054,6 +1138,7 @@ def test_calibration_keeps_a_non_resident_pair_and_says_it_needs_a_load(
     assert check["status"] == "WARN", check
     assert "M5:big" in check["reason"] and "M3:big" in check["reason"], check
     assert "need a load first" in check["reason"], check
+    assert "`ripple calibrate --prefill`" in check["reason"], check
     # The detail is machine-readable: the pair stays listed, and the ones that
     # need a load are named separately instead of being filtered out.
     assert {"host": "M5", "model": "big"} in check["detail"]["unpriced"]
@@ -1101,6 +1186,8 @@ def test_the_utility_check_names_an_unpriced_embedding_and_the_weight_fallback(
     assert "5 cold minutes" in check["reason"], check
     assert "`estimated`" in check["reason"], check
     assert "no tour visits a utility model" in check["reason"], check
+    assert "`POST /admin/nodes/<node>/load_keys`" in check["reason"], check
+    assert "`pp_tps`" in check["reason"], check
     assert {"host": "M5", "model": "embed"} in check["detail"]["pairs"]
     assert {"host": "M3", "model": "embed"} in check["detail"]["pairs"]
     assert check["detail"]["typed_by"] == "service"
@@ -1166,7 +1253,8 @@ def test_json_report_is_machine_readable(stub_factory, tmp_path, capsys) -> None
                      "quiet", "secrets",
                      "seed", "policy",
                      "plist", "port", "node", "identity",
-                     "admin", "site", "keys", "dashboard", "completion"]
+                     "admin", "offload", "resident", "site", "keys", "dashboard",
+                     "completion"]
     assert all(check["status"] in ("OK", "WARN", "FAIL", "SKIP")
                for check in payload["checks"])
     assert payload["summary"]["checks"] == len(payload["checks"])

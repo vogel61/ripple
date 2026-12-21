@@ -142,6 +142,13 @@ class StubModel:
     pinned: bool = False
     estimated_size: int = 0
     actual_size: int | None = None
+    # `/v1/models/status` `resident_estimated_size` (issue #318). None omits
+    # the key, which is the shape of an older oMLX and must parse as None.
+    resident_estimated_size: int | None = None
+    # Extra keys merged into this model's `/admin/api/models` row (issue #318):
+    # the offload flags, table bytes and `settings`. None leaves the row
+    # without any offload key — the older-oMLX shape (`offload_state=absent`).
+    offload: dict[str, Any] | None = None
     context_len: int = 32768
     last_access: float = 0.0
     engine_type: str = "llm"
@@ -180,6 +187,9 @@ class StubState:
     # 2026-12-14 — a normal answer, and the reason the machine identity moved to
     # `/admin/api/device-info`.
     cluster_node_id_status: int = 200
+    # The status `/api/status` answers (issue #321). 401 is a node whose key
+    # RIPPLE does not have; 200 is the live answer.
+    api_status_code: int = 200
     models: list[StubModel] = field(default_factory=list)
     version: str = "0.8.0rc1"
     health_status: str = "healthy"
@@ -302,6 +312,14 @@ class StubState:
     # apart from `device_info_auth` because that probe runs once per ten minutes
     # while this one runs on every tick.
     global_settings_auth: list[str] = field(default_factory=list)
+    # What `GET /admin/api/models` answers (issue #318). None builds the body
+    # from `models` (each row carries its `offload` dict, if any); a dict
+    # replaces the whole body. `admin_models_status` >= 400 forces a 401/404,
+    # and `admin_models_delay` the timeout case.
+    admin_models: dict[str, Any] | None = None
+    admin_models_status: int = 200
+    admin_models_delay: float = 0.0
+    admin_models_auth: list[str] = field(default_factory=list)
 
     # observations
     calls: dict[str, int] = field(default_factory=dict)
@@ -476,6 +494,9 @@ def build_stub_app(state: StubState) -> FastAPI:
         body: dict[str, Any] = {"models": [
             {"id": m.id, "loaded": m.loaded, "pinned": m.pinned,
              "estimated_size": m.estimated_size, "actual_size": m.actual_size,
+             # Absent on an older oMLX; emitted only when the test sets it.
+             **({"resident_estimated_size": m.resident_estimated_size}
+                if m.resident_estimated_size is not None else {}),
              "max_context_window": m.context_len, "engine_type": m.engine_type,
              "last_access": m.last_access,
              "is_loading": m.is_loading,
@@ -538,6 +559,46 @@ def build_stub_app(state: StubState) -> FastAPI:
                                 status_code=state.global_settings_status
                                 if state.global_settings_status >= 400 else 404)
         return dict(state.global_settings)
+
+    @app.get("/admin/api/models")
+    async def admin_models(request: Request) -> Any:
+        """The admin model list with the offload fields (issue #318).
+
+        The default rows carry no offload key at all — the older-oMLX shape
+        that the host has to read as `offload_state = "absent"`. A model with
+        an `offload` dict gets those keys merged in; `admin_models` replaces
+        the whole body, and a 4xx is an unreadable list (`unavailable`).
+        """
+        state.bump("admin_models")
+        state.admin_models_auth.append(request.headers.get("authorization", ""))
+        if state.admin_models_delay:
+            await asyncio.sleep(state.admin_models_delay)
+        if state.admin_models_status >= 400:
+            return JSONResponse({"detail": "admin key required"},
+                                status_code=state.admin_models_status)
+        if state.admin_models is not None:
+            return dict(state.admin_models)
+        rows: list[dict[str, Any]] = []
+        for m in state.models:
+            row: dict[str, Any] = {"id": m.id, "estimated_size": m.estimated_size,
+                                   "loaded": m.loaded}
+            if m.offload:
+                row.update(m.offload)
+            rows.append(row)
+        return {"models": rows}
+
+    @app.get("/api/status")
+    async def api_status() -> Any:
+        """The always-registered status route that carries the version (#321).
+
+        `/api/status` needs the API key (401 without it) — `api_status_code`
+        is how a test reproduces a node whose key RIPPLE does not have.
+        """
+        state.bump("api_status")
+        if state.api_status_code >= 400:
+            return JSONResponse({"detail": "API key required"},
+                                status_code=state.api_status_code)
+        return {"status": "ok", "version": state.version}
 
     @app.get("/api/cluster/node_id")
     async def node_id() -> Any:

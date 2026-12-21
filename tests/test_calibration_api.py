@@ -21,7 +21,11 @@ from pathlib import Path
 import pytest
 
 from ripple import calibration as engine
-from ripple.config import LoadingConfig
+from ripple.backends import ModelInfo
+from ripple.calibration_api import _forecast_evicts, _pick_models, _size_gb
+from ripple.config import HostConfig, LoadingConfig
+from ripple.hosts import HostRuntime
+from ripple.sizes import OffloadInfo
 
 from tests.support import (StubModel, bearer, host_config, keyed_config,
                            stub_model_loaded, wait_until)
@@ -989,3 +993,69 @@ async def test_the_sweep_measures_what_is_resident_not_what_a_load_job_would_fet
     job = await _wait_done(harness)
     assert job["state"] == "done", job
     assert set(job["curve"]["results"]) == {"big"}
+
+
+# ---------------------------------------------------------------------------
+# Candidate pick and eviction forecast price the resident plan (issue #319)
+# ---------------------------------------------------------------------------
+def _plan_host(*models: ModelInfo, ceiling: int,
+               offload: dict[str, OffloadInfo] | None = None) -> HostRuntime:
+    host = HostRuntime(
+        cfg=HostConfig(name="A", addresses=["http://a.test:8000"]), client=None)
+    host.ceiling_bytes = ceiling
+    for m in models:
+        host.models[m.id] = m
+    host.offload_info.update(offload or {})
+    return host
+
+
+def _forced_table(estimated: int, mmap: int) -> OffloadInfo:
+    return OffloadInfo(
+        present=True, table_family="deepseek_v41_engram", table_forced=True,
+        table_resident_bytes=estimated, table_mmap_bytes=mmap)
+
+
+def test_candidate_pick_orders_by_resident_size_not_checkpoint() -> None:
+    """A 400 GB checkpoint with a 40 GB offload plan is not the largest model.
+
+    Resident sizes are tiny 10, huge 40, mid 100: the plan takes mid and tiny,
+    while ordering by `estimated_size` would have taken huge as the largest.
+    """
+    tiny = ModelInfo(id="tiny", available=True, loaded=False,
+                     estimated_size=10_000_000_000)
+    mid = ModelInfo(id="mid", available=True, loaded=False,
+                    estimated_size=100_000_000_000)
+    huge = ModelInfo(id="huge", available=True, loaded=False,
+                     estimated_size=400_000_000_000)
+    host = _plan_host(tiny, mid, huge, ceiling=400_000_000_000,
+                      offload={"huge": _forced_table(400_000_000_000,
+                                                     40_000_000_000)})
+
+    plan = _pick_models(host, dict(host.models), set(), wanted=2)
+
+    assert plan.error is None, plan.error
+    assert [m.id for m in plan.models] == ["mid", "tiny"]
+    assert "huge" not in [m.id for m in plan.models]
+
+
+def test_eviction_forecast_uses_the_resident_plan() -> None:
+    """Only the oldest engine has to go when sizes are the resident plans.
+
+    Two loaded 400 GB checkpoints plan 80 GB each; a 400 GB cold model plans
+    60 GB. Against a 190 GB target that is 220 GB, so evicting `old` leaves
+    140 GB and stops. The checkpoint sum (1200 GB) would evict both.
+    """
+    old = ModelInfo(id="old", available=True, loaded=True,
+                    estimated_size=400_000_000_000,
+                    resident_estimated_size=80_000_000_000, last_access=1.0)
+    new = ModelInfo(id="new", available=True, loaded=True,
+                    estimated_size=400_000_000_000,
+                    resident_estimated_size=80_000_000_000, last_access=2.0)
+    cold = ModelInfo(id="cold", available=True, loaded=False,
+                     estimated_size=400_000_000_000)
+    host = _plan_host(old, new, cold, ceiling=200_000_000_000,
+                      offload={"cold": _forced_table(400_000_000_000,
+                                                     60_000_000_000)})
+
+    assert _size_gb(host, cold) == 60.0
+    assert _forecast_evicts(host, dict(host.models), [cold]) == ["old"]

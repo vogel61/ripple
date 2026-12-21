@@ -85,6 +85,25 @@ def manual_entries() -> list[tuple[str, str]]:
     return found
 
 
+def test_the_resident_size_entry_names_the_plan_its_sources_and_the_gap(entries):
+    """Issue #320: the glossary word for the planned resident bytes.
+
+    The definition is oMLX's own admission number, the three sources are named,
+    and `size_uncertain` is the expert-offload/hy4 gap where the full estimate
+    stays the value.
+    """
+    entry = next(e for e in entries if e["term"] == "resident_size")
+    body = entry["body"]
+    assert "plans to hold resident" in body
+    assert "admission compares" in body
+    for source in ("`runtime`", "`offload`", "`estimate`"):
+        assert source in body, source
+    assert "`size_uncertain`" in body
+    assert "expert offload on a family without a table" in body
+    assert "hy4 Engram" in body
+    assert "full estimate" in body
+
+
 def test_the_manual_section_and_the_json_are_the_same_entries(entries):
     """The manual's §10 is the JSON, word for word.
 
@@ -386,7 +405,7 @@ def translation_files() -> list[pathlib.Path]:
 
 
 def test_every_translation_file_is_complete(entries):
-    """All 49 entries or none — a half-translated language is the failure.
+    """All 50 entries or none — a half-translated language is the failure.
 
     The key is the English term, so a missing entry is a missing key and not an
     empty body; an entry in only one direction fails here.
@@ -400,7 +419,7 @@ def test_every_translation_file_is_complete(entries):
         assert payload["source"] == "docs/glossary.json", path.name
         got = payload["entries"]
         assert set(got) == {entry["term"] for entry in entries}, path.name
-        assert len(got) == 49, (path.name, len(got))
+        assert len(got) == 50, (path.name, len(got))
         for key, value in got.items():
             assert set(value) == {"term", "body"}, (path.name, key)
             assert value["term"].strip() and value["body"].strip(), (path.name, key)
@@ -462,11 +481,11 @@ def test_the_page_renders_the_translated_entry_and_its_see_list():
     assert '<li><a href="#node">Knoten</a></li>' in body
     assert "Alle Knoten, die eine RIPPLE-Instanz kennt" in body
     assert 'class="untranslated-mark"' not in body
-    assert "49 Einträge" in body
+    assert "50 Einträge" in body
 
 
 def test_a_language_without_a_file_is_named_not_served_as_english(monkeypatch):
-    """A language with no file: 49 of 49 are named, and every entry is marked.
+    """A language with no file: 50 of 50 are named, and every entry is marked.
 
     The absence is simulated, not borrowed from a language that happens to be
     untranslated: this test used `it` until `it` was translated, and would then
@@ -478,8 +497,8 @@ def test_a_language_without_a_file_is_named_not_served_as_english(monkeypatch):
     monkeypatch.setattr(glossary_page, "translation_path", lambda lang: None)
     body = render_glossary_page("it")
     catalog = json.loads((I18N / "it.json").read_text(encoding="utf-8"))
-    assert catalog["glossary.untranslated"].format(n=49, total=49) in body
-    assert body.count('class="untranslated-mark"') == 49
+    assert catalog["glossary.untranslated"].format(n=50, total=50) in body
+    assert body.count('class="untranslated-mark"') == 50
     assert 'untranslated-note"' in body
 
 
@@ -492,7 +511,7 @@ def test_one_missing_entry_is_counted_and_marked(monkeypatch, entries):
 
     body = render_glossary_page("de")
     catalog = json.loads((I18N / "de.json").read_text(encoding="utf-8"))
-    assert catalog["glossary.untranslated"].format(n=1, total=49) in body
+    assert catalog["glossary.untranslated"].format(n=1, total=50) in body
     assert body.count('class="untranslated-mark"') == 1
     # the gap keeps the English text, marked — it is not dropped and not invented
     assert "The place a conversation keeps on one node" in body
@@ -515,5 +534,5 @@ def test_the_english_page_is_the_source_unchanged(entries):
     assert translation_path("en") is None
     body = render_glossary_page("en")
     assert 'class="untranslated-mark"' not in body and 'untranslated-note"' not in body
-    assert "49 entries" in body
+    assert "50 entries" in body
     assert re.findall(r'<h2 id="[^"]+">([^<]+)</h2>', body) == [entry["term"] for entry in entries]

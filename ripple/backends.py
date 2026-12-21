@@ -16,6 +16,8 @@ from typing import Any, Iterable
 
 import httpx
 
+from .sizes import OffloadInfo
+
 ALL_CAPABILITIES = ("availability", "residency", "capacity", "lifecycle",
                     "identity", "prefix_cache")
 
@@ -44,6 +46,14 @@ HARDWARE_TIMEOUT_SECONDS = 2.0
 SCHEDULER_TIMEOUT_SECONDS = 2.0
 
 
+#: The read budget of the offload-metadata probe (`/admin/api/models`). Short
+#: for the same reason as the hardware probe: the list is ~105 KB on the M5
+#: (measured 2026-12-21) and rides the probe path, so a node in a cold load
+#: must not be able to hold the tick over it. A timeout costs the metadata
+#: (the host keeps its last map and marks it `unavailable`), never the node.
+OFFLOAD_TIMEOUT_SECONDS = 3.0
+
+
 @dataclass
 class Health:
     healthy: bool
@@ -63,6 +73,10 @@ class ModelInfo:
     loaded: bool = False
     pinned: bool = False
     estimated_size: int | None = None
+    # oMLX's planned resident size from `/v1/models/status` (issue #318). None
+    # when the node did not publish it — absent stays None, never 0, because a
+    # missing measurement is not an empty model.
+    resident_estimated_size: int | None = None
     actual_size: int | None = None
     context_len: int | None = None
     vision: bool = False
@@ -362,6 +376,14 @@ class Backend:
         """
         return None
 
+    async def offload_metadata(self) -> dict[str, OffloadInfo] | None:
+        """Per-model SSD-offload facts, or None when the backend cannot say.
+
+        Default None: a foreign backend has no `/admin/api/models`, and a node
+        whose offload metadata is unknown must not invent a table (issue #318).
+        """
+        return None
+
     async def scheduler_limits(self) -> SchedulerLimits | None:
         """What the node's own scheduler admits, or None when it cannot say.
 
@@ -450,6 +472,7 @@ class OmlxBackend(Backend):
                 loaded=bool(m.get("loaded")),
                 pinned=bool(m.get("pinned")),
                 estimated_size=_as_int(m.get("estimated_size")),
+                resident_estimated_size=_as_int(m.get("resident_estimated_size")),
                 actual_size=_as_int(m.get("actual_size")),
                 context_len=_as_int(m.get("max_context_window") or m.get("model_context_length")),
                 vision=str(m.get("engine_type", "")).lower() in ("vlm", "vision")
@@ -531,12 +554,24 @@ class OmlxBackend(Backend):
         return owner or None
 
     async def version(self) -> str | None:
-        try:
-            data = await self._get("/api/cluster/node_id")
-        except (httpx.HTTPError, ValueError):
-            return None
-        if isinstance(data, dict) and data.get("version"):
-            return str(data["version"])
+        """The engine's version, from a route that exists without the cluster.
+
+        `/api/status` carries it and is always registered (it needs the API
+        key, which `_headers()` sends). The cluster probe
+        `/api/cluster/node_id` is only registered while
+        `server.distributed_inference_enabled` is on — with the switch off it
+        answers 404 (issue #284) — and it used to be the only source, so the
+        fleet card showed `—` on both nodes once the switch was off (issue
+        #321). It stays as the fallback for a node without a key for
+        `/api/status`.
+        """
+        for path in ("/api/status", "/api/cluster/node_id"):
+            try:
+                data = await self._get(path)
+            except (httpx.HTTPError, ValueError):
+                continue
+            if isinstance(data, dict) and data.get("version"):
+                return str(data["version"])
         return None
 
     async def hardware(self) -> Hardware | None:
@@ -581,6 +616,37 @@ class OmlxBackend(Backend):
                         memory_gb=_as_float(info.get("memory_gb")),
                         load_seconds_per_gb=slope if slope and slope > 0 else None,
                         owner_hash=owner)
+
+    async def offload_metadata(self) -> dict[str, OffloadInfo] | None:
+        """The per-model SSD-offload facts from `GET /admin/api/models` (#318).
+
+        The list is ~105 KB on the M5 (measured 2026-12-21), so the host reads
+        it on its slow interval (`OFFLOAD_REFRESH_SECONDS`) and on `_relearn()`,
+        never on every 10 s tick. Read with a short timeout for the same reason
+        as `hardware()`: it rides the probe path and a node in a cold load must
+        not be able to hold the tick over it.
+
+        None means the list was unreadable — a 401 (admin key rotation), a 404
+        (older oMLX), a timeout or a malformed body. A map whose rows all have
+        `present=False` means the list was read and carried no offload keys
+        (an older oMLX); the host tells the two apart with `offload_state`.
+        """
+        try:
+            data = await self._get("/admin/api/models",
+                                   timeout=OFFLOAD_TIMEOUT_SECONDS)
+        except (httpx.HTTPError, ValueError):
+            return None
+        if not isinstance(data, dict):
+            return None
+        models = data.get("models")
+        if not isinstance(models, list):
+            return None
+        out: dict[str, OffloadInfo] = {}
+        for m in models:
+            if not isinstance(m, dict) or not m.get("id"):
+                continue
+            out[str(m["id"])] = _offload_from_model(m)
+        return out
 
     async def scheduler_limits(self) -> SchedulerLimits | None:
         """The node's own admission cap and embedding batch size.
@@ -890,3 +956,78 @@ def _as_bool_opt(value: Any) -> bool | None:
     if text in ("false", "0", "no", "off"):
         return False
     return None
+
+
+#: Every offload key `/admin/api/models` publishes on a model row (issue #318).
+#: The list is only a presence test: an older oMLX carries none of them, and
+#: the host reports that as `offload_state = "absent"`, not `"unavailable"`.
+_OFFLOAD_ROW_KEYS = (
+    "deepseek_v41_engram_ssd_offload_supported",
+    "deepseek_v41_engram_ssd_offload_forced",
+    "deepseek_v41_engram_resident_bytes",
+    "deepseek_v41_engram_mmap_bytes",
+    "qwen4_ple_ssd_offload_supported",
+    "qwen4_ple_ssd_offload_forced",
+    "qwen4_ple_resident_bytes",
+    "qwen4_ple_mmap_bytes",
+    "hy4_engram_ssd_offload_supported",
+    "moe_expert_offload_supported",
+    "moe_offload_allows_mtp",
+)
+
+_OFFLOAD_SETTING_KEYS = (
+    "deepseek_v41_engram_ssd_offload",
+    "qwen4_ple_ssd_offload",
+    "hy4_engram_ssd_offload",
+    "moe_expert_offload_enabled",
+    "moe_expert_offload_resident_fraction",
+    "mtp_enabled",
+)
+
+
+def _offload_from_model(model: dict) -> OffloadInfo:
+    """One `/admin/api/models` row as an `OffloadInfo` (issue #318).
+
+    The table is chosen by the `*_supported` flag, never by
+    `config_model_type`: oMLX publishes all the flags on every model with
+    false/0 for unrelated families, and a name-based guess would attach the
+    wrong table to a renamed model. A row without any offload key is
+    `present=False` (an older oMLX).
+    """
+    raw_settings = model.get("settings")
+    settings = raw_settings if isinstance(raw_settings, dict) else {}
+    present = (any(key in model for key in _OFFLOAD_ROW_KEYS)
+               or any(key in settings for key in _OFFLOAD_SETTING_KEYS))
+    family: str | None = None
+    forced = False
+    requested = False
+    resident: int | None = None
+    mmap: int | None = None
+    if bool(model.get("deepseek_v41_engram_ssd_offload_supported")):
+        family = "deepseek_v41_engram"
+        forced = bool(model.get("deepseek_v41_engram_ssd_offload_forced"))
+        requested = bool(settings.get("deepseek_v41_engram_ssd_offload"))
+        resident = _as_int(model.get("deepseek_v41_engram_resident_bytes"))
+        mmap = _as_int(model.get("deepseek_v41_engram_mmap_bytes"))
+    elif bool(model.get("qwen4_ple_ssd_offload_supported")):
+        family = "qwen4_ple"
+        forced = bool(model.get("qwen4_ple_ssd_offload_forced"))
+        requested = bool(settings.get("qwen4_ple_ssd_offload"))
+        resident = _as_int(model.get("qwen4_ple_resident_bytes"))
+        mmap = _as_int(model.get("qwen4_ple_mmap_bytes"))
+    return OffloadInfo(
+        present=present,
+        table_family=family,
+        table_forced=forced,
+        table_requested=requested,
+        table_resident_bytes=resident,
+        table_mmap_bytes=mmap,
+        hy4_engram_supported=bool(model.get("hy4_engram_ssd_offload_supported")),
+        hy4_engram_requested=bool(settings.get("hy4_engram_ssd_offload")),
+        moe_expert_offload_supported=bool(model.get("moe_expert_offload_supported")),
+        moe_expert_offload_enabled=bool(settings.get("moe_expert_offload_enabled")),
+        moe_offload_allows_mtp=bool(model.get("moe_offload_allows_mtp")),
+        moe_expert_offload_resident_fraction=_as_float(
+            settings.get("moe_expert_offload_resident_fraction")),
+        mtp_enabled=_as_bool_opt(settings.get("mtp_enabled")),
+    )

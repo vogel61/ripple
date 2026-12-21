@@ -122,6 +122,10 @@
       "term": "Kemény küszöb",
       "body": "A plafon az a része, ahonnan az őr elutasít egy betöltést — `0.95`, azaz 95 %, a szaggatott jelölő a memóriasávban, `limit 95 % (estimated)` alakban kiírva. Az őr a *becsléssel* (`used_bytes`) veti össze, nem a méréssel, tehát a jelölő a sáv csíkozott becslési szakaszára vonatkozik, nem a tömör kitöltésre."
     },
+    "resident_size": {
+      "term": "resident_size",
+      "body": "`resident_size` — the bytes oMLX plans to hold resident for this model on this node under the node's current runtime settings, the number its own admission compares against the ceiling. `/healthz → models[].hosts[]` carries it with `size_source`: `runtime` (a loaded model's own `resident_estimated_size` from `/v1/models/status`), `offload` (the SSD-offload table bytes from `/admin/api/models`, e.g. DeepSeek V4.1 Engram or Qwen4 PLE) or `estimate` (the full `estimated_size` when no offloaded plan is published). `size_uncertain` is true when offload is active but oMLX publishes no byte figure for it — MoE expert offload on a family without a table, or hy4 Engram — so the value is the full estimate and the load forecast uses that full estimate. oMLX's own admission compares `resident_size` against its ceiling; `estimated_size` remains the full checkpoint."
+    },
     "Prefix cache": {
       "term": "Prefix-gyorsítótár",
       "body": "Egy beszélgetés promptjának KV-állapota, amelyet a csomópont a válasz után megtart, hogy a thread következő kérése újrahasználja, ahelyett hogy újra fizetne a prefillért — ezért érdemes egy threadet a helyén tartani. A `cache` sor az utolsó válasz azon tokenjeit mutatja, amelyek belőle jöttek, az adott kérés promptjához képest (`689 / 694`); a `0` azt jelenti, hogy a prefix hideg volt, a `—` azt, hogy a csomópont semmit nem jelentett."

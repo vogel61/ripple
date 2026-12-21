@@ -3,6 +3,78 @@
 All notable changes to this project. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.0] - 2026-12-21
+
+### Added
+
+- **`resident_size` per (host, model), with its source and uncertainty (#318).** oMLX 0.8.x
+  can keep parts of a model on SSD (DeepSeek V4.1 Engram tables, Qwen4 PLE tables, hy4
+  Engram, MoE expert offload), so `estimated_size` overstates what the node must hold
+  resident. RIPPLE now parses `/v1/models/status → resident_estimated_size` and reads
+  `GET /admin/api/models` on `_relearn` and every `OFFLOAD_REFRESH_SECONDS = 60.0` (the
+  list is ~105 KB on the M5, never on the 10 s tick) for the per-model table bytes and
+  settings. `/healthz` carries `resident_size`, `size_source` (`runtime` | `offload` |
+  `estimate` | `unknown`) and `size_uncertain` on every `models[].hosts[]` row, and
+  `offload_metadata` (`available` | `absent` | `unavailable`) on every `hosts[]` row.
+  `estimated_size` and `actual_size` stay untouched; the forecasts price `resident_size`
+  (#319).
+
+- **The dashboard, glossary and `ripple doctor` show `resident_size`, its source and its
+  uncertainty (#320).** The dashboard's Size cell keeps `estimated / measured` and adds the
+  planned resident size when it differs from the full checkpoint estimate (`230.1 GB with
+  SSD offload`, `79.5 GB resident`), with a `?` marker and tooltip for `size_uncertain`
+  (active offload with no published byte figure: expert offload on a family without a table,
+  hy4 Engram; the forecast uses the full estimate). `ripple doctor` gains two per-node
+  checks: `offload` warns when `/admin/api/models` is unreadable
+  (`offload_state == unavailable`, naming `hosts[].api_key`) and `resident` warns per model
+  that reads `size_uncertain`, naming host, model and the full estimate in GB
+  (jundot/omlx#6669). The glossary and manual §10 gain a `resident_size` entry; manual §5,
+  `docs/requirements.md` FA-18, `docs/routing-state.md` and `docs/dashboard-design.md` §5 now
+  name the resident plan as the number the guard computes on and the forecast uses, while
+  `estimated_size` remains the full checkpoint.
+
+### Changed
+
+- **Forecasts price a cold load with `resident_size`, not the full checkpoint (#319).**
+  `placement.residency_tier`, `HostRuntime._forecast` (and with it `preload_forecast`,
+  `loadable`, `routing_level`), `proxy._supervise_load` and the calibration's candidate pick
+  and eviction forecast now use `host.resident_size(...)` for the loaded engines and the new
+  model. A 443.0 GB checkpoint whose forced Engram plan is 230.1 GB is admitted on a 263.9 GB
+  ceiling (`loadable: true`, `cold` instead of `blocked`), and a loaded offloaded model is
+  counted at its runtime plan (`resident_estimated_size`) instead of the full estimate. A
+  `size_uncertain` model keeps the full estimate; a zero size counts as no size (the
+  `unknown` branch), so a guardless node still answers `None`. `estimated_size` stays the
+  full checkpoint.
+
+- **The utility rate banner and doctor's `utility` line name the way out (#315).** The
+  message said what happens — the share falls back to the weight share until the estimator
+  has `min_minutes` cold minutes of the model's traffic (`source: estimated`), and no tour
+  visits a utility model — but not how to get rid of it. Both now end with the operator's
+  call: `POST /admin/nodes/<node>/load_keys` with `model` and `pp_tps` in the body (the
+  glossary term is "Load key, prefill price"). Manual §6.3 gained a paragraph on setting an
+  operator rate directly — the call, `source: operator` in `runtime.yaml`, `GET
+  /admin/load_keys`, and `DELETE /admin/nodes/{name}/load_keys?model=<id>` hands the pair
+  back to the estimator; `docs/load-keys.md` carries the curl examples. The
+  `banner.utility_rates` sentence is translated in all 16 catalogs.
+
+- **The calibration banner and doctor's `prefill` line name the command that runs the tour
+  (#316).** `banner.calibration` said a cold `{tokens}`-token prompt per pair prices the pair
+  and offered `Decline {pair}`, but not what starts the measurement. It now reads "No prefill
+  price for {pairs} — `ripple calibrate --prefill` sends one cold {tokens}-token prompt per
+  pair and prices it; this line stays until it is measured or declined." and `ripple doctor`'s
+  `prefill` WARN ends with "start the tour with `ripple calibrate --prefill`"
+  (`CALIBRATION_CONSEQUENCE` unchanged, it is the banner tooltip). Manual §6.3, the dashboard
+  design note and the 16 catalogs follow.
+
+### Fixed
+
+- **The fleet card shows the oMLX version again (#321).** `OmlxBackend.version()` read
+  `GET /api/cluster/node_id`, a route oMLX registers only while
+  `server.distributed_inference_enabled` is on, so both nodes answered 404 and
+  `hosts[].version` was null. The version now comes from `GET /api/status` (same API key,
+  always registered), with `/api/cluster/node_id` kept as the fallback for a node without a
+  key or `/api/status`. Measured 2026-12-21: `/api/status` answers `{"version":"0.8.7",…}`.
+
 ## [0.7.0] - 2026-12-16
 
 ### Added

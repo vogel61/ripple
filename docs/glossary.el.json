@@ -122,6 +122,10 @@
       "term": "Σκληρό όριο",
       "body": "Το μερίδιο της οροφής από το οποίο η προστασία αρνείται μια φόρτωση — `0.95`, δηλ. 95 %, ο διακεκομμένος δείκτης στη μπάρα μνήμης, τυπωμένος ως `limit 95 % (estimated)`. Η προστασία το συγκρίνει με την *εκτίμηση* (`used_bytes`), όχι με τη μέτρηση, άρα ο δείκτης αφορά το διαγραμμισμένο τμήμα εκτίμησης της μπάρας και όχι τη συμπαγή γέμιση."
     },
+    "resident_size": {
+      "term": "resident_size",
+      "body": "`resident_size` — the bytes oMLX plans to hold resident for this model on this node under the node's current runtime settings, the number its own admission compares against the ceiling. `/healthz → models[].hosts[]` carries it with `size_source`: `runtime` (a loaded model's own `resident_estimated_size` from `/v1/models/status`), `offload` (the SSD-offload table bytes from `/admin/api/models`, e.g. DeepSeek V4.1 Engram or Qwen4 PLE) or `estimate` (the full `estimated_size` when no offloaded plan is published). `size_uncertain` is true when offload is active but oMLX publishes no byte figure for it — MoE expert offload on a family without a table, or hy4 Engram — so the value is the full estimate and the load forecast uses that full estimate. oMLX's own admission compares `resident_size` against its ceiling; `estimated_size` remains the full checkpoint."
+    },
     "Prefix cache": {
       "term": "Cache προθέματος",
       "body": "Η κατάσταση KV του prompt μιας συνομιλίας που κρατά ένας κόμβος μετά την απάντηση, ώστε το επόμενο αίτημα του thread να την ξαναχρησιμοποιήσει αντί να πληρώσει ξανά το prefill — ο λόγος που αξίζει να κρατιέται ένα thread στη θέση του. Η γραμμή `cache` δείχνει τα token της τελευταίας απάντησης που ήρθαν από αυτήν απέναντι στο prompt εκείνου του αιτήματος (`689 / 694`)· `0` σημαίνει ότι το πρόθεμα ήταν κρύο, `—` ότι ο κόμβος δεν ανέφερε τίποτα."

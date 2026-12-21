@@ -452,7 +452,7 @@ const SRC = {
   state:        '/healthz → hosts[].state',
   address:      '/healthz → hosts[].address, addresses[]',
   addr_sw:      '/healthz → hosts[].addr_switches',
-  version:      '/healthz → hosts[].version (oMLX /api/cluster/node_id)',
+  version:      '/healthz → hosts[].version (oMLX /api/status)',
   guard:        '/healthz → hosts[].guard_enabled',
   used:         '/healthz → hosts[].used_bytes_measured (sum of models[].hosts[].actual_size, oMLX /v1/models/status)',
   used_est:     '/healthz → hosts[].used_bytes (oMLX /health → engine_pool.current_model_memory)',
@@ -477,6 +477,9 @@ const SRC = {
   loaded:       '/healthz → models[].hosts[].loaded (oMLX /v1/models/status)',
   size_est:     '/healthz → models[].hosts[].estimated_size (oMLX /v1/models/status)',
   size_act:     '/healthz → models[].hosts[].actual_size (oMLX /v1/models/status)',
+  /* The planned resident bytes and their uncertainty (#320). */
+  size_resident: '/healthz → models[].hosts[].resident_size, size_source (oMLX /v1/models/status, /admin/api/models)',
+  size_uncertain: '/healthz → models[].hosts[].size_uncertain (oMLX /admin/api/models, /v1/models/status)',
   ctx:          '/healthz → models[].hosts[].context_len (oMLX /v1/models)',
   running:      '/healthz → models[].hosts[].inflight',
   threads_m:    '/healthz → models[].hosts[].threads',
@@ -2577,10 +2580,25 @@ function modelRows(m, order, keyed, alias, keys, warm) {
        Linienton und war auf dem Körper kaum zu sehen; er trägt jetzt die Farbe
        der Zahlen neben sich (#19). Nur im Körper — die Kopfzeile schreibt ihn
        als Text. */
+    /* The cell keeps the two numbers it had (estimated / measured) and adds
+       the planned resident size only when the node publishes one that differs
+       from the full checkpoint estimate (#320). `size_uncertain` is a `?`
+       marker: the estimate is the full checkpoint because oMLX publishes no
+       offloaded byte figure, and the forecast uses that full estimate. */
+    const residentDiffers = isNum(x.resident_size) &&
+      (!isNum(x.estimated_size) || x.resident_size !== x.estimated_size);
+    const residentText = residentDiffers
+      ? (x.size_source === 'offload'
+          ? t('models.size_resident_offload', {v: gb(x.resident_size)})
+          : t('models.size_resident_runtime', {v: gb(x.resident_size)}))
+      : '';
     out += '<td class="num" data-label="' + esc(t('models.th_size')) + '">' +
            T('size_est', gb(x.estimated_size)) +
+           (x.size_uncertain === true ? ' ' + T('size_uncertain', '?') : '') +
            '<span style="color:var(--fg)"> / </span>' +
-           (x.actual_size === null || x.actual_size === undefined ? '—' : T('size_act', gb(x.actual_size))) + '</td>';
+           (x.actual_size === null || x.actual_size === undefined ? '—' : T('size_act', gb(x.actual_size))) +
+           (residentDiffers ? '<br>' + T('size_resident',
+             '<span style="white-space:normal">' + esc(residentText) + '</span>') : '') + '</td>';
     out += '<td class="num" data-label="' + esc(t('models.th_ctx')) + '">' +
            (x.context_len === null || x.context_len === undefined ? '—' : T('ctx', nf(x.context_len))) + '</td>';
     return out + '</tr>';

@@ -41,6 +41,7 @@ from .calibration import (Calibration, adopt as adopt_calibration, collisions,
 from .config import DEFAULT_MAX_INFLIGHT, Config, HostConfig, PlacementConfig
 from .curve import CurveStore
 from .model_policy import HIDING_LEVELS, ModelPolicy
+from .sizes import OffloadInfo, SizeEstimate, derive_resident_size
 from .stats import (BUCKET_SECONDS, SERIES_BUCKETS, SERIES_WINDOW_SECONDS, Bucket,
                     Stats, bucket_index, node_series, series_entry, series_points)
 from .utility import is_utility_type
@@ -115,6 +116,12 @@ RATE_MAX_AGE_SECONDS = 60.0
 # visible). Ten minutes is far below "the operator notices" and far above the
 # 10 s probe interval, so the two extra requests do not ride on every tick.
 HARDWARE_REFRESH_SECONDS = 600.0
+
+# How often a node's offload metadata is re-read (issue #318). `GET
+# /admin/api/models` is ~105 KB on the M5 (measured 2026-12-21), so it must not
+# ride the 10 s probe tick; the table bytes and the settings behind them change
+# when the operator changes model settings, which a minute catches well enough.
+OFFLOAD_REFRESH_SECONDS = 60.0
 
 # Exception names that prove the node is gone. `Backend.health()` answers an
 # exception as `Health(healthy=False, error="<ExceptionName>: …")`, so the class
@@ -411,7 +418,7 @@ class _LoadForecast:
     LRU list the load would displace (empty when nothing has to go), `refusal`
     is the sentence the dashboard and the log show when the load cannot be
     made, and `unknown` says the question was not answered at all — no ceiling,
-    guard off, no `estimated_size`, or a cluster engine whose shard is not a
+    guard off, no resident size, or a cluster engine whose shard is not a
     model size. `unknown` is what `preload_forecast()` collapses into
     `([], None)` and what `loadable()` reports as `None`: today both "it fits"
     and "nobody asked" look identical through the tuple, and
@@ -463,6 +470,20 @@ class HostRuntime:
     #: When `hardware` was last *asked* for (a failed ask counts: a node without
     #: the admin route must not be re-asked on every tick either).
     hardware_at: float | None = None
+    #: Per-model SSD-offload facts from `/admin/api/models` (issue #318): the
+    #: table bytes, forced/requested flags and settings that decide the planned
+    #: resident size. Refreshed on `_relearn()` and every
+    #: `OFFLOAD_REFRESH_SECONDS`, never on every tick: the list is ~105 KB on
+    #: the M5 and its numbers change when the operator changes model settings.
+    #: A failed read keeps this map (the last known plan) and sets
+    #: `offload_state = "unavailable"`.
+    offload_info: dict[str, OffloadInfo] = field(default_factory=dict)
+    #: `available` (list read, offload fields present), `absent` (list read, no
+    #: offload fields — an older oMLX) or `unavailable` (401/timeout/404).
+    offload_state: str = "unavailable"
+    #: When `offload_info` was last *asked* for; a failed ask counts, so a node
+    #: without the route is not re-asked on every tick.
+    offload_at: float | None = None
     #: What the node's **own** scheduler admits (issue omlx-limits): its
     #: `max_concurrent_requests` — the admission cap in effect unless the file
     #: overrides it — and its `embedding_batch_size`, which `/healthz` publishes
@@ -1274,6 +1295,11 @@ class HostRuntime:
             # swap under an unchanged name would go unnoticed for ever.
             if self._hardware_due():
                 await self._read_hardware()
+            # The per-model offload facts, on their own slow interval (issue
+            # #318): the admin list is ~105 KB on the M5 and changes when the
+            # operator changes model settings, not between two 10 s probes.
+            if self._offload_due():
+                await self._read_offload_metadata()
         if residency is not None:
             # §5 signal 2: a load that oMLX started without us (the UI, a client
             # talking to :8000 directly). Without it the state would only ever
@@ -1589,6 +1615,12 @@ class HostRuntime:
         self.hardware_at = None
         # The cache is a property of that same machine (issue #286).
         self.cache = None
+        # The offload table is that node's model settings too (issue #318); the
+        # `_relearn()` that follows asks the new address, and a failed read must
+        # not keep the old machine's plan.
+        self.offload_info = {}
+        self.offload_state = "unavailable"
+        self.offload_at = None
 
     async def _read_hardware(self) -> None:
         """Ask the node what machine it is — at start, then rarely (issue hw-card).
@@ -1652,6 +1684,45 @@ class HostRuntime:
                else empty_hardware_dict())
         out["cache"] = self.cache.as_dict() if self.cache is not None else None
         return out
+
+    # -- model offload metadata (issue #318) ------------------------------------
+    def _offload_due(self, now: float | None = None) -> bool:
+        """Is the admin offload list older than `OFFLOAD_REFRESH_SECONDS`?
+
+        `offload_at` is set by a *failed* read too, so a node without the route
+        (an older oMLX, a foreign backend) is asked once per interval and not on
+        every tick.
+        """
+        if self.offload_at is None:
+            return True
+        moment = time.time() if now is None else now
+        return moment - self.offload_at >= OFFLOAD_REFRESH_SECONDS
+
+    async def _read_offload_metadata(self) -> None:
+        """Read the per-model offload facts — on `_relearn()` and the slow interval.
+
+        One GET (`/admin/api/models`) with its own short timeout. A failed read
+        keeps the last map and marks the host `unavailable`: the row falls back
+        to `estimated_size` only when there is no last map, never by throwing a
+        known plan away over one timeout (issue #318).
+        """
+        self.offload_at = time.time()
+        backend = self.backend
+        if backend is None:
+            self.offload_state = "unavailable"
+            return
+        try:
+            metadata = await backend.offload_metadata()
+        except (httpx.HTTPError, ValueError, OSError) as exc:
+            log.debug("offload_unreadable host=%s cause=%s: %s",
+                      self.cfg.name, type(exc).__name__, exc)
+            metadata = None
+        if metadata is None:
+            self.offload_state = "unavailable"
+            return
+        self.offload_info = metadata
+        self.offload_state = ("available" if any(info.present for info in metadata.values())
+                              else "absent")
 
     # -- the node's own scheduler limits (issue omlx-limits) --------------------
     @property
@@ -1836,6 +1907,10 @@ class HostRuntime:
         # `/healthz` after start already carries the node's own cap and batch size
         # instead of RIPPLE's fallback.
         await self._read_limits()
+        # ... and the per-model offload facts (issue #318), so the first
+        # `/healthz` after a transition already carries the planned resident
+        # size instead of the full checkpoint estimate.
+        await self._read_offload_metadata()
         return residency
 
     # -- loading state (docs/loading-state.md §4) --------------------------
@@ -2929,6 +3004,24 @@ class HostRuntime:
             return info.model_type
         return self.listed_types.get(model, "")
 
+    def resident_size(self, model: str) -> SizeEstimate:
+        """The bytes oMLX plans to hold resident for `model` on this node (#318).
+
+        `self.models` carries the status answer (`loaded`, `estimated_size`,
+        `resident_estimated_size`); `offload_info` carries the admin table
+        bytes and settings. A profile row repeats its base model's size fields
+        and has no engine of its own, so its offload metadata is the base
+        model's — looking the profile up under its own id would miss the table
+        bytes. A model the node does not list is `unknown`, never a guess.
+        """
+        info = self.models.get(model)
+        if info is None:
+            return SizeEstimate(bytes=None, source="unknown", uncertain=False)
+        offload = self.offload_info.get(model)
+        if info.source_model_id:
+            offload = self.offload_info.get(info.source_model_id, offload)
+        return derive_resident_size(info, offload)
+
     # -- what is not a chat thread (issue #237) ------------------------------
     def note_utility(self, model: str) -> None:
         """Remember that this host took a utility request for `model`.
@@ -2961,7 +3054,7 @@ class HostRuntime:
         never disagree about the same node (`ripple/proxy.py:1339`).
 
         The arithmetic is oMLX's own (`placement.residency_tier`, FA-18): the
-        `estimated_size` of everything resident plus the model, against
+        `resident_size()` of everything resident plus the model, against
         `hard_threshold × ceiling`, evicting in LRU order until it fits. A
         preload of a *locked* model is allowed to displace an unlocked one —
         that is the operator's intent, the lock is the promise that the model is
@@ -2982,7 +3075,7 @@ class HostRuntime:
         answer about a shard.
 
         Three outcomes, and the caller picks the projection: `refusal` set (the
-        load cannot be made), `unknown` set (no `estimated_size`, no ceiling,
+        load cannot be made), `unknown` set (no resident size, no ceiling,
         guard off — nobody asked, see `docs/routing-state.md:107`), or a plain
         `evicts` list (it fits, evicting those first, possibly none).
         """
@@ -2992,8 +3085,8 @@ class HostRuntime:
             return _LoadForecast(
                 refusal=(f"cluster: {model} runs as a deployment over {machines} "
                          "machines; RIPPLE cannot load it"), unknown=True)
-        info = self.models.get(model)
-        if info is None or not info.estimated_size:
+        size = self.resident_size(model)
+        if size.bytes is None:
             return _LoadForecast(unknown=True)
         if not self.ceiling_bytes or not self.guard_enabled:
             return _LoadForecast(unknown=True)
@@ -3017,7 +3110,7 @@ class HostRuntime:
             # The base row is the one that points at no other engine; a profile
             # row carries the engine's own size, so either one answers.
             base = next((r for r in rows if not r.source_model_id), rows[0])
-            return base.estimated_size or 0
+            return self.resident_size(base.id).bytes or 0
 
         resident = sum(engine_size(rows) for rows in groups.values())
         # A profile of an engine that is already warm borrows its memory: those
@@ -3025,9 +3118,10 @@ class HostRuntime:
         # nothing — the very rule `residency_tier()` uses for `adds_bytes`
         # (`ripple/placement.py:184`). Asking the eviction question here would
         # let a request for `X:agent` evict the `X` it runs on.
+        info = self.models.get(model)
         if (info.source_model_id or info.id) in groups:
             return _LoadForecast()
-        needed = resident + info.estimated_size
+        needed = resident + size.bytes
         if needed <= target:
             return _LoadForecast()
 
@@ -3064,8 +3158,8 @@ class HostRuntime:
             return _LoadForecast(evicts=evicts)
         # Everything that can go is gone and the model still does not fit. The
         # number an operator can act on is what would be left for it.
-        free = max(0, target - (remaining - info.estimated_size))
-        reason = (f"does not fit: {info.estimated_size / 1e9:.1f} GB needed, "
+        free = max(0, target - (remaining - size.bytes))
+        reason = (f"does not fit: {size.bytes / 1e9:.1f} GB needed, "
                   f"{free / 1e9:.1f} GB free")
         if evicts:
             reason += f" after evicting {', '.join(evicts)}"
@@ -3108,8 +3202,8 @@ class HostRuntime:
         fit after an eviction: the question is "does it fit as the node is", not
         "can room be made", because the second answer costs a resident model its
         residency and that is a decision only the preload path makes. `None`
-        when there is no forecast at all: guard off, no ceiling, no
-        `estimated_size`, or a cluster engine whose shard is not a model size
+        when there is no forecast at all: guard off, no ceiling, no resident
+        size, or a cluster engine whose shard is not a model size
         (`_forecast`, `ripple/hosts.py:2516`). Guard off means the question is
         unanswered, not yes (`docs/routing-state.md:107`).
 
@@ -3343,6 +3437,11 @@ class HostRuntime:
             # under an unchanged name (both machines are called
             # `MacStudio-von-the operator.local`) leaves no other trace.
             "hardware": self.hardware_dict(),
+            # The host's offload-metadata state (issue #318): `available` (the
+            # admin list carried offload fields), `absent` (list read, older
+            # oMLX without the keys) or `unavailable` (401/timeout/404). The
+            # per-model number lives on the model row as `resident_size`.
+            "offload_metadata": self.offload_state,
             "guard_enabled": self.guard_enabled,
             "hard_threshold": self.cfg.hard_threshold,
             "ceiling_bytes": self.ceiling_bytes,

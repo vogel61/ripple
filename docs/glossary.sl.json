@@ -122,6 +122,10 @@
       "term": "Trda meja",
       "body": "Delež zgornje meje, od katerega zaščita zavrne nalaganje — `0.95`, torej 95 %, črtkana oznaka v vrstici pomnilnika, natisnjena kot `limit 95 % (estimated)`. Zaščita jo primerja z *oceno* (`used_bytes`), ne z meritvijo, zato oznaka velja za šrafirani ocenjeni del vrstice in ne za polno polnilo."
     },
+    "resident_size": {
+      "term": "resident_size",
+      "body": "`resident_size` — the bytes oMLX plans to hold resident for this model on this node under the node's current runtime settings, the number its own admission compares against the ceiling. `/healthz → models[].hosts[]` carries it with `size_source`: `runtime` (a loaded model's own `resident_estimated_size` from `/v1/models/status`), `offload` (the SSD-offload table bytes from `/admin/api/models`, e.g. DeepSeek V4.1 Engram or Qwen4 PLE) or `estimate` (the full `estimated_size` when no offloaded plan is published). `size_uncertain` is true when offload is active but oMLX publishes no byte figure for it — MoE expert offload on a family without a table, or hy4 Engram — so the value is the full estimate and the load forecast uses that full estimate. oMLX's own admission compares `resident_size` against its ceiling; `estimated_size` remains the full checkpoint."
+    },
     "Prefix cache": {
       "term": "Predpomnilnik predpone",
       "body": "Stanje KV poziva pogovora, ki ga vozlišče obdrži po odgovoru, da ga naslednja zahteva threada uporabi znova, namesto da bi prefill plačala še enkrat — razlog, da se thread splača držati na mestu. Vrstica `cache` pokaže žetone zadnjega odgovora, ki so prišli iz njega, proti pozivu te zahteve (`689 / 694`); `0` pomeni, da je bila predpona hladna, `—`, da vozlišče ni sporočilo nič."

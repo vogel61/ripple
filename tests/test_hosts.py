@@ -20,17 +20,20 @@ than merely louder:
 from __future__ import annotations
 
 import logging
+import time
 
 import pytest
 
 from ripple.config import HostConfig, PlacementConfig
 from ripple.curve import CurveStore
-from ripple.hosts import (CURVE_FLUSH_SECONDS, CURVE_MIN_BUCKETS, PHASE_PP, PHASE_TG,
+from ripple.hosts import (CURVE_FLUSH_SECONDS, CURVE_MIN_BUCKETS,
+                          OFFLOAD_REFRESH_SECONDS, PHASE_PP, PHASE_TG,
                           RATE_MAX_AGE_SECONDS, HostRuntime)
+from ripple.sizes import SizeEstimate
 from ripple.stats import series_entry, series_path
 
-from tests.support import (closed_port, host_config, host_row, make_config,
-                           stub_model_loaded)
+from tests.support import (StubModel, closed_port, host_config, host_row,
+                           make_config, stub_model_loaded)
 
 OLD = "0.8.0rc1"
 NEW = "0.8.0"
@@ -129,7 +132,7 @@ async def test_a_version_change_is_logged_once_with_both_values(
 async def test_a_node_that_stays_healthy_is_not_re_read(stub_factory, ripple_factory):
     """Three intervals, no transition: the counts must not move.
 
-    `/api/cluster/node_id` (where `version()` reads from) and `/v1/models` are the
+    `/api/status` (where `version()` reads from) and `/v1/models` are the
     two requests the re-read costs. Over three intervals of a node that stays
     healthy, neither may grow — and `/v1/models/status`, which the probe loop
     reads on every tick anyway, may grow by exactly one per tick, so a re-read
@@ -1593,3 +1596,418 @@ async def test_a_foreign_backend_without_global_settings_keeps_hardware_working(
     assert row["hardware"]["cache"] is None
     assert "chip" in row["hardware"] and "chip_name" in row["hardware"]
     assert a.state.count("global_settings") == 0
+
+
+# ---------------------------------------------------------------------------
+# 11. The planned resident size and the admin offload metadata (issue #318)
+# ---------------------------------------------------------------------------
+def _offload_row(*, supported: bool = True, forced: bool = False,
+                 requested: bool = False, resident: int = 453_635_136_603,
+                 mmap: int = 324_640_852_235) -> dict:
+    """One `/admin/api/models` row with the measured offload fields."""
+    return {
+        "deepseek_v41_engram_ssd_offload_supported": supported,
+        "deepseek_v41_engram_ssd_offload_forced": forced,
+        "deepseek_v41_engram_resident_bytes": resident if supported else 0,
+        "deepseek_v41_engram_mmap_bytes": mmap if supported else 0,
+        "qwen4_ple_ssd_offload_supported": False,
+        "qwen4_ple_ssd_offload_forced": False,
+        "qwen4_ple_resident_bytes": 0,
+        "qwen4_ple_mmap_bytes": 0,
+        "hy4_engram_ssd_offload_supported": False,
+        "moe_expert_offload_supported": True,
+        "moe_offload_allows_mtp": True,
+        "settings": {
+            "deepseek_v41_engram_ssd_offload": requested,
+            "qwen4_ple_ssd_offload": False,
+            "hy4_engram_ssd_offload": False,
+            "moe_expert_offload_enabled": False,
+            "moe_expert_offload_resident_fraction": 0.25,
+            "mtp_enabled": True,
+        },
+    }
+
+
+def _model_host_row(health: dict, model: str, host_name: str = "A") -> dict:
+    for entry in health["models"]:
+        if entry["id"] != model:
+            continue
+        for row in entry["hosts"]:
+            if row["host"] == host_name:
+                return row
+    raise AssertionError(f"model {model!r} on {host_name!r} is missing from /healthz")
+
+
+def test_offload_due_uses_the_slow_interval() -> None:
+    """The admin list is ~105 KB on the M5: never on every 10 s tick (#318)."""
+    host = _bare_host()
+    assert host._offload_due(now=1000.0) is True       # never read yet
+    host.offload_at = 1000.0
+    assert host._offload_due(now=1000.0 + OFFLOAD_REFRESH_SECONDS - 1) is False
+    assert host._offload_due(now=1000.0 + OFFLOAD_REFRESH_SECONDS) is True
+
+
+async def test_offload_metadata_is_read_at_start_and_exposed_in_healthz(
+        stub_factory, ripple_factory):
+    """An unloaded v41 model with `forced=true` reads the mmap table bytes.
+
+    The host row carries the metadata state and the model row the number with
+    its source; `estimated_size` and `actual_size` stay untouched.
+    """
+    a = stub_factory(models=[StubModel(
+        id="big", loaded=False, estimated_size=453_635_136_603,
+        offload=_offload_row(forced=True))])
+    harness = await ripple_factory(_one_host(a))
+    host = harness.host("A")
+
+    assert host.offload_state == "available"
+    health = await harness.healthz()
+    assert host_row(health, "A")["offload_metadata"] == "available"
+    row = _model_host_row(health, "big")
+    assert row["resident_size"] == 324_640_852_235
+    assert row["size_source"] == "offload"
+    assert row["size_uncertain"] is False
+    assert row["estimated_size"] == 453_635_136_603
+    assert row["actual_size"] == 453_635_136_603
+
+
+async def test_a_requested_table_without_forced_also_uses_mmap_bytes(
+        stub_factory, ripple_factory):
+    """The setting alone requests offload; `forced` is not required (#318)."""
+    a = stub_factory(models=[StubModel(
+        id="big", loaded=False, estimated_size=453_635_136_603,
+        offload=_offload_row(forced=False, requested=True))])
+    harness = await ripple_factory(_one_host(a))
+    row = _model_host_row(await harness.healthz(), "big")
+    assert row["resident_size"] == 324_640_852_235
+    assert row["size_source"] == "offload"
+
+
+async def test_a_supported_table_with_offload_off_uses_resident_bytes(
+        stub_factory, ripple_factory):
+    a = stub_factory(models=[StubModel(
+        id="big", loaded=False, estimated_size=453_635_136_603,
+        offload=_offload_row(forced=False, requested=False))])
+    harness = await ripple_factory(_one_host(a))
+    row = _model_host_row(await harness.healthz(), "big")
+    assert row["resident_size"] == 453_635_136_603
+    assert row["size_source"] == "offload"
+
+
+async def test_offload_metadata_absent_on_an_older_omlx(stub_factory, ripple_factory):
+    """A readable admin list with no offload keys is `absent`, not unavailable.
+
+    The model row falls back to the full estimate with no uncertainty.
+    """
+    a = stub_factory(models=[StubModel(id="m1", loaded=False,
+                                       estimated_size=100 * 10**9)])
+    harness = await ripple_factory(_one_host(a))
+    host = harness.host("A")
+
+    assert host.offload_state == "absent"
+    health = await harness.healthz()
+    assert host_row(health, "A")["offload_metadata"] == "absent"
+    row = _model_host_row(health, "m1")
+    assert row["resident_size"] == 100 * 10**9
+    assert row["size_source"] == "estimate"
+    assert row["size_uncertain"] is False
+
+
+async def test_a_failed_offload_read_keeps_the_last_map_and_marks_unavailable(
+        stub_factory, ripple_factory):
+    """A 401 on a later refresh is not a reason to forget the known plan."""
+    a = stub_factory(models=[StubModel(
+        id="big", loaded=False, estimated_size=453_635_136_603,
+        offload=_offload_row(forced=True))])
+    harness = await ripple_factory(_one_host(a))
+    host = harness.host("A")
+    assert host.offload_state == "available"
+
+    a.state.admin_models_status = 401
+    host.offload_at = time.time() - OFFLOAD_REFRESH_SECONDS - 1
+    await host.refresh()
+
+    assert host.offload_state == "unavailable"
+    assert "big" in host.offload_info
+    assert host_row(await harness.healthz(), "A")["offload_metadata"] == "unavailable"
+    row = _model_host_row(await harness.healthz(), "big")
+    assert row["resident_size"] == 324_640_852_235
+    assert row["size_source"] == "offload"
+
+
+async def test_an_unreadable_admin_list_falls_back_to_the_estimate(
+        stub_factory, ripple_factory):
+    """Admin unreadable from the start: unavailable, estimate, no crash."""
+    a = stub_factory(models=[StubModel(id="m1", loaded=False,
+                                       estimated_size=100 * 10**9)],
+                     admin_models_status=401)
+    harness = await ripple_factory(_one_host(a))
+    host = harness.host("A")
+
+    assert host.offload_state == "unavailable"
+    assert host.healthy is True
+    health = await harness.healthz()
+    assert host_row(health, "A")["offload_metadata"] == "unavailable"
+    row = _model_host_row(health, "m1")
+    assert row["resident_size"] == 100 * 10**9
+    assert row["size_source"] == "estimate"
+    assert row["size_uncertain"] is False
+
+
+async def test_offload_metadata_refreshes_on_relearn_and_slow_interval_only(
+        stub_factory, ripple_factory):
+    """Steady ticks leave `/admin/api/models` alone; the 60 s interval and the
+    healthy transition read it."""
+    a = stub_factory(models=[StubModel(
+        id="m1", loaded=True, estimated_size=100 * 10**9,
+        offload=_offload_row(forced=True, resident=100 * 10**9,
+                             mmap=50 * 10**9))])
+    harness = await ripple_factory(_one_host(a))
+    host = harness.host("A")
+    assert a.state.count("admin_models") == 1            # _relearn at start
+
+    for _ in range(3):
+        await host.refresh()
+    assert a.state.count("admin_models") == 1            # not on every tick
+
+    host.offload_at = time.time() - OFFLOAD_REFRESH_SECONDS - 1
+    await host.refresh()
+    assert a.state.count("admin_models") == 2            # the slow interval
+
+    a.state.health_status = "error"
+    await host.refresh()
+    a.state.health_status = "healthy"
+    await host.refresh()
+    assert a.state.count("admin_models") == 3            # _relearn on transition
+
+
+async def test_resident_size_loaded_uses_the_runtime_plan(stub_factory,
+                                                           ripple_factory):
+    """A loaded model reads `resident_estimated_size` with source runtime.
+
+    The runtime plan wins over the admin table, which here would say 50 GB.
+    """
+    a = stub_factory(models=[StubModel(
+        id="whale", loaded=True, estimated_size=187 * 10**9,
+        resident_estimated_size=79 * 10**9,
+        offload=_offload_row(forced=True, resident=187 * 10**9,
+                             mmap=50 * 10**9))])
+    harness = await ripple_factory(_one_host(a))
+    row = _model_host_row(await harness.healthz(), "whale")
+    assert row["resident_size"] == 79 * 10**9
+    assert row["size_source"] == "runtime"
+    assert row["size_uncertain"] is False
+
+
+async def test_resident_size_unloaded_uses_a_differing_runtime_plan_only(
+        stub_factory, ripple_factory):
+    """An unloaded row's repeated estimate is not a runtime plan (#6669)."""
+    a = stub_factory(models=[
+        StubModel(id="planned", loaded=False, estimated_size=100 * 10**9,
+                  resident_estimated_size=45 * 10**9,
+                  offload=_offload_row(forced=True, resident=100 * 10**9,
+                                       mmap=50 * 10**9)),
+        StubModel(id="repeated", loaded=False, estimated_size=100 * 10**9,
+                  resident_estimated_size=100 * 10**9,
+                  offload=_offload_row(forced=True, resident=100 * 10**9,
+                                       mmap=50 * 10**9)),
+    ])
+    harness = await ripple_factory(_one_host(a))
+    health = await harness.healthz()
+
+    planned = _model_host_row(health, "planned")
+    assert planned["resident_size"] == 45 * 10**9
+    assert planned["size_source"] == "runtime"
+
+    repeated = _model_host_row(health, "repeated")
+    assert repeated["resident_size"] == 50 * 10**9
+    assert repeated["size_source"] == "offload"
+
+
+async def test_resident_size_profile_row_uses_the_base_models_metadata(
+        stub_factory, ripple_factory):
+    """A profile row has no offload entry of its own; the base model's applies.
+
+    The row reports the base's plan once — the same bytes, never doubled.
+    """
+    a = stub_factory(models=[
+        StubModel(id="X", loaded=False, estimated_size=453_635_136_603,
+                  offload=_offload_row(forced=True)),
+        StubModel(id="X:agent", loaded=False, estimated_size=453_635_136_603,
+                  source_model_id="X"),
+    ])
+    harness = await ripple_factory(_one_host(a))
+    host = harness.host("A")
+
+    assert host.resident_size("X") == SizeEstimate(bytes=324_640_852_235,
+                                                   source="offload",
+                                                   uncertain=False)
+    assert host.resident_size("X:agent") == SizeEstimate(bytes=324_640_852_235,
+                                                         source="offload",
+                                                         uncertain=False)
+
+
+async def test_resident_size_expert_only_offload_is_uncertain(stub_factory,
+                                                              ripple_factory):
+    """MoE expert offload without a table family: estimate, flagged uncertain."""
+    a = stub_factory(models=[StubModel(
+        id="moe", loaded=False, estimated_size=100 * 10**9,
+        offload={
+            "deepseek_v41_engram_ssd_offload_supported": False,
+            "qwen4_ple_ssd_offload_supported": False,
+            "moe_expert_offload_supported": True,
+            "settings": {"moe_expert_offload_enabled": True},
+        })])
+    harness = await ripple_factory(_one_host(a))
+    row = _model_host_row(await harness.healthz(), "moe")
+    assert row["resident_size"] == 100 * 10**9
+    assert row["size_source"] == "estimate"
+    assert row["size_uncertain"] is True
+
+
+async def test_resident_size_hy4_offload_is_uncertain(stub_factory, ripple_factory):
+    """hy4 publishes only a support flag: requested means active, no bytes."""
+    a = stub_factory(models=[StubModel(
+        id="hy4", loaded=False, estimated_size=100 * 10**9,
+        offload={
+            "hy4_engram_ssd_offload_supported": True,
+            "settings": {"hy4_engram_ssd_offload": True},
+        })])
+    harness = await ripple_factory(_one_host(a))
+    row = _model_host_row(await harness.healthz(), "hy4")
+    assert row["resident_size"] == 100 * 10**9
+    assert row["size_source"] == "estimate"
+    assert row["size_uncertain"] is True
+
+
+def test_resident_size_of_an_unknown_model_is_unknown() -> None:
+    host = _bare_host()
+    assert host.resident_size("nope") == SizeEstimate(bytes=None, source="unknown",
+                                                      uncertain=False)
+
+
+# ---------------------------------------------------------------------------
+# 12. Forecasts price the planned resident size (issue #319)
+# ---------------------------------------------------------------------------
+async def test_forecast_prices_a_cold_offloaded_model_at_its_resident_plan(
+        stub_factory, ripple_factory):
+    """443.0 GB checkpoint, 230.1 GB forced plan, 263.9 GB ceiling: loadable.
+
+    The acceptance case of #319: with the full estimate the forecast refused a
+    load oMLX admits offloaded.
+    """
+    a = stub_factory(models=[StubModel(
+        id="big", loaded=False, estimated_size=443_000_000_000,
+        offload=_offload_row(forced=True, resident=443_000_000_000,
+                             mmap=230_100_000_000))],
+        final_ceiling=263_900_000_000)
+    harness = await ripple_factory(_one_host(a))
+    host = harness.host("A")
+
+    assert host.loadable("big") is True
+    assert host.preload_forecast("big") == ([], None)
+
+
+async def test_forecast_counts_a_loaded_offloaded_model_at_its_runtime_plan(
+        stub_factory, ripple_factory):
+    """A loaded offloaded model is over-counted by its full estimate no more.
+
+    79.5 GB runtime plan + 300 GB cold load fits the 487.7 GB ceiling; the
+    187 GB checkpoint would forecast evicting the whale.
+    """
+    a = stub_factory(models=[
+        StubModel(id="whale", loaded=True, estimated_size=187_000_000_000,
+                  resident_estimated_size=79_500_000_000,
+                  offload=_offload_row(forced=True, resident=187_000_000_000,
+                                       mmap=50_000_000_000)),
+        StubModel(id="cold", loaded=False, estimated_size=300_000_000_000),
+    ])
+    harness = await ripple_factory(_one_host(a))
+    host = harness.host("A")
+
+    assert host.loadable("cold") is True
+    assert host.preload_forecast("cold") == ([], None)
+
+
+async def test_forecast_keeps_the_full_estimate_when_offload_is_uncertain(
+        stub_factory, ripple_factory):
+    """`size_uncertain` stays conservative: the full estimate is what is priced.
+
+    Expert offload without a byte figure publishes no plan; the forecast must
+    keep using `estimated_size`, exactly as it did before #319.
+    """
+    a = stub_factory(models=[
+        StubModel(id="pinned", loaded=True, pinned=True,
+                  estimated_size=150_000_000_000),
+        StubModel(id="moe", loaded=False, estimated_size=100_000_000_000,
+                  offload={
+                      "deepseek_v41_engram_ssd_offload_supported": False,
+                      "qwen4_ple_ssd_offload_supported": False,
+                      "moe_expert_offload_supported": True,
+                      "settings": {"moe_expert_offload_enabled": True},
+                  }),
+    ], final_ceiling=200_000_000_000)
+    harness = await ripple_factory(_one_host(a))
+    host = harness.host("A")
+
+    assert host.resident_size("moe").uncertain is True
+    assert host.loadable("moe") is False
+    evicts, reason = host.preload_forecast("moe")
+    assert evicts == []
+    assert "100.0 GB needed" in (reason or "")
+
+
+async def test_refusal_names_the_resident_plan_not_the_checkpoint(
+        stub_factory, ripple_factory):
+    """The refusal sentence carries the bytes oMLX would actually need."""
+    a = stub_factory(models=[
+        StubModel(id="pinned", loaded=True, pinned=True,
+                  estimated_size=50_000_000_000),
+        StubModel(id="big", loaded=False, estimated_size=443_000_000_000,
+                  offload=_offload_row(forced=True, resident=443_000_000_000,
+                                       mmap=230_100_000_000)),
+    ], final_ceiling=263_900_000_000)
+    harness = await ripple_factory(_one_host(a))
+    host = harness.host("A")
+
+    evicts, reason = host.preload_forecast("big")
+
+    assert evicts == []
+    assert reason is not None
+    assert "230.1 GB needed" in reason
+    assert "443.0" not in reason
+
+
+# ---------------------------------------------------------------------------
+# 13. The version without the cluster feature (issue #321)
+# ---------------------------------------------------------------------------
+async def test_the_version_is_read_while_the_cluster_switch_is_off(
+        stub_factory, ripple_factory):
+    """Both live nodes answer 404 on `/api/cluster/node_id` since 2026-12-14.
+
+    The version has to come from `/api/status`, which is registered whether the
+    cluster feature is on or off — otherwise the fleet card shows `—`.
+    """
+    a = stub_factory(models=[stub_model_loaded("m1")])
+    a.state.cluster_node_id_status = 404
+    harness = await ripple_factory(_one_host(a))
+    host = harness.host("A")
+
+    assert host.version == OLD
+    assert host_row(await harness.healthz(), "A")["version"] == OLD
+    assert a.state.count("api_status") >= 1
+
+
+async def test_a_node_without_a_key_falls_back_to_the_cluster_probe(
+        stub_factory, ripple_factory):
+    """A 401 on `/api/status` is not a version-less node.
+
+    The cluster probe still carries the version — that is what the fallback is
+    for (a node whose key RIPPLE does not have).
+    """
+    a = stub_factory(models=[stub_model_loaded("m1")])
+    a.state.api_status_code = 401
+    harness = await ripple_factory(_one_host(a))
+    host = harness.host("A")
+
+    assert host.version == OLD

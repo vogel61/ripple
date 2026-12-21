@@ -122,6 +122,10 @@
       "term": "Harte Schwelle",
       "body": "Der Anteil der Decke, ab dem der Guard ein Laden verweigert — `0.95`, also 95 %, die gestrichelte Marke im Speicherbalken, gedruckt als `limit 95 % (estimated)`. Der Guard vergleicht sie mit der *Schätzung* (`used_bytes`), nicht mit der Messung, die Marke gilt also für den schraffierten Schätzbereich des Balkens und nicht für die volle Füllung."
     },
+    "resident_size": {
+      "term": "resident_size",
+      "body": "`resident_size` — die Bytes, die oMLX für dieses Modell auf diesem Knoten unter den aktuellen Runtime-Einstellungen des Knotens resident halten will; die Zahl, die seine eigene Zulassung gegen die Decke vergleicht. `/healthz → models[].hosts[]` trägt sie mit `size_source`: `runtime` (der eigene `resident_estimated_size` eines geladenen Modells aus `/v1/models/status`), `offload` (die SSD-Offload-Tabellenbytes aus `/admin/api/models`, z. B. DeepSeek V4.1 Engram oder Qwen4 PLE) oder `estimate` (die volle `estimated_size`, wenn kein Offload-Plan veröffentlicht ist). `size_uncertain` ist wahr, wenn Offload aktiv ist, oMLX aber keine Byte-Zahl dafür veröffentlicht — MoE-Expert-Offload auf einer Familie ohne Tabelle oder hy4 Engram —, dann ist der Wert die volle Schätzung und die Lastprognose rechnet mit dieser vollen Schätzung. oMLX' eigene Zulassung vergleicht `resident_size` gegen ihre Decke; `estimated_size` bleibt der volle Checkpoint."
+    },
     "Prefix cache": {
       "term": "Prefix-Cache",
       "body": "Der KV-Zustand des Prompts eines Gesprächs, den ein Knoten nach dem Antworten behält, damit die nächste Anfrage des Threads ihn wiederverwendet, statt den Prefill erneut zu zahlen — der Grund, warum ein Thread es wert ist, an seinem Platz zu bleiben. Die Zeile `cache` zeigt die Token der letzten Antwort, die daraus kamen, gegen den Prompt dieser Anfrage (`689 / 694`); `0` heißt, der Prefix war kalt, `—`, dass der Knoten nichts gemeldet hat."

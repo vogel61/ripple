@@ -134,6 +134,8 @@ OK   port       port 8010 is already serving RIPPLE 0.6.1
 OK   node       node-a: http://192.0.2.10:8000 answered in 2.4 ms
 OK   identity   node-a: node_id matches the config
 OK   admin      node-a: admin rights (HTTP 200 on /admin/api/activity)
+OK   offload    node-a: offload metadata absent — the admin list carries no offload fields (older oMLX)
+OK   resident   node-a: no model runs offload without a published size
 OK   site       node-a: 192.0.2.10 is inside hub (192.0.2.0/24)
 OK   keys       /Users/you/.ripple/keys.yaml — 1 key(s), mode 0600, admin key set
 OK   dashboard  http://127.0.0.1:8010: /healthz 200, dashboard page 7.3 kB, 1/1 node(s) healthy
@@ -156,17 +158,24 @@ it measured points, and it is optional. `prefill` (renamed from `calibration`
 in #295) is the offer the
 dashboard banner makes: it names the chat `(node, model)` pairs on two enabled
 nodes that have no prefill price, and is `WARN` for them, `OK` when every pair is
-priced. It reads the model type from the running service
+priced; the WARN names the command that runs the tour, `ripple calibrate
+--prefill`. It reads the model type from the running service
 (`/healthz → models[].type`), because the configuration names models without
 typing them; with no service it `SKIP`s and says why, and so does `utility`,
 which names utility models (embeddings, rerankers) without a prefill price — the
-tour never visits them, so the estimator is their only author (§6.3). `quiet`
+tour never visits them, so the estimator is their only author (§6.3), and the line
+names the way out: `POST /admin/nodes/{name}/load_keys` with `model` and `pp_tps`. `quiet`
 reports an open measurement window with its remaining time, read from
 `placement.quiet_file` without needing a service (§6.1). `seed` warns when a node
 has no `hosts[].models` seed (it would permit every model it offers), and
 `policy` warns when the model-policy store contradicts that seed; the store wins
 per pair. `secrets` checks that `config.yaml` carries no literal credential, and
-`plist` checks the launchd job for an oMLX key it no longer needs.
+`plist` checks the launchd job for an oMLX key it no longer needs. `offload`
+warns when a node's admin model list (`GET /admin/api/models`) is unreadable —
+offload metadata unknown, with `hosts[].api_key` as the way out — and
+`resident` warns per model whose offload is active but oMLX publishes no
+offloaded size (jundot/omlx#6669), naming host, model and the full estimate in
+GB that the forecast uses (#320).
 
 **The identity line and the machine.** The `identity` line checks the declared
 `node_id` against the cluster id the node reports. The machine's own identity is
@@ -1097,7 +1106,7 @@ not a node the model is served from.
 | **PP** | The prefill price and the warm latency of this (model, node) pair, two lines under the header `PP` and sub-label `price · warm TTFT`. The price is `PP {v} tok/s · calibrated` (the prefill tour's cold measurement), `PP cold {v} tok/s · measured` (the estimator's p90 over cold minutes), `PP {v} tok/s · set` (a value from the operator or `config.yaml`), or `—`; its tooltip names the source, and names the measured prefill size curve when one exists. The second line is the warm time to first token (`TTFT warm {v} s`, the median `prompt_eval_duration` over minutes whose prompt came mostly from the prefix cache), or `TTFT warm —` when no warm minute exists; `/healthz → threads.warm_pp` carries it. |
 | **Req** | Requests in flight for *this model on this node*, not for the node as a whole. |
 | **Threads** | Conversation slots this model holds on this node. A utility model (`embedding` or `reranker`) holds none, so the cell is `—`, not `0`: `0` would read as "no thread right now", `—` says the model has no conversation slot by design. |
-| **Size** | `estimated / measured` in GB, per node — the same two bases as the memory bar. |
+| **Size** | `estimated / measured` in GB, per node — the same two bases as the memory bar. When the node publishes a planned resident size that differs from the full checkpoint estimate (`resident_size`, see the glossary), a second line adds it with its source: `230.1 GB with SSD offload` for `offload` or `79.5 GB resident` for `runtime`. A `?` beside the estimate marks `size_uncertain`: offload is active but oMLX publishes no byte figure, so the shown estimate is the full checkpoint and the forecast uses that full estimate. |
 | **Context** | The model's context window in tokens. |
 
 The live numbers come first — `Loaded`, `tok/s`, `PP` and `Req` change with
@@ -1936,10 +1945,20 @@ cold minutes for an embedding — or the operator sets a rate — that embedding
 distributed by the weights. The keys, their storage and the `/healthz` fields are in
 `docs/load-keys.md`.
 
+**The operator sets a rate directly.** `POST /admin/nodes/{name}/load_keys` with
+`{"model": "<id>", "pp_tps": <tok/s>}` writes an operator rate for that (node, model)
+pair — `source: operator` in `~/.ripple/runtime.yaml`, never overwritten by the
+estimator. `GET /admin/load_keys` shows every rate and the shares it produces;
+`DELETE /admin/nodes/{name}/load_keys?model=<id>` hands the pair back to the estimator.
+The page has no control for it on purpose: the two numbers are measurements. For a
+utility model that is the way out the banner and `ripple doctor` name — one call per
+node, and the share follows the rates on the next placement.
+
 **The offer at runtime.** A chat pair without a price is not silent: `/healthz →
 calibration` carries the offer (`pairs`, `declined`, `consequence`, `tokens`,
 `utility`, `utility_minutes`), and the dashboard shows `banner.calibration` naming
-the pairs with one `Decline <pair>` button per pair. Declining POSTs to
+the pairs and the command that runs the tour (`ripple calibrate --prefill`), with
+one `Decline <pair>` button per pair. Declining POSTs to
 `/admin/calibration/decline` (`{host, model}`) and records the pair in
 `~/.ripple/runtime.yaml` as `calibration_declined`; the banner stops asking, the
 price stays missing, and `ripple doctor` keeps naming it. `DELETE
@@ -1951,8 +1970,9 @@ returns. The tour itself is available at `POST /admin/prefill-tour` (query
 --prefill` is the CLI over the same route. A utility model (embedding, reranker)
 is never visited by the tour: its unpriced pairs are named by `/healthz →
 calibration.utility`, `ripple doctor`'s `utility` line and the informational
-`banner.utility_rates` — no button, nothing is sent; until the estimator has
-`min_minutes` cold minutes of its traffic its share falls back to the weight.
+`banner.utility_rates` — no button, nothing is sent, and both name the way out:
+`POST /admin/nodes/{name}/load_keys` with `model` and `pp_tps`; until the estimator
+has `min_minutes` cold minutes of its traffic its share falls back to the weight.
 
 ### 6.4 Replication — copy one model to another node
 
@@ -2423,7 +2443,9 @@ running, which is exactly what the deadline exists to report.
 and serves models, but the fleet card and `/healthz → hosts[].version` still name
 the old engine (`0.8.0rc1` while the node runs `0.8.0`).
 
-**Cause.** The version is read from `/api/cluster/node_id`, and RIPPLE reads it
+**Cause.** The version is read from `/api/status` (the cluster probe
+`/api/cluster/node_id` is the fallback — it answers 404 while the cluster feature
+is switched off), and RIPPLE reads it
 when a node is *resolved* — at start, on `--reinit`, when a node is added, and
 after the flap guard declared it `down`. A clean restart for an update is far too
 short for that: the node is back within seconds, the probes never fail enough
@@ -3013,6 +3035,19 @@ load — `0.95`, i.e. 95 %, the dashed marker in the memory bar, printed as
 `limit 95 % (estimated)`. The guard compares it with the *estimate*
 (`used_bytes`), not with the measurement, so the marker applies to the hatched
 estimate stretch of the bar rather than to the solid fill.
+
+**resident_size.** `resident_size` — the bytes oMLX plans to hold resident for
+this model on this node under the node's current runtime settings, the number
+its own admission compares against the ceiling. `/healthz → models[].hosts[]`
+carries it with `size_source`: `runtime` (a loaded model's own
+`resident_estimated_size` from `/v1/models/status`), `offload` (the
+SSD-offload table bytes from `/admin/api/models`, e.g. DeepSeek V4.1 Engram or
+Qwen4 PLE) or `estimate` (the full `estimated_size` when no offloaded plan is
+published). `size_uncertain` is true when offload is active but oMLX publishes
+no byte figure for it — MoE expert offload on a family without a table, or hy4
+Engram — so the value is the full estimate and the load forecast uses that
+full estimate. oMLX's own admission compares `resident_size` against its
+ceiling; `estimated_size` remains the full checkpoint.
 
 **Prefix cache.** The KV state of a conversation's prompt that a node keeps
 after answering, so the thread's next request reuses it instead of paying the

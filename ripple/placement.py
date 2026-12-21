@@ -131,7 +131,7 @@ def routing_level(*, resident: int, eligible: int, locked: bool,
     model's lock state. `loadable_anywhere` is the fleet's answer to "could one
     of those eligible nodes load it **now**, without evicting anything":
     `True` / `False` when they answered, `None` when nobody was asked (guard
-    off, no ceiling, no `estimated_size`) — and `None` is *not* `False`, the
+    off, no ceiling, no resident size) — and `None` is *not* `False`, the
     rule the whole ladder follows. Three measured numbers and one operator
     decision; the level follows from them and is recomputed on every read, so a
     stored badge cannot drift away from the numbers it was made of.
@@ -200,7 +200,7 @@ def routing_level(*, resident: int, eligible: int, locked: bool,
 def residency_tier(host: HostRuntime, model: str, cfg: Config,
                    registry: ThreadRegistry) -> Candidate:
     """Forecast what oMLX would do, using its own arithmetic — not the measured
-    usage: `estimated_size` is what oMLX itself calculates with.
+    usage: `resident_size()` is what oMLX itself plans to hold resident (#319).
 
     A resident model is tier `resident` only while the host's FA-12 preference
     is on. With `hosts[].prefer_resident: false` the host keeps taking part, but
@@ -227,7 +227,8 @@ def residency_tier(host: HostRuntime, model: str, cfg: Config,
     if not host.has("residency") or not host.guard_enabled:
         return Candidate(host=host, tier=TIER_COLD_LOAD,
                          note="no_eviction_forecast")
-    if info is None or info.estimated_size is None:
+    size = host.resident_size(model)
+    if size.bytes is None:
         return Candidate(host=host, tier=TIER_COLD_LOAD, note="size_unknown")
     if not host.ceiling_bytes:
         return Candidate(host=host, tier=TIER_COLD_LOAD, note="no_ceiling")
@@ -252,14 +253,14 @@ def residency_tier(host: HostRuntime, model: str, cfg: Config,
         # The base row is the one that points at no other engine; a profile row
         # carries the engine's own size, so either one answers the question.
         base = next((r for r in rows if not r.source_model_id), rows[0])
-        return base.estimated_size or 0
+        return host.resident_size(base.id).bytes or 0
 
     forecast = sum(engine_size(rows) for rows in groups.values())
     # A profile of an engine that is already warm borrows its memory: those
     # bytes are resident, and the request adds none of its own.
     adds_bytes = (info.source_model_id or info.id) not in groups
     if adds_bytes:
-        forecast += info.estimated_size
+        forecast += size.bytes
 
     # Memory pressure (issue #203) — a preference about *new* bytes, never a
     # veto. The basis is `used_bytes`, oMLX's own `current_model_memory`: still
@@ -276,7 +277,7 @@ def residency_tier(host: HostRuntime, model: str, cfg: Config,
     pressure: float | None = None
     if (adds_bytes and host.cfg.memory_pressure is not None
             and host.used_bytes is not None):
-        ratio = (host.used_bytes + info.estimated_size) / host.ceiling_bytes
+        ratio = (host.used_bytes + size.bytes) / host.ceiling_bytes
         if ratio >= host.cfg.memory_pressure:
             pressure = ratio
 

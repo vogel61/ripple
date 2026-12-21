@@ -20,6 +20,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable, List
 from urllib.parse import urlparse
 
@@ -30,10 +31,13 @@ import yaml
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from ripple.config import (FleetConfig, PlacementConfig, host_from_block, load_config,
-                           load_overlay)
+from ripple.backends import ModelInfo
+from ripple.config import (FleetConfig, HostConfig, PlacementConfig,
+                           host_from_block, load_config, load_overlay)
+from ripple.hosts import HostRuntime
 from ripple.init import Node, config_document, secrets_document
 from ripple.proxy import Ripple
+from ripple.sizes import OffloadInfo
 from tests.support import (bearer, chat_body, closed_port, host_config, keyed_config,
                            make_config, prompt_for, StubModel, stub_model_loaded,
                            wait_until)
@@ -963,3 +967,30 @@ async def test_a_max_tokens_at_the_context_window_is_left_to_the_node(
 
     assert resp.status_code == 200, resp.text
     assert a.state.chat_bodies[-1]["max_tokens"] == 32768
+
+
+# ---------------------------------------------------------------------------
+# The cold-load supervision prices the resident plan (issue #319)
+# ---------------------------------------------------------------------------
+def test_supervise_load_takes_size_gb_from_the_resident_plan() -> None:
+    """The ETA of a cold load is priced on the resident bytes, not the file.
+
+    443.0 GB checkpoint with a 230.1 GB forced offload plan: the load reads
+    only the resident weights, so the loading state must carry 230.1 GB.
+    """
+    host = HostRuntime(
+        cfg=HostConfig(name="A", addresses=["http://a.test:8000"]), client=None)
+    host.models["big"] = ModelInfo(id="big", available=True, loaded=False,
+                                   estimated_size=443_000_000_000)
+    host.offload_info["big"] = OffloadInfo(
+        present=True, table_family="deepseek_v41_engram", table_forced=True,
+        table_resident_bytes=443_000_000_000,
+        table_mmap_bytes=230_100_000_000)
+    ripple = object.__new__(Ripple)
+    ripple.stats = SimpleNamespace(loads_supervised=0)
+
+    ripple._supervise_load(host, "big")
+
+    assert host.loading is not None
+    assert host.loading["size_gb"] == 230.1
+    assert ripple.stats.loads_supervised == 1

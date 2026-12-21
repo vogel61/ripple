@@ -578,9 +578,10 @@ Guard „nein“ sagt.** Deshalb ist er von links nach rechts gebaut:
    (95 %) liegt ein schraffiertes Feld; dort verweigert der Guard das Laden
    (HTTP 507). Man sieht also gleichzeitig, wie voll es ist und wo die Wand
    steht. Die Linie sitzt bei `0.95 × ceiling_bytes`, also basisunabhängig —
-   **entschieden wird dort aber auf der Schätzung**, weil der Guard mit
-   `estimated_size` rechnet. Darum steht an der Zahl `Grenze 95 % (geschätzt)`,
-   und die Farbe des Balkens folgt der Schätzung, nicht der Messung.
+   **entschieden wird dort aber auf der Schätzung** — der residenten Schätzung,
+   wenn der Knoten eine veröffentlicht (`resident_size`, #320), sonst der vollen
+   `estimated_size`. Darum steht an der Zahl `Grenze 95 % (geschätzt)`, und die
+   Farbe des Balkens folgt der Schätzung, nicht der Messung.
 6. **Die Zahl steht darüber, die Reserve darunter.** `432,2 GB von 525,4 GB`
    (gemessen), darunter klein `geschätzt 453,6 GB`; in der Fußzeile
    `82,3 % belegt · 93,1 GB Reserve · Grenze 95 % (geschätzt)`. Belegung und
@@ -598,11 +599,12 @@ behält seine bisherige Bedeutung: `engine_pool.current_model_memory` aus oMLX
 `/health`, also die Summe der **geschätzten** Größen. Beide Felder sind Pflicht,
 weil sie zwei verschiedene Fragen beantworten.
 
-**Platzierung, Eviction und der Guard rechnen weiter mit `estimated_size`** —
-das ist der Wert, mit dem oMLX selbst kalkuliert. Eine Anzeige auf gemessener
-Basis darf diese Entscheidung nicht umdeuten, und die beiden Basen werden nie in
-einer Rechnung gemischt: Anzeige, Belegung und Reserve auf der Messung, Guard
-und Schwelle auf der Schätzung. Fehlt `used_bytes_measured`, fällt die Karte auf
+**Platzierung, Eviction und der Guard rechnen mit der Schätzung — der residenten
+Schätzung (`resident_size`), wenn der Knoten eine veröffentlicht** (#320): das
+ist der Wert, mit dem oMLX selbst kalkuliert. Eine Anzeige auf gemessener Basis
+darf diese Entscheidung nicht umdeuten, und die beiden Basen werden nie in einer
+Rechnung gemischt: Anzeige, Belegung und Reserve auf der Messung, Guard und
+Schwelle auf der Schätzung. Fehlt `used_bytes_measured`, fällt die Karte auf
 `used_bytes` zurück (`h.used_bytes_measured ?? h.used_bytes`) und zeigt dann
 Schätzwerte — sichtbar schlechter, aber nie leer.
 
@@ -961,7 +963,7 @@ RIPPLE.
 | **Zustand** | Ergebnis der letzten Erreichbarkeitsprüfung: antwortet der Knoten, stimmt seine Identität, flappt er? | `/healthz → hosts[].state` |
 | **Adresse** | Adresse, über die RIPPLE den Knoten gerade anspricht, eine der für ihn erklärten Adressen. Die Alternativen sind ein Rückfall, kein Site-Wechsel: RIPPLE prüft sie alle gleichzeitig und nimmt die erste brauchbare in der Prüfreihenfolge (zuerst die im selben Netz) — nicht die schnellste —, und bei einem Cluster folgt es dem Member, der bedient. Ein Site ist ein Etikett, keine Routing-Regel — die Platzierung liest sie nie. | `/healthz → hosts[].address, addresses[]` |
 | **Adresswechsel** | Wie oft sich seit dem Start die Adresse geändert hat, mit der RIPPLE den Knoten anspricht: ein Rückfall auf eine andere Adresse desselben Knotens und bei einem Cluster der Wechsel des bedienenden Members auf eine andere Maschine. | `/healthz → hosts[].addr_switches` |
-| **oMLX-Version** | Version, die der Knoten über seine eigene Statusantwort meldet. Steht im Fuß in `--fg` — dem einzigen Wert dort im vollen Vordergrundton, weil sie als einzige etwas über den Stand des Knotens sagt (#145). | `/healthz → hosts[].version (oMLX /api/cluster/node_id)` |
+| **oMLX-Version** | Version, die der Knoten über seine eigene Statusantwort meldet. Steht im Fuß in `--fg` — dem einzigen Wert dort im vollen Vordergrundton, weil sie als einzige etwas über den Stand des Knotens sagt (#145). | `/healthz → hosts[].version (oMLX /api/status, Rückfall /api/cluster/node_id)` |
 | **Maschine** | Chip und Variante („M5 Ultra"), GPU-Kerne, Arbeitsspeicher und die Laderate, die der Knoten auf seinem eigenen Speicher gemessen hat (1 ÷ Sekunden pro GB, als GB/s). Davor stehen die ersten acht Zeichen der `node_id`: der Name identifiziert den Knoten nicht — alpha wurde als Klon von beta geboren und heisst im Netz weiter `MacStudio-von-the operator.local`, zwei Karten können also denselben Namen tragen. Dazu der Cache (#286): `Cache {v} GB` nennt die heiße Größe, `Cache off` steht nur bei `enabled: false`, sonst `—`; der Tooltip nennt den SSD-Cache mit Größe und Verzeichnis (`fleet.hw_cache`, `fleet.hw_cache_off`, `fleet.hw_cache_ssd`, `fleet.hw_cache_tip`). Ein Strich heisst, dass der Knoten es nicht gemeldet hat (ältere oMLX, fremdes Backend); eine 0 wäre eine Messung, die es nicht gibt (hw-card). | `/healthz → hosts[].hardware, hosts[].hardware.cache (oMLX /admin/api/device-info, /v1/models/status → load_seconds_per_gb_estimate)` |
 | **Memory-Guard** | Ob der Knoten ein Laden ablehnt, wenn der Speicher über die harte Grenze laufen würde — HTTP 507 statt Eviction. | `/healthz → hosts[].guard_enabled` |
 | **belegter Speicher** | Gemessener Modellspeicher der residenten Gewichte auf diesem Knoten — Summe der tatsächlichen Größen nach dem Laden, nicht der gesamte RAM des Rechners. | `/healthz → hosts[].used_bytes_measured (Summe models[].hosts[].actual_size, oMLX /v1/models/status)` |
@@ -1138,7 +1140,8 @@ Fenster ist keine Zeile.
 `/healthz → calibration` trägt die ungepreisten `(Knoten, Chat-Modell mit >= 2
 Anbietern)`-Paare in `pairs`, den Folgensatz (`consequence`), die Größe der
 einen Messung (`tokens`, 16 000) und die abgelehnten Paare (`declined`). Der
-Banner nennt die Paare und die Token-Größe (`banner.calibration`), sein
+Banner nennt die Paare, die Token-Größe und das Kommando, das die Tour startet
+(`ripple calibrate --prefill`, #316), sein
 Werkzeugtip ist `banner.calibration_consequence` — derselbe Satz, den
 `ripple doctor` zitiert —, und je Paar steht ein Ablehnen-Knopf
 (`banner.calibration_decline`), der `POST /admin/calibration/decline` schickt
@@ -1150,7 +1153,10 @@ damit aus dem Banner, bleibt aber ungepreist.
 `calibration.utility_minutes` die kalten Minuten, die der Schätzer noch braucht.
 Der Banner ist eine Auskunft ohne Knopf und ohne Ablehnen: die Tour besucht kein
 Nutzmodell, sein Anteil fällt bis genug kalte Minuten da sind auf die Gewichtung
-zurück (`source: estimated`).
+zurück (`source: estimated`). Seit #315 nennt er den Ausweg: `POST
+/admin/nodes/<node>/load_keys` mit `model` und `pp_tps` im Body — derselbe Satz
+steht in `ripple doctor`s `utility`-Zeile; die Seite hat für die Load-Keys
+absichtlich kein Bedienelement.
 
 ### Der Fahrtenschreiber je Knoten (issue #83)
 

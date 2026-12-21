@@ -122,6 +122,10 @@
       "term": "Tvrdi prag",
       "body": "Udio stropa od kojeg zaštita odbija učitavanje — `0.95`, tj. 95 %, crtkana oznaka u traci memorije, ispisana kao `limit 95 % (estimated)`. Zaštita ga uspoređuje s *procjenom* (`used_bytes`), ne s mjerenjem, pa se oznaka odnosi na šrafirani procjenski dio trake, a ne na punu ispunu."
     },
+    "resident_size": {
+      "term": "resident_size",
+      "body": "`resident_size` — the bytes oMLX plans to hold resident for this model on this node under the node's current runtime settings, the number its own admission compares against the ceiling. `/healthz → models[].hosts[]` carries it with `size_source`: `runtime` (a loaded model's own `resident_estimated_size` from `/v1/models/status`), `offload` (the SSD-offload table bytes from `/admin/api/models`, e.g. DeepSeek V4.1 Engram or Qwen4 PLE) or `estimate` (the full `estimated_size` when no offloaded plan is published). `size_uncertain` is true when offload is active but oMLX publishes no byte figure for it — MoE expert offload on a family without a table, or hy4 Engram — so the value is the full estimate and the load forecast uses that full estimate. oMLX's own admission compares `resident_size` against its ceiling; `estimated_size` remains the full checkpoint."
+    },
     "Prefix cache": {
       "term": "Prefiks cache",
       "body": "KV stanje prompta jednog razgovora koje čvor zadrži nakon odgovora, da ga sljedeći zahtjev threada ponovno iskoristi umjesto da plati prefill — razlog zašto se thread isplati držati na mjestu. Redak `cache` pokazuje tokene zadnjeg odgovora koji su došli iz njega prema promptu tog zahtjeva (`689 / 694`); `0` znači da je prefiks bio hladan, `—` da čvor nije ništa javio."

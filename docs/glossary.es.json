@@ -122,6 +122,10 @@
       "term": "Umbral duro",
       "body": "La cuota del techo a partir de la cual el guard rechaza una carga — `0.95`, es decir 95 %, el marcador discontinuo de la barra de memoria, impreso como `limit 95 % (estimated)`. El guard la compara con la *estimación* (`used_bytes`), no con la medición, así que el marcador se aplica al tramo rayado de la estimación en la barra y no al relleno sólido."
     },
+    "resident_size": {
+      "term": "resident_size",
+      "body": "`resident_size` — the bytes oMLX plans to hold resident for this model on this node under the node's current runtime settings, the number its own admission compares against the ceiling. `/healthz → models[].hosts[]` carries it with `size_source`: `runtime` (a loaded model's own `resident_estimated_size` from `/v1/models/status`), `offload` (the SSD-offload table bytes from `/admin/api/models`, e.g. DeepSeek V4.1 Engram or Qwen4 PLE) or `estimate` (the full `estimated_size` when no offloaded plan is published). `size_uncertain` is true when offload is active but oMLX publishes no byte figure for it — MoE expert offload on a family without a table, or hy4 Engram — so the value is the full estimate and the load forecast uses that full estimate. oMLX's own admission compares `resident_size` against its ceiling; `estimated_size` remains the full checkpoint."
+    },
     "Prefix cache": {
       "term": "Caché de prefijo",
       "body": "El estado KV del prompt de una conversación que un nodo guarda después de responder, para que la siguiente solicitud del thread lo reutilice en vez de pagar otra vez el prefill — la razón por la que merece la pena mantener un thread en su sitio. La fila `cache` muestra los tokens de la última respuesta que vinieron de ella frente al prompt de esa solicitud (`689 / 694`); `0` significa que el prefijo estaba frío, `—` que el nodo no informó nada."

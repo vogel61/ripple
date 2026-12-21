@@ -122,6 +122,10 @@
       "term": "Tvrdý práh",
       "body": "Podíl stropu, od kterého ochrana odmítá načtení — `0.95`, tj. 95 %, čárkovaná značka v pruhu paměti, tištěná jako `limit 95 % (estimated)`. Ochrana ho porovnává s *odhadem* (`used_bytes`), ne s měřením, takže značka platí pro šrafovaný odhadový úsek pruhu, ne pro plnou výplň."
     },
+    "resident_size": {
+      "term": "resident_size",
+      "body": "`resident_size` — the bytes oMLX plans to hold resident for this model on this node under the node's current runtime settings, the number its own admission compares against the ceiling. `/healthz → models[].hosts[]` carries it with `size_source`: `runtime` (a loaded model's own `resident_estimated_size` from `/v1/models/status`), `offload` (the SSD-offload table bytes from `/admin/api/models`, e.g. DeepSeek V4.1 Engram or Qwen4 PLE) or `estimate` (the full `estimated_size` when no offloaded plan is published). `size_uncertain` is true when offload is active but oMLX publishes no byte figure for it — MoE expert offload on a family without a table, or hy4 Engram — so the value is the full estimate and the load forecast uses that full estimate. oMLX's own admission compares `resident_size` against its ceiling; `estimated_size` remains the full checkpoint."
+    },
     "Prefix cache": {
       "term": "Prefixová cache",
       "body": "KV stav promptu konverzace, který uzel po odpovědi podrží, aby ho další požadavek vlákna znovu použil místo placení prefillu — důvod, proč se vlákno vyplatí držet na místě. Řádek `cache` ukazuje tokeny poslední odpovědi, které z něj přišly, proti promptu toho požadavku (`689 / 694`); `0` znamená, že prefix byl studený, `—`, že uzel nic neohlásil."

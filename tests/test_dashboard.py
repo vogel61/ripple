@@ -2681,6 +2681,84 @@ def test_every_number_in_the_model_table_has_a_source(rendered):
     assert "capability" not in heads
 
 
+def _size_cell(markup: str, model: str, host: str) -> str:
+    row = _row_markup(markup, model, host)
+    label = re.escape(_en()["models.th_size"])
+    found = re.search(r'<td class="num"[^>]*data-label="' + label + r'"[^>]*>(.*?)</td>',
+                      row, re.S)
+    assert found, "no size cell in the row %s|%s" % (model, host)
+    return found[1]
+
+
+def _size_row(data: dict, model: str, host: str) -> dict:
+    row = next(m for m in data["healthz"]["models"] if m["id"] == model)
+    return next(x for x in row["hosts"] if x["host"] == host)
+
+
+def test_a_resident_size_that_differs_shows_the_plan_with_its_source(tmp_path):
+    """Issue #320: the cell shows estimated / measured and the planned resident.
+
+    An `offload` plan reads `230.1 GB with SSD offload`, a `runtime` plan
+    `79.5 GB resident`; the full checkpoint and the measured size stay where
+    they were, and the resident line carries the tooltip that explains the
+    number and names its source.
+    """
+    data = _stub_fixture()
+    _size_row(data, DEEPSEEK, "alpha").update(
+        {"resident_size": 230_100_000_000, "size_source": "offload",
+         "size_uncertain": False})
+    _size_row(data, DEEPSEEK, "beta").update(
+        {"resident_size": 79_500_000_000, "size_source": "runtime",
+         "size_uncertain": False})
+    run = _run_stub(tmp_path, data)
+    markup = run["parts"]["models"]
+
+    offload = _size_cell(markup, DEEPSEEK, "alpha")
+    runtime = _size_cell(markup, DEEPSEEK, "beta")
+    assert "453.6" in offload and "432.2" in offload
+    assert "230.1 GB with SSD offload" in offload
+    assert "79.5 GB resident" in runtime
+    assert "453.6" in runtime and "432.0" in runtime
+    for cell in (offload, runtime):
+        text = html.unescape(cell)
+        assert _en()["tip.size_resident"] in text
+        assert "resident_size" in text
+        assert "Source:" in text
+
+
+def test_an_uncertain_size_shows_the_marker_and_the_full_estimate_tooltip(tmp_path):
+    """Issue #320: `size_uncertain` is visible and its tooltip names the gap.
+
+    The node has offload active but publishes no byte figure (expert offload on
+    a family without a table, or hy4 Engram), so the cell keeps the full
+    estimate, marks it `?`, and the tooltip says the forecast uses that full
+    estimate.
+    """
+    data = _stub_fixture()
+    row = _size_row(data, DEEPSEEK, "alpha")
+    row.update({"resident_size": row["estimated_size"], "size_source": "estimate",
+                "size_uncertain": True})
+    run = _run_stub(tmp_path, data)
+    cell = _size_cell(run["parts"]["models"], DEEPSEEK, "alpha")
+
+    assert ">?</span>" in cell
+    text = html.unescape(cell)
+    assert _en()["tip.size_uncertain"] in text
+    assert "full estimate" in text
+    assert "Source:" in text
+    assert "453.6" in text and "432.2" in text
+    # no second line when the resident value is the full estimate
+    assert "with SSD offload" not in text and "GB resident" not in text
+
+
+def test_a_row_without_the_new_fields_renders_as_today(rendered):
+    """Issue #320: a payload from before the fields adds nothing to the cell."""
+    cell = _size_cell(rendered["parts"]["models"], DEEPSEEK, "alpha")
+    assert re.sub(r"<[^>]+>", "", cell).strip() == "453.6 / 432.2"
+    assert "with SSD offload" not in cell and "GB resident" not in cell
+    assert ">?</span>" not in cell
+
+
 # -- der Prefill-Preis und die warme Latenz je (Modell, Knoten) — #288 -------
 # Die Zelle trägt zwei Aussagen in zwei Einheiten: was ein **kalter** Prefill
 # dieses Paares kostet (tok/s, mit seiner Herkunft) und wie lange derselbe
@@ -14112,6 +14190,8 @@ def test_the_calibration_banner_names_every_unpriced_pair(calibration_banners):
     text = _banner_text(calibration_banners["banners_offered"])
     assert f"alpha:{DEEPSEEK}" in text and f"beta:{DEEPSEEK}" in text, text
     assert "16,000" in text or "16 000" in text, text
+    # #316: the banner names the command that runs the tour
+    assert "ripple calibrate --prefill" in text, text
 
 
 def test_the_consequence_of_skipping_is_the_banner_tooltip(calibration_banners):
@@ -14193,6 +14273,9 @@ def test_the_utility_banner_names_the_pairs_and_the_estimator_minutes(
     assert "5 cold minutes" in text, text
     assert "weight share" in text, text
     assert "no tour visits a utility model" in text, text
+    # #315: the banner names the way out — the operator's one call
+    assert "POST /admin/nodes/<node>/load_keys" in text, text
+    assert "pp_tps" in text, text
 
 
 def test_the_utility_banner_is_informational_without_a_button(utility_banners):
@@ -14213,4 +14296,6 @@ def test_the_german_utility_banner_is_german():
     assert de["banner.utility_rates"] != en["banner.utility_rates"]
     assert "Nutzmodell" in de["banner.utility_rates"]
     assert "Gewichtung" in de["banner.utility_rates"]
+    assert "load_keys" in de["banner.utility_rates"]
+    assert "Lastschlüssel" in de["banner.utility_rates"]
 

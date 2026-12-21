@@ -222,12 +222,12 @@ See `docs/sites.md`.
 |---|---|---|
 | `resolved_address` | resolution | active address (FA-21) |
 | `healthy` | health check | candidate filter |
-| `omlx_version` | `/api/cluster/node_id` | **drift detection** between the nodes |
+| `omlx_version` | `/api/status` (Rückfall `/api/cluster/node_id`) | **drift detection** between the nodes |
 | `guard_enabled` | `/health` → `final_ceiling > 0` | arms or disarms the eviction forecast (FA-18) |
 | `hard_threshold` | host settings | admission target for FA-18 |
 | `ceiling_bytes` | `/health` | headroom calculation |
 | `used_bytes` | `/health` | current utilisation |
-| `models[id].estimated_size` | `/admin/api/models` | **the** number for the eviction forecast |
+| `models[id].resident_size` | `/v1/models/status`, `/admin/api/models` | **the** number for the eviction forecast; `estimated_size` remains the full checkpoint |
 | `models[id].loaded` / `pinned` | `/admin/api/models` | residency, eviction protection |
 | `models[id].context_len` | `/v1/models` | context window per host |
 | `models[id].vision` | `/admin/api/models` (`engine_type: vlm`) | image requests only to capable hosts |
@@ -898,13 +898,16 @@ admission logic, not the actual utilisation):
 
 ```
 target   = hard_threshold × ceiling          # 0.95 × 482,6 GB = 458,5 GB
-forecast = sum(estimated_size of loaded) + estimated_size(new)
+forecast = sum(resident_size of loaded) + resident_size(new)
 evicts   = forecast > target                 # oMLX then unloads the LRU model
 ```
 
-The decisive figure is `estimated_size` from `/admin/api/models` — **not** the
-measured consumption. oMLX itself computes with the estimate, and for
-DeepSeek it is 422,5 GB against 402,6 GB actual.
+The decisive figure is `resident_size` — the bytes oMLX plans to hold resident
+on this node under its current runtime settings (the runtime plan, the offload
+table bytes, or the full estimate when no offloaded plan is published; see the
+glossary) — **not** the measured consumption. `estimated_size` remains the full
+checkpoint. oMLX itself computes with the planned resident size, and for
+DeepSeek the full estimate is 422,5 GB against 402,6 GB actual.
 
 **Measured example (14.11.2026, M5):** DeepSeek (422,5) + 9B (6,1) = 428,6 GB
 used, target 458,5 GB, so 29,9 GB of air. A thread wants

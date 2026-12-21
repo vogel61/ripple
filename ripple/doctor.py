@@ -60,6 +60,7 @@ from .prefill_tour import (CALIBRATION_CONSEQUENCE, unpriced_pairs,
                            unpriced_utility_pairs)
 from .quiet import load as load_quiet
 from .sites import is_local_address, network_summary
+from .sizes import derive_resident_size
 from .utility import is_utility_type
 
 # The floor measured on the cold-start machine (Python 3.9.6: every module
@@ -789,7 +790,8 @@ def _check_calibration(cfg: Config, overlay: FleetOverlay,
     open_pairs = [pair for pair in unpriced
                   if f"{pair.host}:{pair.model}" not in declined]
     named = ", ".join(f"{pair.host}:{pair.model}" for pair in open_pairs or unpriced)
-    reason = f"no prefill price for {named} — {CALIBRATION_CONSEQUENCE}"
+    reason = (f"no prefill price for {named} — {CALIBRATION_CONSEQUENCE}; "
+              f"start the tour with `ripple calibrate --prefill`")
     if declined:
         reason += (f" (declined at the page: {', '.join(declined)} — the banner "
                    f"stays quiet, the price is still missing)")
@@ -861,7 +863,9 @@ def _check_utility(cfg: Config, overlay: FleetOverlay,
     reason = (
         f"no prefill price for {named} — the share falls back to the weight "
         f"share until the estimator has {minutes} cold minutes of that "
-        f"model's traffic (source `estimated`); no tour visits a utility model")
+        f"model's traffic (source `estimated`); no tour visits a utility model; "
+        f"set a rate with `POST /admin/nodes/<node>/load_keys` (`model`, "
+        f"`pp_tps`)")
     return Check("utility", WARN, reason, detail)
 
 
@@ -1060,6 +1064,12 @@ class NodeProbe:
     node_id: Optional[str] = None
     admin_status: Optional[int] = None
     admin_error: Optional[str] = None
+    # Offload metadata and the status rows (#320): the same two answers the
+    # host derives `size_uncertain` from. `available` | `absent` | `unavailable`
+    # is the host-level state `/healthz` exposes as `offload_metadata`.
+    offload_state: Optional[str] = None
+    offload_info: Dict[str, Any] = field(default_factory=dict)
+    residency: Optional[Dict[str, Any]] = None
 
     @property
     def reached(self) -> bool:
@@ -1093,6 +1103,25 @@ async def _probe_host(host: HostConfig, client: httpx.AsyncClient,
     if isinstance(probe.backend, OmlxBackend):
         probe.node_id = await probe.backend.identity()
         await _probe_admin(probe, client, timeout)
+        # The admin offload list and the status rows are what the host derives
+        # `size_uncertain` from (#320). Doctor asks the node directly, so the
+        # line works before a proxy runs, and keeps the same precedence as
+        # `HostRuntime._read_offload_metadata`.
+        try:
+            metadata = await probe.backend.offload_metadata()
+        except (httpx.HTTPError, ValueError, OSError):
+            metadata = None
+        if metadata is None:
+            probe.offload_state = "unavailable"
+        else:
+            probe.offload_info = metadata
+            probe.offload_state = ("available"
+                                   if any(info.present for info in metadata.values())
+                                   else "absent")
+        try:
+            probe.residency = await probe.backend.residency()
+        except (httpx.HTTPError, ValueError, OSError):
+            probe.residency = None
     return probe
 
 
@@ -1219,6 +1248,96 @@ def _node_checks(probes: List[NodeProbe], cfg: Config) -> List[Check]:
                                f"{name}: /admin/api/activity answered HTTP "
                                f"{probe.admin_status}"))
     return reach + identity + admin
+
+
+# ---------------------------------------------------------------------------
+# 6b. Offload metadata and size uncertainty (issue #320)
+# ---------------------------------------------------------------------------
+def _offload_checks(probes: List[NodeProbe]) -> List[Check]:
+    """Offload metadata readability and `size_uncertain` — two WARNs (#320).
+
+    A host whose admin model list (`GET /admin/api/models`) cannot be read
+    has `offload_state == "unavailable"`: offload metadata is unknown, and
+    the way out is the same oMLX admin key the `admin` line names
+    (`hosts[].api_key`). A model whose offload is active without a published
+    byte figure reads `size_uncertain`: the full checkpoint estimate is what
+    the forecast uses, and oMLX publishes no offloaded size for it
+    (jundot/omlx#6669).
+
+    The values come from the node itself (the same two answers the host
+    derives them from), so these lines work before a proxy is running.
+    `SKIP` when a node is disabled, unreachable, a foreign backend, or its
+    model status is unreadable; `OK` otherwise.
+    """
+    offload: List[Check] = []
+    resident: List[Check] = []
+    for probe in probes:
+        name = probe.host.name
+        if not probe.host.enabled:
+            offload.append(Check("offload", SKIP, f"{name}: disabled in the config"))
+            resident.append(Check("resident", SKIP, f"{name}: disabled in the config"))
+            continue
+        if probe.health is None:
+            offload.append(Check("offload", SKIP,
+                                 f"{name}: not checked, node unreachable"))
+            resident.append(Check("resident", SKIP,
+                                  f"{name}: not checked, node unreachable"))
+            continue
+        if not isinstance(probe.backend, OmlxBackend):
+            offload.append(Check("offload", SKIP,
+                                 f"{name}: backend {probe.host.backend} has no admin API"))
+            resident.append(Check("resident", SKIP,
+                                  f"{name}: backend {probe.host.backend} has no model status"))
+            continue
+
+        if probe.offload_state == "unavailable":
+            offload.append(Check(
+                "offload", WARN,
+                f"{name}: offload metadata unknown — GET /admin/api/models is "
+                f"unreadable (401, 404 or timeout); set hosts[].api_key to "
+                f"oMLX's own key for admin features",
+                {"host": name, "offload_metadata": "unavailable"}))
+        elif probe.offload_state == "available":
+            offload.append(Check(
+                "offload", OK,
+                f"{name}: offload metadata read (offload fields present)",
+                {"host": name, "offload_metadata": "available"}))
+        else:
+            offload.append(Check(
+                "offload", OK,
+                f"{name}: offload metadata absent — the admin list carries no "
+                f"offload fields (older oMLX)",
+                {"host": name, "offload_metadata": probe.offload_state or "unavailable"}))
+
+        if probe.residency is None:
+            resident.append(Check(
+                "resident", SKIP,
+                f"{name}: model status unreadable — size_uncertain cannot be derived"))
+            continue
+        uncertain = []
+        for model, info in probe.residency.items():
+            offload_info = probe.offload_info.get(model)
+            if info.source_model_id:
+                offload_info = probe.offload_info.get(info.source_model_id, offload_info)
+            estimate = derive_resident_size(info, offload_info)
+            if estimate.uncertain:
+                uncertain.append((model, info.estimated_size))
+        if not uncertain:
+            resident.append(Check(
+                "resident", OK,
+                f"{name}: no model runs offload without a published size",
+                {"host": name}))
+            continue
+        for model, estimated in uncertain:
+            amount = (f"{estimated / 1e9:.1f} GB"
+                      if isinstance(estimated, (int, float)) else "an unknown size")
+            resident.append(Check(
+                "resident", WARN,
+                f"{name}: {model} — oMLX publishes no offloaded size for it "
+                f"(jundot/omlx#6669); the full estimate {amount} is used",
+                {"host": name, "model": model, "estimated_size": estimated,
+                 "size_uncertain": True}))
+    return offload + resident
 
 
 # ---------------------------------------------------------------------------
@@ -1695,6 +1814,10 @@ async def diagnose(config_path: str, url: Optional[str],
                                             for host in cfg.hosts])
             for check in _node_checks(list(probes), cfg):
                 report.add(check)
+            # Offload metadata and `size_uncertain` (issue #320), after the
+            # admin line they depend on and before the site check.
+            for check in _offload_checks(list(probes)):
+                report.add(check)
             # The declared site against the address that actually answered
             # (issue #67) — after the probes, because the address is their fact.
             for check in _site_checks(cfg, list(probes)):
@@ -1716,6 +1839,8 @@ async def diagnose(config_path: str, url: Optional[str],
             report.add(Check("identity", SKIP,
                              "no configuration — nothing to verify"))
             report.add(Check("admin", SKIP, "no configuration — nothing to ask"))
+            report.add(Check("offload", SKIP, "no configuration — nothing to ask"))
+            report.add(Check("resident", SKIP, "no configuration — nothing to ask"))
             report.add(Check("site", SKIP,
                              "no configuration — no declared site to check"))
             report.add(Check("keys", SKIP, "no configuration — no key store path"))

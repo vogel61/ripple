@@ -122,6 +122,10 @@
       "term": "硬阈值",
       "body": "上限中保护机制开始拒绝加载的那个份额——`0.95`，即 95 %，内存条里的虚线标记，印作 `limit 95 % (estimated)`。保护机制拿它与*估计值*（`used_bytes`）比较，而不是与实测值比较，所以这个标记适用于条上斜线填充的估计段，而不是实心填充。"
     },
+    "resident_size": {
+      "term": "resident_size",
+      "body": "`resident_size` — the bytes oMLX plans to hold resident for this model on this node under the node's current runtime settings, the number its own admission compares against the ceiling. `/healthz → models[].hosts[]` carries it with `size_source`: `runtime` (a loaded model's own `resident_estimated_size` from `/v1/models/status`), `offload` (the SSD-offload table bytes from `/admin/api/models`, e.g. DeepSeek V4.1 Engram or Qwen4 PLE) or `estimate` (the full `estimated_size` when no offloaded plan is published). `size_uncertain` is true when offload is active but oMLX publishes no byte figure for it — MoE expert offload on a family without a table, or hy4 Engram — so the value is the full estimate and the load forecast uses that full estimate. oMLX's own admission compares `resident_size` against its ceiling; `estimated_size` remains the full checkpoint."
+    },
     "Prefix cache": {
       "term": "前缀缓存",
       "body": "一段对话提示的 KV 状态，节点在作答之后保留它，好让该线程的下一个请求复用它而不是再付一次预填充——这就是一个线程值得留在原地的原因。`cache` 一行显示来自它的上一次回答的令牌，对着那个请求的提示（`689 / 694`）；`0` 意味着前缀是冷的，`—` 意味着节点什么都没上报。"

@@ -250,6 +250,15 @@
     ]
   },
   {
+    "term": "resident_size",
+    "body": "`resident_size` — the bytes oMLX plans to hold resident for this model on this node under the node's current runtime settings, the number its own admission compares against the ceiling. `/healthz → models[].hosts[]` carries it with `size_source`: `runtime` (a loaded model's own `resident_estimated_size` from `/v1/models/status`), `offload` (the SSD-offload table bytes from `/admin/api/models`, e.g. DeepSeek V4.1 Engram or Qwen4 PLE) or `estimate` (the full `estimated_size` when no offloaded plan is published). `size_uncertain` is true when offload is active but oMLX publishes no byte figure for it — MoE expert offload on a family without a table, or hy4 Engram — so the value is the full estimate and the load forecast uses that full estimate. oMLX's own admission compares `resident_size` against its ceiling; `estimated_size` remains the full checkpoint.",
+    "see": [
+      "Ceiling",
+      "Guard",
+      "Hard threshold"
+    ]
+  },
+  {
     "term": "Prefix cache",
     "body": "The KV state of a conversation's prompt that a node keeps after answering, so the thread's next request reuses it instead of paying the prefill again — the reason a thread is worth keeping in place. The `cache` row shows the tokens of the last answer that came from it against that request's prompt (`689 / 694`); `0` means the prefix was cold, `—` that the node reported nothing.",
     "see": [

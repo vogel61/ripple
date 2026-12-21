@@ -30,11 +30,13 @@ from ripple.backends import ModelInfo
 from ripple.config import (AffinityConfig, Config, HostConfig, MigrateConfig,
                            PlacementConfig, RebindConfig)
 from ripple.hosts import CURVE_MIN_BUCKETS, HostRuntime
-from ripple.placement import (MigrateFleet, MigrateHost, ThreadState, _curve_rate,
+from ripple.placement import (TIER_COLD_LOAD, MigrateFleet,
+                              MigrateHost, ThreadState, _curve_rate,
                               _delta_total, admit, choose, decide_migration,
                               effective_streams, fleet_view, plan_rebind,
-                              priced_streams, routing_level)
+                              priced_streams, residency_tier, routing_level)
 from ripple.registry import Thread, ThreadRegistry
+from ripple.sizes import OffloadInfo
 
 from tests.support import make_config
 
@@ -1254,3 +1256,130 @@ def test_no_host_may_carry_it_gets_no_row():
                          loadable_anywhere=False) is None
     assert routing_level(resident=0, eligible=0, locked=False,
                          loadable_anywhere=None) is None
+
+
+# ---------------------------------------------------------------------------
+# 12. Forecasts price the planned resident size (issue #319)
+# ---------------------------------------------------------------------------
+class _ResidencyCapabilities:
+    """Only the capability set matters: the forecast asks for residency signals."""
+
+    capabilities = frozenset({"residency", "models", "slots"})
+
+
+def _offload_host(*models: ModelInfo, ceiling: int, used: int | None = 0,
+                  pressure: float | None = None,
+                  offload: dict[str, OffloadInfo] | None = None) -> HostRuntime:
+    cfg = HostConfig(name="M5", addresses=["http://m5.test:8000"], weight=1.0)
+    cfg.hard_threshold = 0.95
+    cfg.memory_pressure = pressure
+    h = HostRuntime(cfg=cfg, client=None)
+    h.healthy = True
+    h.status = "healthy"
+    h.identity_ok = True
+    h.ceiling_bytes = ceiling
+    h.guard_enabled = True
+    h.used_bytes = used
+    h.backend = _ResidencyCapabilities()  # type: ignore[assignment]
+    for m in models:
+        h.models[m.id] = m
+    h.offload_info.update(offload or {})
+    return h
+
+
+def _deepseek_table(*, forced: bool = False, requested: bool = False,
+                    estimated: int = 443_000_000_000,
+                    mmap: int = 230_100_000_000) -> OffloadInfo:
+    return OffloadInfo(
+        present=True, table_family="deepseek_v41_engram",
+        table_forced=forced, table_requested=requested,
+        table_resident_bytes=estimated, table_mmap_bytes=mmap)
+
+
+def test_residency_tier_prices_a_forced_offload_at_its_mmap_plan():
+    """A cold load oMLX would admit offloaded is `cold_load`, not conflict.
+
+    Acceptance of #319: 443.0 GB full checkpoint, 230.1 GB forced offload plan
+    against a 263.9 GB ceiling — the full estimate would forecast a conflict
+    the node never produces.
+    """
+    big = ModelInfo(id="big", available=True, loaded=False,
+                    estimated_size=443_000_000_000)
+    h = _offload_host(big, ceiling=263_900_000_000,
+                      offload={"big": _deepseek_table(forced=True)})
+
+    cand = residency_tier(h, "big", None, ThreadRegistry(AffinityConfig()))
+
+    assert cand.tier == TIER_COLD_LOAD, cand.note
+    assert cand.evicts == []
+
+
+def test_residency_tier_prices_a_requested_offload_at_its_mmap_plan():
+    """The setting alone requests offload; `forced` is not required (#318/#319)."""
+    big = ModelInfo(id="big", available=True, loaded=False,
+                    estimated_size=443_000_000_000)
+    h = _offload_host(big, ceiling=263_900_000_000,
+                      offload={"big": _deepseek_table(requested=True)})
+
+    cand = residency_tier(h, "big", None, ThreadRegistry(AffinityConfig()))
+
+    assert cand.tier == TIER_COLD_LOAD, cand.note
+    assert cand.evicts == []
+
+
+def test_residency_tier_counts_a_loaded_offloaded_engine_at_its_runtime_plan():
+    """A loaded offloaded model costs its runtime plan, not its checkpoint.
+
+    79.5 GB resident plan + 100 GB cold load fits a 300 GB ceiling; the 187 GB
+    full estimate (287 GB) would forecast an eviction that oMLX never makes.
+    """
+    whale = ModelInfo(id="whale", available=True, loaded=True,
+                      estimated_size=187_000_000_000,
+                      resident_estimated_size=79_500_000_000, last_access=1.0)
+    cold = ModelInfo(id="cold", available=True, loaded=False,
+                     estimated_size=100_000_000_000)
+    h = _offload_host(whale, cold, ceiling=300_000_000_000)
+
+    cand = residency_tier(h, "cold", None, ThreadRegistry(AffinityConfig()))
+
+    assert cand.tier == TIER_COLD_LOAD, cand.note
+    assert cand.evicts == []
+
+
+def test_residency_tier_still_counts_a_profile_group_as_one_engine():
+    """Profile grouping survives the resident_size substitution (#195/#319).
+
+    One engine at 79.5 GB plus a 100 GB load fits a 250 GB ceiling; counting
+    the profile row separately (159 GB + 100 GB) would not.
+    """
+    whale = ModelInfo(id="whale", available=True, loaded=True,
+                      estimated_size=187_000_000_000,
+                      resident_estimated_size=79_500_000_000, last_access=1.0)
+    agent = ModelInfo(id="whale:agent", available=True, loaded=True,
+                      estimated_size=187_000_000_000,
+                      resident_estimated_size=79_500_000_000,
+                      source_model_id="whale", last_access=2.0)
+    cold = ModelInfo(id="cold", available=True, loaded=False,
+                     estimated_size=100_000_000_000)
+    h = _offload_host(whale, agent, cold, ceiling=250_000_000_000)
+
+    cand = residency_tier(h, "cold", None, ThreadRegistry(AffinityConfig()))
+
+    assert cand.tier == TIER_COLD_LOAD, cand.note
+    assert cand.evicts == []
+
+
+def test_residency_tier_pressure_ratio_uses_the_resident_plan():
+    """The memory_pressure mark prices the bytes the load will actually add."""
+    big = ModelInfo(id="big", available=True, loaded=False,
+                    estimated_size=443_000_000_000)
+    used = 100_000_000_000
+    ceiling = 400_000_000_000
+    h = _offload_host(big, ceiling=ceiling, used=used, pressure=0.75,
+                      offload={"big": _deepseek_table(forced=True)})
+
+    cand = residency_tier(h, "big", None, ThreadRegistry(AffinityConfig()))
+
+    assert cand.tier == TIER_COLD_LOAD, cand.note
+    assert cand.pressure == (used + 230_100_000_000) / ceiling
+    assert cand.pressure is not None and cand.pressure < (used + 443_000_000_000) / ceiling

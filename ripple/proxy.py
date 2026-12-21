@@ -5558,12 +5558,13 @@ class Ripple:
         """Suspend a host's probes for the cold load this request is causing.
 
         No network call is needed: the placement tier already established that the
-        model is not resident. `estimated_size` is what oMLX itself calculates
-        with, so it is the right input for the ETA — and the ETA is what keeps the
-        state from ending early and the ceiling from ending it too late.
+        model is not resident. `resident_size()` is what oMLX itself plans to hold
+        resident — an offloaded table stays on SSD (#319) — so it is the right
+        input for the ETA, and the ETA is what keeps the state from ending early
+        and the ceiling from ending it too late.
         """
-        info = host.models.get(model)
-        size_bytes = info.estimated_size if info is not None else None
+        size = host.resident_size(model)
+        size_bytes = size.bytes
         size_gb = round(size_bytes / 1e9, 2) if size_bytes else None
         host.begin_loading(model, size_gb=size_gb,
                            eta_seconds=host.estimate_load_seconds(size_gb),
@@ -5971,6 +5972,11 @@ class Ripple:
                 key_currency = ("pp" if is_utility_type(self._model_type(mid))
                                 else "tg")
                 key_calibrated = self.cfg.load_key_rates(key_currency, mid) is not None
+                # The planned resident size and where it came from (issue #318):
+                # oMLX's own admission compares this against the ceiling, while
+                # `estimated_size` stays the full checkpoint. Computed once per
+                # row so the three fields cannot disagree.
+                size = h.resident_size(mid)
                 entry["hosts"].append({
                     "host": h.cfg.name,
                     "available": info.available,
@@ -5978,6 +5984,13 @@ class Ripple:
                     "pinned": info.pinned,
                     "estimated_size": info.estimated_size,
                     "actual_size": info.actual_size,
+                    # `resident_size` is int or null; `size_source` is
+                    # `runtime` | `offload` | `estimate` | `unknown`;
+                    # `size_uncertain` marks an offload known active without
+                    # a byte figure (the forecast keeps the full estimate).
+                    "resident_size": size.bytes,
+                    "size_source": size.source,
+                    "size_uncertain": size.uncertain,
                     "context_len": info.context_len,
                     "vision": info.vision,
                     # The cluster facts are the *node's* (issue #194): only the
