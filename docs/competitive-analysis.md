@@ -1,6 +1,7 @@
 # RIPPLE in the field — what exists, what does not, and when to use what
 
 **Date:** Nov 20th, 2026
+**Refreshed:** Dec 21st, 2026 — figures and statements re-read from primary sources; the Nov 20 screening was not repeated.
 **Scope:** 435 open-source repositories screened, 16 profiled, 12 commercial products,
 1 previously measured competitor (Olla). Four detailed profiles in
 [`docs/comparisons/`](comparisons/), each with its own sources.
@@ -19,7 +20,7 @@
    weighted target share that holds at *every* sample size, and (c) knowledge of which model is
    *loaded* in which machine's memory, including a refusal instead of an eviction. The compound claim
    survived an adversarial check that was specifically trying to falsify it.
-3. **The closest three each fail on a different axis.** SMG (734★, Rust) has the best thread keys in
+3. **The closest three each fail on a different axis.** SMG (788★, Rust) has the best thread keys in
    the field and no residency concept. LocalAI has the only written-down eviction ladder in the
    landscape and cannot front oMLX at all. Olla was measured against these two Macs and cannot express
    3:2 (see [`olla-evaluation.md`](olla-evaluation.md)).
@@ -98,7 +99,7 @@ is table stakes and is **not** a reason to prefer any tool. Properties 1-5 are t
 
 ## 5. LiteLLM vs RIPPLE
 
-Full profile: [`comparisons/litellm.md`](comparisons/litellm.md) (v1.110.2, 63,589★, MIT core with a
+Full profile: [`comparisons/litellm.md`](comparisons/litellm.md) (v1.114.2, 65,464★, MIT core with a
 paid enterprise directory).
 
 **Verdict: LiteLLM is the wrong tool for the placement problem and an excellent tool for everything
@@ -113,7 +114,7 @@ scarce resource**.
 | Thread as unit of placement, sticky for all turns and tool rounds | `session_affinity` pin map, TTL 3600 s, opt-in | A cache hint applied *after* routing, not a placement; skipped under `usage-based-routing` v1, `priority` groups, sync SDK calls and custom strategies; two bugs show it not holding (#50029 open, #47482) |
 | Deficit rule to a weighted target share (3:2) | `weight: 3` / `weight: 2` in `simple-shuffle` | Weight is a per-request probability; there is no active-thread counter, so no controller can converge to a share |
 | Capacity before weighting; spill when a node is full | `max_parallel_requests` → immediate 429, no queue, no spill — and counted **per proxy worker**, not per deployment | Opposite semantics: reject instead of redirect |
-| Largest relative headroom among full nodes | — | No such rule; `least-busy` is absolute in-flight with a known undercount bug (#48994) |
+| Largest relative headroom among full nodes | — | No such rule; `least-busy` is absolute in-flight count; the undercount bug #48994 was fixed 2026-12-17, and a tie-breaking defect #53513 remains open |
 | Model filter from the backend's model list | static `model_list` per deployment | If the model is on neither node, LiteLLM still sends it |
 | Residency preference | — | No backend-state introspection at all |
 | Eviction guard: 503 naming model/node/blocking model | — | No equivalent; the failure is invisible (the backend answers 200) |
@@ -150,28 +151,36 @@ Python. That is a large share of real users, and they should not install RIPPLE.
 
 Full scan with method, 16-project table and evidence footnotes:
 [`comparisons/landscape.md`](comparisons/landscape.md). Stars, licences and dates are GitHub API
-values read on Nov 20th, 2026.
+values read on Nov 20th, 2026; values changed in the Dec 21st, 2026 refresh were re-read on that date.
 
 | Project | ★ | Licence | Multi-host | Sticky threads | Weighted share | Residency-aware | Eviction guard | Verdict for a RIPPLE user |
 |---|---|---|---|---|---|---|---|---|
 | **RIPPLE** | — | MIT | yes | yes | **yes (deficit)** | **yes** | **yes (503)** | — |
-| smg-project/smg | 734 | Apache-2.0 | yes | **yes (best)** | no | no | no | Closest transport twin; will route a thread into an eviction |
-| thushan/olla | 338 | Apache-2.0 | yes | yes (measured) | no (measured) | no (measured) | no (measured) | Measured and rejected; four things adopted |
-| mudler/LocalAI | 50,460 | MIT | yes | partial | no | **yes** | **partial** | Only project with the right eviction ladder; cannot front oMLX |
-| exo-explore/exo | 48,500 | Apache-2.0 | yes | no | no | yes (own runtime) | no | Same hardware, wrong layer: replaces oMLX, shards one model |
-| vllm-project/router | 527 | Apache-2.0 | yes | partial | no | no | no | Homogeneous workers; architecture harvested |
+| smg-project/smg | 788 | Apache-2.0 | yes | **yes (best)** | no | no | no | Closest transport twin; will route a thread into an eviction |
+| thushan/olla | 356 | Apache-2.0 | yes | yes (measured) | no (measured) | no (measured) | no (measured) | Measured and rejected; four things adopted |
+| mudler/LocalAI | 51,049 | MIT | yes | partial | **partial** (node weight, 5.3.0) | **yes** | **partial** | Only project with the right eviction ladder; cannot front oMLX |
+| exo-explore/exo | 48,903 | Apache-2.0 | yes | no | no | yes (own runtime) | no | Same hardware, wrong layer: replaces oMLX, shards one model |
+| vllm-project/router | 572 | Apache-2.0 | yes | **yes** (pin, TTL) | no | no | no | Homogeneous workers; architecture harvested |
 | llm-d / GAIE | 5,317 / 806 | Apache-2.0 | K8s only | partial | no | partial (prefix) | no | Most powerful, wrong environment |
 | Kong AI Gateway | — | commercial | yes | yes (hash) | static | no | no | Closest commercial match |
-| LiteLLM | 63,589 | MIT + enterprise | yes | pin (fragile) | probability | no | no | Use it — for Problem B |
+| LiteLLM | 65,464 | MIT + enterprise | yes | pin (fragile) | probability | no | no | Use it — for Problem B |
+
+The Olla measurements in this table are from v0.1.0/v0.0.29 (14.11.2026); v0.2.0 (2026-11-24) fixes the missing profiles but adds no balancer, weight field, residency or eviction guard by inspection — not re-measured ([v0.2.0](https://github.com/thushan/olla/releases/tag/v0.2.0), read 2026-12-21).
 
 **The three closest, and why a RIPPLE user would not switch:**
 
 - **SMG** nails the transport and the thread keys (`conv_t2_r1` → `conv`, TTL, bounded spill) and
   routes by expected wait. It will happily place a thread on a node that then evicts someone else's
   400 GB model, and 3:2 is not representable among its ten policies.
-- **LocalAI distributed** wrote down the eviction policy RIPPLE needs — *evict the LRU model with zero
-  in-flight requests, otherwise wait, then fail* — and cannot be used here: its workers are its own
-  gRPC processes, with PostgreSQL and NATS. Two Macs running oMLX cannot be its workers.
+- **LocalAI distributed** wrote down the eviction policy RIPPLE needs — since v5.3.0 a size estimate
+  triggers strict VRAM-fit eviction on one node, protecting in-flight, `min_replicas`, pinned and
+  failover models; otherwise 503 with `Retry-After` — and cannot be used here: its workers are its own
+  gRPC processes. PostgreSQL with auth is still required; NATS is optional since v5.1.0 (PostgreSQL-only
+  bus, workers over WebSocket or P2P), and the old federated P2P mode was removed in v5.1.0. Since 5.3.0
+  it also has per-node weights (`LOCALAI_NODE_WEIGHT`), but a strong prefix-cache match still wins and
+  there is no thread pin. Two Macs running oMLX cannot be its workers
+  ([distributed mode](https://localai.io/docs/administration/distributed-mode/),
+  [v5.3.0](https://github.com/mudler/LocalAI/releases/tag/v5.3.0), read 2026-12-21).
 - **exo** is the only project that treats "several Macs with 512 GB" as normal, with RDMA over
   Thunderbolt and a dashboard that shows which model sits on which Mac. It is a runtime, not a proxy:
   adopting it means giving up oMLX, and it shards one model instead of keeping several resident.
@@ -190,11 +199,14 @@ Full profile with prices and dates: [`comparisons/commercial.md`](comparisons/co
 | Product | Can front my 2 Macs | Thread affinity | Weighted 3:2 | Residency-aware | Eviction guard | Price | Verdict |
 |---|---|---|---|---|---|---|---|
 | Kong AI Gateway | yes (`upstream_url`) | yes (header hash) | static | no | no | $25/mo + $200 per extra 1M req, $100/model/mo | Feature-closest; treats a model as an always-available URL |
-| Azure API Management | yes ("self-hosted models") | partial ("session-aware") | static | no | no | $0.042/10k ops (Consumption) … $686.72/mo (Standard) | Only one with a real session mode; enterprise topology |
-| Portkey | yes (`customHost`) | no | static | no | no | $49/mo | Governance you may not need, plus a WAN hop |
-| Cloudflare AI Gateway | partial (public HTTPS only) | no | no | no | no | free core, 5% on credits | Good in front of public providers, wrong topology for a LAN |
-| OpenRouter | partial (Enterprise private endpoints, catalog model only) | no | no | no | no | 5.5% (8% Business), BYOK 5% | Solves Problem B; your fleet becomes one provider among 80 |
-| Bedrock IPR / Foundry / Vertex | no | no | no | no | no | per 1k requests / not public | Routing *between that vendor's models* |
+| Azure API Management | yes ("self-hosted models") | partial ("session-aware") | static | no | no | v2 tiers $150/$700/$2,800/mo; classic $48.04/$147.17/$686.72/$2,795.17; Consumption $0.035/10k ops (East US) | Only one with a real session mode; enterprise topology |
+| Portkey | yes (`customHost`) | partial (sticky hash on chosen fields) | static | no | no | $49/mo | Governance you may not need, plus a WAN hop |
+| Cloudflare AI Gateway | partial (public HTTPS only) | no | partial (Percentage node) | no | no | free core; logs via Workers Logs (Observability pricing from 01.12.2026); 5% on credits | Good in front of public providers, wrong topology for a LAN |
+| OpenRouter | partial (Enterprise private endpoints, catalog model only) | partial (provider sticky routing) | no | no | no | 5.5% (8% Business), BYOK 5% | Solves Problem B; your fleet becomes one provider among 80 |
+| Databricks Unity Gateway | not documented | yes (session header, automatic with splitting) | static (percentage split) | no | no | no separate gateway fee; DBU for routed serving | Only if already on Databricks |
+| Bedrock IPR / Foundry / Vertex | no | Foundry: preview | no | no | no | per 1k requests / $0.14 per 1M input (Foundry model router) / not public | Routing *between that vendor's models* |
+
+**Standalone Azure AI Gateway and the verdict.** Since 17.11.2026 Azure AI Gateway is also a standalone product beside APIM: 10,000 free requests/month per gateway, then $500 per gateway per month up to 10M requests and $20 per additional 1M, billed from 01.01.2027 ([Azure AI Gateway GA](https://techcommunity.microsoft.com/blog/integrationsonazureblog/azure-ai-gateway-is-now-generally-available-ship-faster-stay-in-control/4572644), read 2026-12-21). No commercial product in this survey models model residency or eviction; the verdict is unchanged (vendor docs re-read 2026-12-21, see [`comparisons/commercial.md`](comparisons/commercial.md)).
 
 **The honest economic counter-argument.** Two 512 GB Mac Studios cost roughly $44,600 (assumption:
 MacRumors pricing, 28.10.2026). Amortised over 36 months plus an electricity ceiling (2 × 480 W at
@@ -225,7 +237,7 @@ in this survey — not "no".
 |---|---|---|---|---|---|---|---|
 | FA-1 | OpenAI-compatible entry point | yes | yes | yes | yes | yes | yes |
 | FA-2 | Deficit placement to a weighted share | **yes** | no | no | no (measured) | no | static only |
-| FA-3 | Weights configurable without code change | yes | yes (probability) | no | no | no | yes (static) |
+| FA-3 | Weights configurable without code change | yes | yes (probability) | no | no | yes (node weight) | yes (static) |
 | FA-4 | Route only to nodes that offer the model | yes | static list | partial | yes | yes | partial |
 | FA-5 | Capacity cap + spill to the node with most headroom | yes | 429, no queue | yes (load-based) | partial | yes | partial |
 | FA-6 | Thread detection that survives compression | yes | pin, fragile | yes | yes | no | hash only |
@@ -312,8 +324,9 @@ alone gives 3:2 only in expectation; with five new threads you get 3:2 or 4:1.
 - **No competitor was benchmarked here.** The comparison is on documented mechanism and source code,
   plus one measured case (Olla, 14.11.2026). Latency, throughput and overhead of LiteLLM, SMG, LocalAI
   or Kong against these Macs are **not** measured by us.
-- **Stars and licences drift.** All values were read from the GitHub API on Nov 20th, 2026 and are
-  re-checkable; the audit trail is [`comparisons/factcheck.md`](comparisons/factcheck.md), which lists
+- **Stars and licences drift.** All values were read from the GitHub API on Nov 20th, 2026 and the
+  changed ones re-read on Dec 21st, 2026; they are re-checkable; the audit trail is
+  [`comparisons/factcheck.md`](comparisons/factcheck.md), which lists
   40 verified claims and the corrections applied after the first draft (10 items, including two that
   weakened our own argument).
 - **RIPPLE's own headline numbers are partly unmeasured.** TTFB overhead (NFA-1) and RSS (NFA-2) have
@@ -321,7 +334,8 @@ alone gives 3:2 only in expectation; with five new threads you get 3:2 or 4:1.
   is stub-tested, not run live. A restart drops all thread bindings. These are stated here because a
   comparison that hides them is not worth publishing — see
   [`comparisons/baseline.md`](comparisons/baseline.md) §6.
-- **The commercial prices are list prices** read on Nov 20th, 2026, not quotes, and the
+- **The commercial prices are list prices** read on Nov 20th, 2026 and re-read on Dec 21st, 2026,
+  not quotes, and the
   rent-vs-build break-even rests on stated assumptions (hardware price, 36 months, 37.0 ct/kWh).
 - **Coverage is bounded.** 435 repositories were screened with 24 GitHub queries; a project that does
   not describe itself with the vocabulary of routing, proxying or load balancing would have been
@@ -339,6 +353,16 @@ alone gives 3:2 only in expectation; with five new threads you get 3:2 or 4:1.
 - [`olla-evaluation.md`](olla-evaluation.md) — the one competitor measured against these two nodes (14.11.2026)
 - [`requirements.md`](requirements.md) §13 — the original make-or-buy check and what was adopted from `vllm-project/router`
 
-All sources were accessed on Nov 20th, 2026. This document is MIT, like the project. If you find a
+**Sources added in the Dec 21st, 2026 refresh** (all read 2026-12-21):
+
+- LiteLLM: [repository API](https://api.github.com/repos/BerriAI/litellm), [releases](https://github.com/BerriAI/litellm/releases), [#48994](https://github.com/BerriAI/litellm/issues/48994), [#53513](https://github.com/BerriAI/litellm/issues/53513)
+- Olla: [repository API](https://api.github.com/repos/thushan/olla), [v0.2.0](https://github.com/thushan/olla/releases/tag/v0.2.0)
+- SMG: [repository API](https://api.github.com/repos/smg-project/smg)
+- vllm-project/router: [repository API](https://api.github.com/repos/vllm-project/router), [v0.1.18.1 CLI reference](https://github.com/vllm-project/router/blob/v0.1.18.1/docs/cli_reference.md)
+- LocalAI: [repository API](https://api.github.com/repos/mudler/LocalAI), [v5.3.0](https://github.com/mudler/LocalAI/releases/tag/v5.3.0), [v5.1.0](https://github.com/mudler/LocalAI/releases/tag/v5.1.0), [distributed mode](https://localai.io/docs/administration/distributed-mode/), [P2P/federated inference](https://localai.io/docs/administration/p2p-federated-inference/)
+- exo: [repository API](https://api.github.com/repos/exo-explore/exo)
+- Commercial: [Portkey load balancing](https://portkey.ai/docs/product/ai-gateway/load-balancing), [Cloudflare AI Gateway pricing](https://developers.cloudflare.com/ai-gateway/reference/pricing/), [Cloudflare Observability pricing](https://developers.cloudflare.com/observability/pricing/), [Cloudflare dynamic routes](https://developers.cloudflare.com/ai-gateway/features/routing/dynamic-routing/), [Cloudflare changelog](https://developers.cloudflare.com/ai-gateway/changelog/), [Kong load balancing](https://developer.konghq.com/ai-gateway/load-balancing/), [Databricks traffic splitting](https://docs.databricks.com/aws/en/ai-gateway/configure-traffic-splitting), [Databricks cost FAQ](https://answers.databricks.com/much-does-it-cost-build-operate-custom-ai), [Databricks Unity Gateway](https://www.databricks.com/product/artificial-intelligence/unity-gateway), [Azure APIM pricing](https://azure.microsoft.com/en-us/pricing/details/api-management/), [Azure retail prices API](https://prices.azure.com/api/retail/prices), [Azure AI Gateway GA](https://techcommunity.microsoft.com/blog/integrationsonazureblog/azure-ai-gateway-is-now-generally-available-ship-faster-stay-in-control/4572644), [OpenRouter prompt caching](https://openrouter.ai/docs/guides/best-practices/prompt-caching), [Foundry model router](https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/model-router)
+
+All sources were accessed on Nov 20th, 2026; statements refreshed on Dec 21st, 2026 were re-read from primary sources on that date (the Nov 20 screening was not repeated). This document is MIT, like the project. If you find a
 tool that satisfies properties 1-5 of §4, open an issue — the honest outcome of a comparison is a
 better link in this file.

@@ -100,10 +100,13 @@ work at all without TB.
   operator-initiated replication job of the FA-22 third amendment: one model, one
   target, behind a confirmation dialog (`docs/replication.md`). Nothing is copied
   because a model is missing somewhere — only because an operator asked for it.
-- **NZ-4** No change to oMLX itself, no patches in the app bundle. A calibration
-  load is an API call to oMLX (`POST /v1/models/{id}/load`), not a change to it:
-  operator-initiated, admin-key protected, and the only write the balancer ever
-  makes (see the FA-22 amendment and `docs/loading-state.md` §6.1).
+- **NZ-4** No change to oMLX itself, no patches in the app bundle. The three
+  loads the balancer ever makes are API calls to oMLX, not changes to it, all
+  operator-initiated and admin-key protected: a calibration
+  (`POST /v1/models/{id}/load`), the preload of a locked or pinned model as soon
+  as its node is healthy (`docs/manual-en.md` §1, issue #119), and the reload
+  after a replication job (see the FA-22 amendment and `docs/loading-state.md`
+  §6.1).
   **RIPPLE does not change oMLX, but it may place model files for the operator —
   never on its own, never as part of routing.** That is the replication job
   (FA-22 third amendment, `docs/replication.md`): it writes a model directory onto
@@ -125,6 +128,13 @@ work at all without TB.
   prefix cache, no memory to protect. They come into play exclusively via
   explicit policy (allow-list, overflow threshold, cost budget),
   **off** by default, and never as a silent fallback.
+- **NZ-9** **No automatic weight controller (`weight: auto`).** The share of new
+  threads is the operator's `weight` or the measured `tg` target share of the
+  `load_keys`; RIPPLE does not derive weights from the curves to equalise
+  per-thread decode time. The second opinion on #146 (comment 5110) showed that
+  the equal-time fixed point ignores TTFT, moves with N, and would fight the
+  `load_keys` estimator and the migration's throughput criterion; the split
+  line (#331) shows the deviation, the operator decides.
 
 ## 5. Actors and interfaces
 
@@ -1221,7 +1231,7 @@ its capabilities.
 | R-3 | **Cold node costs 70 s** | FA-12 (residency) — placement prefers a resident node; FA-16 (warmup) is not implemented |
 | R-4 | **Prefix cache vs. distribution** — every redirect costs prefill | affinity (FA-6), spillover only under real saturation |
 | R-5 | The M5 additionally serves its own agent session; a spillover to the M5 can slow down that session | `max_inflight` of the M5 conservative (initial value 3) |
-| R-6 | Memory guard/eviction on both nodes can evict models | FA-18: the balancer forecasts the eviction itself and locks the node instead of provoking it; the balancer issues no load command, but a request it places on a cold node makes oMLX load (and, at stage 4, evict) — which is why FA-18 forecasts it |
+| R-6 | Memory guard/eviction on both nodes can evict models | FA-18: the balancer forecasts the eviction itself and locks the node instead of provoking it; placement commands no load, but a request it places on a cold node makes oMLX load (and, at stage 4, evict) — which is why FA-18 forecasts it |
 | R-7 | Balancer as SPOF | RB-1/RB-2, emergency operation documented |
 | R-8 | **Open:** should the balancer run on the M5 or on a third host? | Proposal: M5, since it is the entry point anyway; direct access in case of failure |
 | R-9 | **Headcount is not load.** The deficit rule counts threads, not work: a thread with 200 k context costs a multiple of a 5 k thread. With 3 large threads on the M5 and 2 small ones on the M3 the real load is not 3:2 | (a) `spill_threshold`/`max_inflight` bound the imbalance; (b) AS-6 measures the real tok/s; (c) **option:** weighting the thread slots by estimated prompt size (`thread_cost_mode: tokens`), as an extension after M3 |

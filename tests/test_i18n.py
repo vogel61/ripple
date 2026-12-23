@@ -246,6 +246,32 @@ def test_every_catalog_has_the_resident_size_ids(en, de):
     assert de["tip.size_uncertain"] != en["tip.size_uncertain"]
 
 
+def test_every_catalog_has_the_split_ids(en, de):
+    """Issue #331: the honest split line — label, the per-host sentence, the
+    four source words and the tooltip.
+
+    All 16 catalogs carry the seven ids; the fourteen untranslated ones carry
+    the English sentence until the translation wave, and German is real German
+    for the label, the sentence, the source words and the tooltip. The
+    placeholders of `dist.split_host` are checked by the parity walk above.
+    """
+    paths = sorted(I18N.glob("*.json"))
+    assert len(paths) == 16, [p.name for p in paths]
+    ids = ("dist.split", "dist.split_host", "dist.split_src_estimated",
+           "dist.split_src_calibration", "dist.split_src_operator",
+           "dist.split_src_weight", "tip.split")
+    for path in paths:
+        catalog = json.loads(path.read_text(encoding="utf-8"))
+        for key in ids:
+            assert key in catalog, (path.name, key)
+            assert catalog[key].strip(), (path.name, key)
+        if path.stem not in ("en", "de"):
+            for key in ids:
+                assert catalog[key] == en[key], (path.name, key)
+    for key in ids:
+        assert de[key] != en[key], key
+
+
 def test_the_german_catalog_is_not_a_copy_of_the_english_one(en, de):
     """A translation pass that copied the English would pass every parity test.
 

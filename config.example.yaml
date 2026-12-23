@@ -219,7 +219,7 @@ placement:
     prompt_tokens: 512         # fixed sizes, so two runs are comparable
     max_tokens: 128
 
-# Client authentication (FA-23). Off = every request is accepted, as before.
+# Client authentication. Off = every request is accepted, as before.
 auth:
   enabled: true
   keys_file: ~/.ripple/keys.yaml   # YAML, mode 0600, never in the repo

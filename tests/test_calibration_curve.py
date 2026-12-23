@@ -360,6 +360,7 @@ async def test_a_cancelled_run_leaves_the_file_unchanged(stub_factory,
     assert (await _get(harness))["curve"] == {
         "small": {"1": {"rate": 42.0, "samples": 3,
                         "measured_at": seeded.measured_at,
+                        "last_sample_at": seeded.last_sample_at,
                         "source": "calibration"}}}
     # The node is back in service: the maintenance window was the job's own.
     assert harness.host("A").maintenance is None

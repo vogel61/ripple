@@ -283,6 +283,20 @@ always answers, and the answer says how it was obtained.
   and one busy tick averages 1.5 — an artefact of the bucket width, not a concurrency
   level the node ever ran at). A level exists once **at least 3 clean buckets** agree
   on it: one bucket is an anecdote, and the optimizer must not divide by an anecdote.
+- **The per-request sample channel (#332).** Beside the 5 s buckets, every completed
+  request files one `(n_during_decode, rate)` sample: `rate` is
+  `completion_tokens / generation_duration` from oMLX's usage, and `n_during_decode`
+  is the mean number of in-flight `tg` streams over **that request's** decode interval
+  — the time integral of the tg count (plus the `pp` requests past their prefill
+  estimate, the non-streaming promotion of #211) divided by the interval's length. A
+  streamed request marks the interval at its first token; a non-streamed one uses
+  `generation_duration`, else its prefill deadline. The mean is rounded to the integer
+  level the curve is keyed by (at least 1: a request that decoded is itself one
+  stream). These samples are the curve's primary source — `curve()` and the flush
+  read them first, and the ring's EMA buckets are only the fallback for a level no
+  request sample covers. That is what keeps a still-fresh `n = 1` EMA from being
+  filed under `n = 6` after a concurrency jump, and why one completed request is
+  already a measurement at its own level (no three buckets needed).
 - **How long that takes.** Three 5-second buckets at the same concurrency — about 15
   seconds of decode per node and model **per level**. A level the fleet never ran is
   simply absent from the measurement, and that is all it is: the lookup fills it
@@ -291,17 +305,23 @@ always answers, and the answer says how it was obtained.
   can price is also written to `~/.ripple/curve.json` (`placement.curve_file`), keyed
   node → model → level — the node key is its verified `node_id` where it has one, its
   configured name otherwise — with one point per level: `rate`, `samples`,
-  `measured_at` and `source` (`live` for a point the ring produced, `calibration` for
-  one a sweep did). `HostRuntime.curve(model)` merges the two: the live ring wins per
-  level, the file fills the levels the ring has none for, and the decision reads the
-  merge unchanged. A level still needs its three clean buckets *in the ring*; a level
-  only the file knows needs none, because it was measured once already. Live traffic
-  keeps the stored points current — the mean over the window and its sample count, at
-  most once a minute per node and model — so the file ages with the machine instead of
-  freezing at the day it was written. The write is atomic and `0600`; a missing file
-  is an empty curve, and a corrupt one is refused with a sentence and left exactly as
-  it was found. Since #218 the file is a **cold-start seed and the history** of what
-  was measured, not a condition for moving a thread.
+  `measured_at`, `last_sample_at` and `source` (`live` for a point the ring produced,
+  `calibration` for one a sweep did). `HostRuntime.curve(model)` merges the two: the
+  live ring wins per level, the file fills the levels the ring has none for, and the
+  decision reads the merge unchanged. A level still needs its three clean buckets *in
+  the ring*; a level only the file knows needs none, because it was measured once
+  already. Live traffic keeps the stored points current — the mean over the window and
+  its sample count, at most once a minute per node and model — so the file ages with
+  the machine instead of freezing at the day it was written. Since #330 the flush is
+  **incremental**: it submits only the 5 s buckets that arrived since the last flush
+  (the same bucket is never counted twice), and a live level's mean is a **bounded
+  rolling window** of at most `SAMPLE_CAP` (720) buckets instead of an average over all
+  samples ever. `measured_at` is the moment the store wrote the point; `last_sample_at`
+  is the newest sample window behind it — the two differ when a stable level is left
+  alone. The write is atomic and `0600`; a missing file is an empty curve, and a corrupt
+  one is refused with a sentence and left exactly as it was found. Since #218 the file
+  is a **cold-start seed and the history** of what was measured, not a condition for
+  moving a thread.
 - **A sweep can produce it, and it is optional.** The decode half of a calibration
   (§6.3, `what=curve`) streams a fixed prompt at `n = 1 … placement.curve.levels` and
   stores `source: calibration` points. That is the answer for a level the fleet does
@@ -309,18 +329,20 @@ always answers, and the answer says how it was obtained.
   and it is what turns an interpolated price into a measured one. Nothing requires it:
   the lookup below answers with or without it.
 - **Nothing is missing: the total curve.** The table is no longer read level by level.
-  Aggregate throughput `T(k) = k · rate(k)` is first made non-decreasing — a running
-  maximum — because a measurement cannot show a fleet producing fewer tokens per
-  second because one more stream joined, so a dip is noise and is repaired upward. The
-  operator's own M3 reads 47, 67, 47, 53 tok/s aggregate for `k = 1 … 4`, which is
-  noise around a flat line; the running maximum turns it into 47, 67, 67, 67. Between
-  two measured levels `T` is interpolated linearly. Above the highest measured level
-  it is held constant — bandwidth-bound decode saturates — so `rate(k) =
-  T(k_max)/k`; below the lowest it is clamped to `rate(k_min)`. Every lookup therefore
-  returns a number, and the number says what it is: **measured**, **interpolated**,
-  **saturated** or **clamped**. Before #218 a level nobody had measured at exactly the
-  stream count a move would be priced at made the move unevaluable (`no_curve`), which
-  on a working fleet meant never.
+  Aggregate throughput `T(k) = k · rate(k)` is first made non-decreasing by
+  **sample-weighted PAV** (pool adjacent violators, #330): a measurement cannot show a
+  fleet producing fewer tokens per second because one more stream joined, so a dip is
+  noise — but where the old running maximum let one upward outlier lift every higher
+  level for ever, PAV pools a violating block into its weighted mean, weighted by the
+  samples behind each level. The operator's own M3 reads 47, 67, 47, 53 tok/s aggregate
+  for `k = 1 … 4`, which PAV repairs to 47, 56, 56, 56; a single high reading backed by
+  a few buckets no longer drags level 8. Between two measured levels `T` is interpolated
+  linearly. Above the highest measured level it is held constant — bandwidth-bound
+  decode saturates — so `rate(k) = T(k_max)/k`; below the lowest it is clamped to
+  `rate(k_min)`. Every lookup therefore returns a number, and the number says what it
+  is: **measured**, **interpolated**, **saturated** or **clamped**. Before #218 a level
+  nobody had measured at exactly the stream count a move would be priced at made the
+  move unevaluable (`no_curve`), which on a working fleet meant never.
 - **Effective concurrency.** A move is priced at the streams that are **running**, not
   the threads that are bound: `max(inflight, ceil(weighted_slots), 1)`. Seven bound
   conversations of which two are streaming price a move at `n = 2`. The consequence is
@@ -498,6 +520,11 @@ repaid by the conversation that is still there.
 - **It does not make a single request faster.** It changes who shares a machine. If one
   node is slow for a reason that is not concurrency — a cold model, a busy disk, a WAN
   link — no placement decision fixes it.
+- **A prompt no node has room to prefill.** A prompt whose prefill would push a node
+  past its admission target is not placed there: oMLX's own prefill guard would evict a
+  resident model to find the transient, a locked one included (§6.2). The request is
+  refused with 503 `prefill_headroom` (§5.4) when no node has the headroom — moving the
+  thread would only move the same prefill to another node.
 
 ## 5. The dashboard
 
@@ -1413,7 +1440,7 @@ status, and the oldest and the newest of them, in that order.
 
 The reason is a token and the chip carries it unchanged; the tooltip repeats the
 same sentence from the page's catalog (`reason.<token>`). The table names the
-thirty-three tokens that can stand in that column, in the order an operator meets
+thirty-four tokens that can stand in that column, in the order an operator meets
 them: why the request is here, why a thread moved or did not, why it failed, why
 it landed on the second-best node. Every one of them has a catalog entry in all
 sixteen languages; a catalog that has not been translated yet carries the English
@@ -1449,6 +1476,7 @@ sentence, so the chip always has a tooltip.
 | `resident` | The model was already loaded on this node. |
 | `conflict` | No node could take the request without evicting a running thread. |
 | `model_locked` | A model the operator locked would have been evicted; the request was refused with 503 instead. |
+| `prefill_headroom` | The prompt's prefill needs more headroom than any node has left: oMLX would have evicted a resident model to find it, so the request was refused with 503 instead. |
 | `model_pinned` | Only this node offers the model, so the request had to land here. Not the same as a *locked* model — a locked model produces a 503 `model_locked`, not this token. |
 | `degraded_host` | The preferred node was degraded; the request went to the healthy one. |
 | `model_disabled` | The operator switched the model off on every node that offers it; the request was refused. |
@@ -1824,6 +1852,43 @@ locked is the drain pattern — stop sending new threads, keep the model warm �
 it is a legitimate combination, not a contradiction. Which of the four statements
 you are changing, and what each combination does, is in `docs/model-policy.md`.
 
+**The prefill guard — the one eviction the lock cannot stop (#327).** The lock is
+a veto on RIPPLE's unloads and placement; it is not a veto on oMLX's own prefill
+guard. Measured 2026-12-10 on alpha: a 213,270-token prompt needed 13.97 GB of
+reserve (`predicted`), the node sat at 446.48 GB (`current`) of a 459.84 GB
+`target`, and oMLX evicted the RIPPLE-locked DeepSeek to find the room; the model
+came back 79.7 s later. RIPPLE therefore forecasts the prefill before it
+dispatches: `headroom = target − Σ resident_size(loaded engines)` against
+`reserve = prompt_tokens × 70,335 B` — the 13.97 GiB / 213,270 tokens the incident
+measured. A host with `headroom < reserve` is out of the candidate set for that
+request (oMLX would have to evict a resident model, a locked one included), the
+request goes to a host with room, and only when no host has room is it refused
+with 503 and the reason `prefill_headroom` (§5.4). A 200 k prompt stays
+legitimate: it is refused only when no node can take it without an eviction. A
+thread already bound to such a host is not moved onto a cold node for it: it goes
+to a host that holds the model with room, else the same 503. Where the node does
+not report the inputs (`guard_enabled: false`, no ceiling) there is no forecast
+and nothing changes. The forecast is the same arithmetic as FA-18's, applied to
+the prompt instead of to a load; the docstring of `placement.prefill_headroom()`
+carries the details.
+
+**What the numbers are — and are not.** `target` is RIPPLE's admission line
+(`hard_threshold × ceiling_bytes`). oMLX's own prefill peak target is
+`min(scheduler ceiling × tier headroom, abort cap)` — `0.97 × (ceiling −
+hot-cache reservation)` on the `aggressive` tier — and neither the tier's factor
+nor the hot-cache reservation is published by any endpoint. On alpha the two
+lines sit 0.5 GB apart in 460 (`0.95 ×` today's 519.24 GB ceiling = 459.36
+against the 459.84 the log printed), so the admission target is the observable
+equivalent. `reserve`
+is linear in the prompt because that is the only form the node's numbers support:
+oMLX's own predictor prices `per_token × chunk`
+(`Scheduler._predicted_chunk_transient`), with a model-specific `per_token`
+(static profile or measured EWMA) and the chunk capped at `prefill_step_size`,
+and no endpoint publishes either. The linear reserve reproduces the measured
+incident; for prompts shorter than the one measured it is a lower bound, so a
+node with only a few GB of headroom can still be surprised by a medium prompt.
+Re-measure the constant when the fleet's models change.
+
 ### 6.3 Calibration — measure what a node can do
 
 **What it does.** Loads the node's own models one after another and times how long
@@ -2133,6 +2198,31 @@ distributed model is refused with `cluster: <model> runs as a deployment over 2
 machines; RIPPLE cannot load it`, because activation is oMLX's and a request is
 not a way to start a deployment.
 
+### 6.8 The split line — what the fleet is actually splitting by
+
+The fleet block of the dashboard carries one line for the **dominant model** —
+the one holding the most bound threads (`/healthz → threads.split.model`,
+`n_active`) — with the numbers of the split per node, all read from
+`threads.split` and none of them recomputed on the page. Four are shares: the
+**active target share** (`target.share`, `Config.target_share(host, "tg",
+model)`, the per-model decode share placement binds to — not a 60:40 slogan)
+with its **source** (`target.source` from `threads.load_keys.source`: the
+model's own rate first, then the node's, marked `estimated`, `calibration` or
+`operator`, and `weight` when this host has no rate and the number is the
+weight quotient), the **static weight share** (`weight / total_weight` over the
+enabled hosts), the **actual share** of bound slots for this model
+(`threads.model_share`), and the **24 h work** per node
+(`completion_tokens`, `generation_seconds` from `host_stats.snapshot("24h")`).
+Two are live: the per-thread decode rate (`hosts[].metrics[<model>].tg_tps`,
+the EMA of completed requests, `null` once its `measured_at` is older than
+60 s — the age is `tg_age_s`) and the **warm TTFT**
+(`threads.warm_pp.<model>.<host>.ttft_s`, the median of the minutes whose
+prompt came from the prefix cache). A number that is absent is `null` and
+renders `—`, never `0`; no rate is derived from the 24 h sums. There is
+deliberately **no equal-time ratio**: it would mix bound threads with
+in-flight streams, ignore the time to first token, and rest on curves that are
+not trustworthy today (#330).
+
 ## 7. Using RIPPLE as a client
 
 ### 7.1 The OpenAI-compatible surface
@@ -2260,6 +2350,115 @@ request_start model=<model> host=<host> prompt_tokens=<n> max_tokens=<m> key=<ke
 
 `agent` is the first 40 characters of the client's `User-Agent`. Smaller
 requests write no `request_start` line.
+
+### 7.5 Putting LiteLLM in front
+
+**What it is for.** If keys, spend attribution or provider breadth become
+requirements, LiteLLM is the gateway for them — and RIPPLE stays the placement
+layer behind it. The division only works when RIPPLE is the **one** deployment
+LiteLLM sees: LiteLLM then has nothing to choose between, and its request-level
+routing cannot move a thread. [`comparisons/litellm.md`](comparisons/litellm.md)
+§9 says why; this section is the configuration that was run, and what it did.
+
+**The config.** LiteLLM 1.115.0, started with
+`litellm --config litellm.yaml --port 4000`:
+
+```yaml
+model_list:
+- model_name: DeepSeek-V4.1-Flash-1017-oQ4e-mtp        # what the client asks for
+  litellm_params:
+    model: openai/DeepSeek-V4.1-Flash-1017-oQ4e-mtp   # `openai/` = OpenAI-compatible
+    api_base: http://127.0.0.1:8010/v1
+    api_key: os.environ/RIPPLE_KEY                    # a RIPPLE client key
+- model_name: Qwen3-Coder-Next-oQ4e
+  litellm_params:
+    model: openai/Qwen3-Coder-Next-oQ4e
+    api_base: http://127.0.0.1:8010/v1
+    api_key: os.environ/RIPPLE_KEY
+
+router_settings:
+  timeout: 600              # one attempt, seconds
+  stream_timeout: 600       # one read on a live stream, seconds
+  disable_cooldowns: true   # a RIPPLE 503 is a placement answer, not a dead node
+  num_retries: 0            # RIPPLE retries the other node itself
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  background_health_checks: false
+  forward_client_headers_to_llm_api: true
+```
+
+One `model_list` entry per model RIPPLE serves, one deployment, always the same
+`api_base`. Do not add a second entry "for failover": two deployments for one
+model give LiteLLM a choice, and that choice is what this arrangement exists to
+take away. Both variables must be in the environment: `RIPPLE_KEY` holds a
+RIPPLE client key, `LITELLM_MASTER_KEY` the key LiteLLM requires from its own
+clients — the client never sees the RIPPLE key.
+
+**Timeout.** `router_settings.timeout` bounds one attempt, `stream_timeout` one
+read on a stream; left out, LiteLLM uses `litellm_settings.request_timeout`,
+6000 s. A cold load of a 400 GB model takes minutes, so 600 s is the floor here,
+and the value in force rides on every response as `x-litellm-timeout` — measured
+`600.0` with this config, `6000.0` without it.
+
+**Cooldowns.** LiteLLM cools a deployment down on any 5xx. RIPPLE's 503 for
+`conflict`, `model_locked`, `no_candidate` or `no_healthy_host` is a placement
+verdict — the next request may be fine — and the operator wants RIPPLE asked
+again, not LiteLLM deciding. `disable_cooldowns: true` switches the cooldown off
+entirely; `allowed_fails` (default 3) and `cooldown_time` (default 5 s) are the
+two-sided alternative if a cooldown is wanted. With a single deployment a
+cooldown has nothing to route around: in the measured run every later request
+still reached RIPPLE.
+
+**Health checks.** `background_health_checks` is off by default and stays off
+here. Turned on, every cycle sends a real completion (`max_tokens: 16`) to every
+model; RIPPLE treats it as ephemeral, but it can cold-load a model — the cost
+the comparison flags. If they are wanted, `health_check_interval` belongs in
+`general_settings` (LiteLLM refuses it under `router_settings` with a
+`ValueError` at start-up), and 3600 is a saner interval than 300 on a fleet of
+resident models.
+
+**Session header.** `forward_client_headers_to_llm_api: true` lets `X-Session-Id`
+through: LiteLLM forwards the client's `x-*` headers and replaces
+`Authorization` with the deployment key. Without it every conversation arrives
+as a fingerprint thread (§7.2) — still sticky, but an agent that sets its own id
+loses it.
+
+**Retries.** `num_retries: 0` is the fifth knob and the easy one to miss:
+LiteLLM's default is 2, and with it one client request became three RIPPLE
+requests in the measured run. RIPPLE's own `proxy.retry_other_node` already
+retries the other node before the first byte, so LiteLLM's retry only multiplies
+the work — and against a `conflict` it can never help.
+
+**What the measured run showed.** 23.12.2026, LiteLLM 1.115.0, RIPPLE at
+`427aa95`, two stub oMLX nodes behind a throwaway RIPPLE on `:8011`, the config
+above:
+
+- **(a)** One chat completion with `X-Session-Id: rig-session-1` answered `200`
+  in 0.12 s; RIPPLE's `/stats` showed `requests_total: 1`, `threads_new: 1` and
+  the thread `sid:rig-session-1` on host `A` with `source: header`. A streamed
+  request behaved the same way: `200`, four SSE chunks and `[DONE]`, thread
+  `sid:rig-stream-1` on `A`.
+- RIPPLE's headers reach the client, prefixed:
+  `llm_provider-x-ripple-host: A`, `llm_provider-x-ripple-reason: new_thread`,
+  `llm_provider-x-ripple-thread: sid:rig-session-1`, next to
+  `x-litellm-model-name: openai/…` and `x-litellm-attempted-retries: 0`.
+- **(b)** A request RIPPLE refused (`503 conflict`: a pinned model would have
+  been evicted) came back from LiteLLM as **503** in 0.08 s, with RIPPLE's
+  reason inside LiteLLM's envelope: `"type":"internal_server_error"`,
+  `"code":"503"`, `"provider_specific_fields":{"reason":"conflict"}`, and the
+  message `litellm.ServiceUnavailableError: … no host can take
+  'Qwen3-Coder-Next-oQ4e' without evicting a running thread …`. RIPPLE saw
+  exactly one request, and the next client request 23 ms later reached RIPPLE
+  again — no cooldown. With LiteLLM's defaults (no `router_settings`) the same
+  call took 4.2–5.0 s and reached RIPPLE **three** times (default
+  `num_retries: 2`).
+- **(c)** `X-Session-Id` arrives: the thread is `sid:…` with `source: header`.
+  The same request without the header opened a fingerprint thread
+  (`source: new`).
+
+Not exercised in that run: a stream that outlives `stream_timeout`, and
+`background_health_checks: true`.
 
 ## 8. Troubleshooting
 
@@ -3066,34 +3265,41 @@ skips it.
 next to a loaded model blinks for.
 
 **Capacity (Σ tok/s).** The **capacity of the cluster for this model** in the
-load block's model table: the sum of the per-node `tok/s now` of the hosts that
-offer it — `hosts[].series[].total` in the current 5 s bucket, the same number
-the distribution block prints (n · per-thread). It is what the fleet delivers
-for this model in parallel, not the sum of the per-node decode EMA (`tg_tps`,
-one stream per node) and not what one stream averaged across all nodes and all
-concurrency. A host without a sample in that bucket is unknown, not 0, and does
-not enter the sum; a node with n = 0 contributes 0.0; a model no host has
-measured reads `—`, and so does the total row, because capacity is a property of
-one model and two models share the same machines. The rate the period actually
-delivered — `Σ completion_tokens / Σ generation_seconds`, and `—` below 30 s of
-generation — sits in the cell's tooltip beside the capacity, with the sample it
-was taken from: what the cluster can do and what it did are two numbers, and the
-distance between them is the explanation, not an error. It is not the **Node
-total** (a node's aggregate throughput in one 5 s bucket); it is the sum of the
-per-model rates the distribution block prints per node, which carry `now`
-because they are the newest bucket.
+load block's model table: the sum of the per-node `tok/s now` of the hosts
+that offer it — `hosts[].series[].total` in the current 5 s bucket, the same
+number the distribution block prints (n · per-thread). It is what the fleet
+delivers for this model in parallel, not the sum of the per-node decode EMA
+(`tg_tps`, one stream per node) and not what one stream averaged across all
+nodes and all concurrency. A host without a sample in that bucket is unknown,
+not 0, and does not enter the sum; a node with n = 0 contributes 0.0; a model
+no host has measured reads `—`, and so does the total row, because capacity is
+a property of one model and two models share the same machines. The rate the
+period actually delivered — `Σ completion_tokens / Σ generation_seconds`, and
+`—` below 30 s of generation — sits in the cell's tooltip beside the capacity,
+with the sample it was taken from: what the cluster can do and what it did are
+two numbers, and the distance between them is the explanation, not an error.
+It is not the **Node total** (a node's aggregate throughput in one 5 s
+bucket); it is the sum of the per-model rates the distribution block prints
+per node, which carry `now` because they are the newest bucket.
 
 **Ledger.** The per-node record of what each machine *did* since the last
 reset: idle, loading, prefill, mixed and decode as exclusive seconds, plus
-requests and tokens. The five states add up to `sampled_seconds` — the time
-the node was actually observed in that window, each ten-second tick charged to
-the state seen at its start — and that is the denominator of every percentage
-in the load rows: a state's share is its seconds divided by `sampled_seconds`,
-not by the window's wall clock (see **Window, since**). It lives in `/stats →
-host_stats` and `/healthz → load`, is persisted in
-`~/.ripple/host_stats.json`, and is the table *Load per host* — the first of
-the three in the **Loads (hosts, API, models)** section. It counts the node's
-work, not RIPPLE's decisions.
+requests and tokens. The per-`(host, model)` minute/hour buckets also carry
+`stream_seconds` (Σ n · dt from the probe tick), so `stream_seconds /
+sampled_seconds` is the mean number of streams in that slot — the denominator
+of the time-based split (issue #146). The five states add up to
+`sampled_seconds` — the time the node was actually observed in that window,
+each ten-second tick charged to the state seen at its start — and that is the
+denominator of every percentage in the load rows: a state's share is its
+seconds divided by `sampled_seconds`, not by the window's wall clock (see
+**Window, since**). Time a host spends in an operator-declared maintenance
+window is booked as `maintenance_seconds` instead of a state and counted in
+`sampled_seconds`, so the five states plus `maintenance_seconds` add up to
+`sampled_seconds`; a host that stops answering is charged nothing after its
+last answer (issue #330). It lives in `/stats → host_stats` and `/healthz →
+load`, is persisted in `~/.ripple/host_stats.json`, and is the table *Load per
+host* — the first of the three in the **Loads (hosts, API, models)** section.
+It counts the node's work, not RIPPLE's decisions.
 
 **Uptime.** The runtime of the RIPPLE process since its last start
 (`uptime_seconds`), printed in the footer and cleared only by a restart — not

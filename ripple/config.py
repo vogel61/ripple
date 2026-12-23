@@ -727,7 +727,7 @@ class ReplicationConfig:
 
 @dataclass
 class AuthConfig:
-    """Client authentication (FA-23).
+    """Client authentication.
 
     Off by default so the test suite and a fresh checkout behave as before; the
     live config turns it on. `admin_key` unlocks the key page; client keys come

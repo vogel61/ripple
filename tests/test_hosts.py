@@ -1309,11 +1309,14 @@ def test_a_stale_ema_is_held_and_never_a_measurement() -> None:
     assert entry["held"][-1] is False
 
 
-def test_a_stale_rate_cannot_become_a_curve_level(tmp_path) -> None:
-    """Three clean buckets of a stale EMA are not `rate_h(1)` — and never a file.
+def test_a_stale_ema_is_held_and_cannot_become_a_curve_level(tmp_path) -> None:
+    """The sample side refuses a stale rate; the read side no longer re-judges.
 
-    This is the failure from the issue: the ring held `(n = 1, rate = 25)` for
-    an hour, the level looked measured, and `curve.json` was written with it.
+    Issue #330: the read-time gate in `_ring_curve` was per model, not per
+    bucket, so 60 s without a completion wiped the whole 900 s ring and
+    `curve()` fell back to the store. The sample side already files a stale
+    EMA as `held`, and `SeriesRing.points()` leaves held buckets out — so a
+    stale EMA sampled into the ring is still never a level or a file point.
     """
     import time
 
@@ -1323,20 +1326,80 @@ def test_a_stale_rate_cannot_become_a_curve_level(tmp_path) -> None:
     clock = [1_000.0]
     h.monotonic = lambda: clock[0]
     base = time.time()
-    _seed(h, "qwen", {1: 25.0}, base=base)
     h.metrics["qwen"] = {"tg_tps": 25.0, "tg_samples": 9,
                          "measured_at": base - 3600}
-    h.phases["qwen"] = {"pp": 1}
+    h.phases["qwen"] = {"tg": 1}
 
-    # The ring still has the three buckets the fixture wrote, but the rate
-    # behind them is an hour old: not a level, live or persisted.
+    for tick in TICKS:
+        h._sample_series(now=base + tick)
+
+    # Every sampled bucket is held, so there is no measurement to price or file.
+    assert h.series_ring.points(95, now=base + 90) == []
     assert h.curve(model="qwen") == {}
     assert h.curve_levels("qwen") == []
-
-    h._sample_series(now=base)
-    h._sample_series(now=base + 1)
     assert h.curve_store.points("N", "qwen") == {}
-    assert not path.exists() or h.curve_store.points("N", "qwen") == {}
+
+
+def test_the_ring_survives_sixty_seconds_without_a_completion(tmp_path) -> None:
+    """Three clean buckets stay a measurement while the model's EMA ages.
+
+    This is the #330 failure: one minute without a completion dropped the
+    whole 900 s ring because the freshness gate looked at the model's current
+    `measured_at`, not at each bucket.
+    """
+    import time
+
+    path = tmp_path / "curve.json"
+    h = _bare_host()
+    h.curve_store = CurveStore(path)
+    base = time.time()
+    _seed(h, "qwen", {1: 77.4}, base=base)
+    h.metrics["qwen"] = {"tg_tps": 77.4, "tg_samples": 9,
+                         "measured_at": base - 3600}
+
+    assert h.curve(model="qwen") == {1.0: 77.4}
+    assert h.curve_levels("qwen") == [1]
+    # A tick 61 s later with no stream running adds only the idle bucket; the
+    # clean buckets from the ring are still the measurement they were.
+    h._sample_series(now=base + 61)
+    assert h.curve(model="qwen") == {1.0: 77.4}
+    assert h.curve_weights("qwen") == {1.0: float(CURVE_MIN_BUCKETS)}
+
+
+def test_the_flush_submits_each_bucket_once(tmp_path) -> None:
+    """An incremental flush: the ring is visible every minute, but only the
+    buckets that arrived since the last flush are filed.
+
+    Before #330 the whole 900 s ring was re-submitted each minute, so the same
+    5 s bucket was counted again and again (`samples=150,616`).
+    """
+    import time
+
+    h = _bare_host()
+    h.curve_store = CurveStore(tmp_path / "curve.json")
+    clock = [1_000.0]
+    h.monotonic = lambda: clock[0]
+    base = time.time() - 120
+    _seed(h, "qwen", {1: 77.4}, base=base)       # three clean buckets
+
+    h._flush_curve("qwen")
+    first = h.curve_store.points("N", "qwen")[1.0]
+    assert first.samples == CURVE_MIN_BUCKETS
+
+    # One more clean bucket a minute later: the ring still holds all four, but
+    # only the new one is submitted.
+    h.series_ring.add("qwen", 1.0, 80.0, now=base + 60)
+    clock[0] += CURVE_FLUSH_SECONDS
+    h._flush_curve("qwen")
+    again = h.curve_store.points("N", "qwen")[1.0]
+    assert again.samples == CURVE_MIN_BUCKETS + 1
+    assert again.rate == round((77.4 * 3 + 80.0) / 4, 1)
+    assert again.last_sample_at != first.last_sample_at
+
+    # No new bucket, no new sample — and the old ones are not re-counted.
+    clock[0] += CURVE_FLUSH_SECONDS
+    h._flush_curve("qwen")
+    assert h.curve_store.points("N", "qwen")[1.0].samples == CURVE_MIN_BUCKETS + 1
 
 
 def test_a_fresh_rate_is_still_sampled_and_still_priced() -> None:

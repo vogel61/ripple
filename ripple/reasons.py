@@ -73,6 +73,10 @@ ROUTING_REASONS: tuple[tuple[str, str], ...] = (
     ("model_locked",
      "A model the operator locked would have been evicted; the request was "
      "refused instead."),
+    ("prefill_headroom",
+     "The prompt's prefill needs more headroom than any node has left: oMLX "
+     "would have evicted a resident model to find it, so the request was "
+     "refused instead."),
     ("model_pinned",
      "The model is pinned on this node and must not be evicted."),
     ("degraded_host",

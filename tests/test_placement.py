@@ -26,6 +26,8 @@ from __future__ import annotations
 import time
 from collections import Counter
 
+import pytest
+
 from ripple.backends import ModelInfo
 from ripple.config import (AffinityConfig, Config, HostConfig, MigrateConfig,
                            PlacementConfig, RebindConfig)
@@ -398,24 +400,49 @@ def test_delta_total_is_none_only_when_a_curve_is_empty() -> None:
 M3_BETA = {1.0: 47.0, 2.0: 33.7, 3.0: 15.8, 4.0: 13.3}
 
 
-def rate_at(curve: dict[float, float], k: int) -> float:
+def rate_at(curve: dict[float, float], k: int,
+            *, weights: dict[float, float] | None = None) -> float:
     """`_curve_rate`'s number, with the `None` case asserted away."""
-    rate, _provenance = _curve_rate(curve, k)
+    rate, _provenance = _curve_rate(curve, k, weights=weights)
     assert rate is not None
     return rate
 
 
 def test_the_isotonic_repair_fixes_the_measured_curve() -> None:
     """Throughput does not fall when a stream is added; where it does, the
-    measurement is wrong and the repair is the curve."""
+    measurement is wrong and sample-weighted PAV is the curve (issue #330)."""
     rates = [round(rate_at(M3_BETA, k), 1) for k in (1, 2, 3, 4)]
 
-    assert rates == [47.0, 33.7, 22.5, 16.9]
+    assert rates == [47.0, 28.0, 18.7, 14.0]
     # The aggregate is non-decreasing after the repair — the property, not the
     # arithmetic, is what the decision relies on.
     totals = [round(rate_at(M3_BETA, k) * k, 1) for k in (1, 2, 3, 4)]
-    assert totals == [47.0, 67.4, 67.4, 67.4]
+    assert totals == [47.0, 56.0, 56.0, 56.0]
     assert totals == sorted(totals)
+
+
+def test_pav_repairs_an_upward_outlier_without_dragging_higher_levels() -> None:
+    """One high reading at level 6 must not inflate every higher level.
+
+    The old running maximum turned `M5 r(6)=33.0` into a floor: level 7 and 8
+    were priced at `T(6)/k` for ever. Sample-weighted PAV pools the outlier
+    with its neighbours; because it is backed by only 3 buckets against 100
+    for the others, level 8 keeps its own total.
+    """
+    curve = {1.0: 60.0, 2.0: 50.0, 3.0: 40.0, 4.0: 30.0,
+             5.0: 25.0, 6.0: 33.0, 7.0: 21.0, 8.0: 19.0}
+    weights = {1.0: 100, 2.0: 100, 3.0: 100, 4.0: 100,
+               5.0: 100, 6.0: 3, 7.0: 100, 8.0: 100}
+    rates = [_curve_rate(curve, k, weights=weights)[0] for k in range(1, 9)]
+    assert all(rate is not None for rate in rates)
+    totals = [round(rate * k, 1) for rate, k in zip(rates, range(1, 9))]
+
+    assert totals == sorted(totals), "PAV must leave the aggregate monotone"
+    # Level 6 is pooled with level 7 (198·3 + 147·100) / 103 = 148.5; level 8
+    # stays at its own 152.0 instead of being dragged to 198 by the outlier.
+    assert totals[5] == totals[6] == pytest.approx(148.5, abs=0.1)
+    assert totals[7] == pytest.approx(152.0, abs=0.1)
+    assert rate_at(curve, 8, weights=weights) == pytest.approx(19.0, abs=0.01)
 
 
 def test_above_the_highest_level_the_total_is_held() -> None:
@@ -423,7 +450,7 @@ def test_above_the_highest_level_the_total_is_held() -> None:
     rate, provenance = _curve_rate(M3_BETA, 8)
 
     assert provenance == "saturated"
-    assert round(rate_at(M3_BETA, 8), 3) == round(67.4 / 8, 3)
+    assert round(rate_at(M3_BETA, 8), 3) == round(56.0 / 8, 3)
 
 
 def test_below_the_lowest_level_the_rate_is_clamped() -> None:

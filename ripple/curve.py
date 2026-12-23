@@ -47,10 +47,21 @@ SAVE_MIN_INTERVAL = 5.0
 SOURCE_LIVE = "live"
 SOURCE_CALIBRATION = "calibration"
 
+#: How many 5 s buckets one live level's mean may stand on (issue #330). The
+#: ring holds one hour (720 buckets); a store that averaged over *all* samples
+#: ever would make yesterday's machine the price of today's move. Older samples
+#: fall out as new ones arrive — the store is a bounded rolling window, not a
+#: lifetime mean.
+SAMPLE_CAP = 720
 
-def _utc_stamp() -> str:
-    """`2026-12-05T10:00:00Z` — the shape the file documents."""
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+def _utc_stamp(moment: float | None = None) -> str:
+    """`2026-12-05T10:00:00Z` — the shape the file documents.
+
+    `moment` is a wall-clock epoch; the default is the moment of the call.
+    """
+    when = time.time() if moment is None else float(moment)
+    return datetime.fromtimestamp(when, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 @dataclass
@@ -58,21 +69,30 @@ class CurvePoint:
     """One `rate_h(n)`: the mean rate at one concurrency level.
 
     `samples` is how many measurements stand behind `rate` — clean 5 s buckets
-    for a live point, prompt sizes for a calibration run. It is what makes a
-    repeated measurement a weighted mean instead of "whatever came last".
+    for a live point, prompt sizes for a calibration run, bounded by
+    `SAMPLE_CAP` for a live level. It is what makes a repeated measurement a
+    weighted mean instead of "whatever came last".
     `source` says which of the two produced it, because they answer slightly
     different questions: `live` is the node under real traffic, `calibration` a
     controlled run, and a reader may want to prefer one.
+
+    `measured_at` is when the store last wrote the point; `last_sample_at` is
+    the newest sample window behind it (issue #330). The two are different
+    facts: a stable level is not rewritten every minute, and a write stamp
+    would claim a freshness the measurement does not have.
     """
 
     rate: float
     samples: int = 1
     measured_at: str = field(default_factory=_utc_stamp)
+    last_sample_at: str = field(default_factory=_utc_stamp)
     source: str = SOURCE_LIVE
 
     def as_dict(self) -> dict[str, Any]:
         return {"rate": self.rate, "samples": self.samples,
-                "measured_at": self.measured_at, "source": self.source}
+                "measured_at": self.measured_at,
+                "last_sample_at": self.last_sample_at,
+                "source": self.source}
 
 
 class CurveStore:
@@ -182,14 +202,19 @@ class CurveStore:
     # -- writing -----------------------------------------------------------
     def record(self, node_id: str, model: str, level: int, rate: float,
                samples: int, source: str = SOURCE_LIVE,
-               measured_at: str | None = None) -> CurvePoint:
+               measured_at: str | None = None,
+               last_sample_at: str | None = None) -> CurvePoint:
         """Fold one measurement into the store.
 
-        A repeated `live` record is a **weighted mean** over its samples: the
-        ring files the same level every minute, and the number that should end
-        up on disk is the mean of what was measured, not the last minute's
-        weather. A `calibration` record *replaces* the point — a run is one
-        complete measurement of the level, not another sample in the stream.
+        A repeated `live` record is a **weighted mean** over its samples, kept
+        in a bounded rolling window of at most `SAMPLE_CAP` buckets: the ring
+        files new buckets every minute, and the number that should end up on
+        disk is the mean of what was recently measured, not the last minute's
+        weather and not a lifetime mean over every sample ever. Once the window
+        is full, older samples fall out as new ones arrive.
+
+        A `calibration` record *replaces* the point — a run is one complete
+        measurement of the level, not another sample in the stream.
 
         A live point replaces a calibration point at the same level instead of
         averaging with it: the two measured different things, and a mean of them
@@ -202,11 +227,15 @@ class CurveStore:
         old = slot.get(level)
         if (source == SOURCE_LIVE and old is not None
                 and old.source == SOURCE_LIVE and old.samples > 0):
-            total = old.samples + samples
-            rate = (old.rate * old.samples + rate * samples) / total
+            incoming = min(samples, SAMPLE_CAP)
+            keep = min(old.samples, SAMPLE_CAP - incoming)
+            total = keep + incoming
+            rate = (old.rate * keep + rate * incoming) / total if total else rate
             samples = total
+        write_stamp = measured_at or _utc_stamp()
         point = CurvePoint(rate=round(rate, 1), samples=samples,
-                           measured_at=measured_at or _utc_stamp(),
+                           measured_at=write_stamp,
+                           last_sample_at=(last_sample_at or write_stamp),
                            source=str(source))
         slot[level] = point
         self.dirty = True
@@ -337,6 +366,8 @@ def _point_from(entry: Any) -> CurvePoint | None:
     source = str(entry.get("source") or SOURCE_LIVE)
     if source not in (SOURCE_LIVE, SOURCE_CALIBRATION):
         source = SOURCE_LIVE
+    measured_at = str(entry.get("measured_at") or _utc_stamp())
     return CurvePoint(rate=rate, samples=max(1, samples),
-                      measured_at=str(entry.get("measured_at") or _utc_stamp()),
+                      measured_at=measured_at,
+                      last_sample_at=str(entry.get("last_sample_at") or measured_at),
                       source=source)

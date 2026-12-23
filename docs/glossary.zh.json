@@ -144,7 +144,7 @@
     },
     "Ledger": {
       "term": "账本",
-      "body": "按节点记录每台机器自上次重置以来*做过*什么：空闲、加载、预填充、混合和解码作为互斥的秒数，外加请求和令牌。五个状态加总为 `sampled_seconds`——节点在这个窗口里真正被观察到的时长，每个十秒节拍记在它开始时看到的那个状态上——而这就是负载行里每个百分比的分母：一个状态的份额是它的秒数除以 `sampled_seconds`，不是除以窗口的墙上时钟（见 **Window, since**）。它住在 `/stats → host_stats` 和 `/healthz → load`，持久化在 `~/.ripple/host_stats.json`，就是*各 host 负载*那张表——**负载（host、API、模型）**一节里三张中的第一张。它数节点的工作，不是 RIPPLE 的决定。"
+      "body": "按节点记录每台机器自上次重置以来*做过*什么：空闲、加载、预填充、混合和解码作为互斥的秒数，外加请求和令牌。 按 `(host, model)` 的分钟/小时桶也带有 `stream_seconds`（Σ n · dt，来自探测节拍），所以 `stream_seconds / sampled_seconds` 就是那个桶里流的平均数量——按时间划分的分母（issue #146）。五个状态加总为 `sampled_seconds`——节点在这个窗口里真正被观察到的时长，每个十秒节拍记在它开始时看到的那个状态上——而这就是负载行里每个百分比的分母：一个状态的份额是它的秒数除以 `sampled_seconds`，不是除以窗口的墙上时钟（见 **Window, since**）。host 在由运维人员声明的维护窗口里度过的时间记为 `maintenance_seconds`，而不是某个状态，并计入 `sampled_seconds`，所以五个状态加上 `maintenance_seconds` 加总为 `sampled_seconds`；停止应答的 host 在最后一次应答之后不再计入任何时间（issue #330）。它住在 `/stats → host_stats` 和 `/healthz → load`，持久化在 `~/.ripple/host_stats.json`，就是*各 host 负载*那张表——**负载（host、API、模型）**一节里三张中的第一张。它数节点的工作，不是 RIPPLE 的决定。"
     },
     "Uptime": {
       "term": "运行时长",

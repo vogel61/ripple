@@ -491,6 +491,11 @@ const SRC = {
      des Ledgers. */
   pp_price:     '/healthz → threads.load_keys.models.<model>.pp.<host> (else load_keys.pp.rates.<host>), threads.load_keys.models.<model>.pp_curve.<host>, threads.load_keys.source.<model>.pp.<host>',
   warm_ttft:    '/healthz → threads.warm_pp.<model>.<host> (computed from the ledger minute grid, `host_stats.HostCounters.models_m`)',
+  /* Die ehrliche Trennlinie des dominanten Modells (#331): der Zielanteil mit
+     seiner Herkunft, der Gewichtsanteil, der Ist-Anteil, die 24-h-Arbeit, die
+     lebende Decode-Rate und die warme TTFT — je Zahl die Quelle, aus der sie
+     stammt. */
+  split:        '/healthz → threads.split (target.share: config target_share(host, "tg", model), target.source: threads.load_keys.source.<model>.tg.<host> else "*", weight_share: weight / total_weight, actual_share: threads.model_share.<model>, work: load.hosts[].completion_tokens and generation_seconds of the 24 h snapshot, tg_tps: hosts[].metrics[<model>].tg_tps gated at 60 s, tg_age_s: now − measured_at, warm_ttft_s: threads.warm_pp.<model>.<host>.ttft_s)',
   share_t:      '/healthz → threads.target_share',
   share_a:      '/healthz → threads.model_share',
   delta:        'computed from threads.model_share − target_share',
@@ -3311,6 +3316,44 @@ function renderDist(h, s, c) {
           <span class="drate-line">${esc(rateLine)}</span>
         </div>`;
     }).join('');
+    /* Die ehrliche Trennlinie des dominanten Modells (issue #331): eine Zeile
+       unter den Flottenzeilen, je Knoten Zielanteil mit Herkunft, Gewichts-
+       anteil, Ist-Anteil, 24-h-Arbeit, lebende Decode-Rate und warme TTFT.
+       Alle Zahlen kommen aus `threads.split`; die Seite rechnet nichts nach —
+       `pctP` und `nf` formatieren nur. Ein fehlendes Feld ist `null` und wird
+       `—`, nie `0`. Kein Equal-Time-Verhältnis: es mischte gebundene Threads
+       mit laufenden Strömen und stünde auf Kurven, denen heute nicht zu trauen
+       ist (#330). Ein Payload ohne `split` (älterer Server, keine gebundenen
+       Threads) malt die Zeile nicht. */
+    const split = th.split && th.split.model ? th.split : null;
+    const splitSrc = {estimated: 'dist.split_src_estimated',
+                      calibration: 'dist.split_src_calibration',
+                      operator: 'dist.split_src_operator',
+                      weight: 'dist.split_src_weight'};
+    const splitLine = !split ? '' : (() => {
+      const segs = Object.keys(split.target || {}).map(name => {
+        const tg = (split.target || {})[name] || {};
+        const w = (split.work || {})[name] || {};
+        const source = splitSrc[tg.source] ? t(splitSrc[tg.source]) : '—';
+        return t('dist.split_host', {
+          host: name,
+          target: pctP(tg.share),
+          source: source,
+          weight: pctP((split.weight_share || {})[name]),
+          actual: pctP((split.actual_share || {})[name]),
+          gen: nf(w.generation_seconds, 1),
+          tokens: nf(w.completion_tokens),
+          tps: nf((split.tg_tps || {})[name], 1),
+          ttft: nf((split.warm_ttft_s || {})[name], 2),
+        });
+      }).join(' · ');
+      return `
+        <div class="dist-split tip" data-tip="${esc(tipText('split'))}">
+          <span class="ds-label">${esc(t('dist.split', {model: split.model,
+            n: nf(split.n_active)}))}</span>
+          <span class="ds-hosts">${esc(segs)}</span>
+        </div>`;
+    })();
     return `
       <div class="dist-block dist-fleet" data-key="__fleet">
         <div class="dist-head">
@@ -3331,6 +3374,7 @@ function renderDist(h, s, c) {
           </span>
         </div>
         ${rows}
+        ${splitLine}
       </div>`;
   })();
 

@@ -8,7 +8,10 @@ Three questions, and where the answer comes from — none of them is guessed:
   asked — `GET /admin/api/activity` once per probe tick — and every tick maps to
   exactly **one** of five exclusive states. `loading` is a state of its own on
   purpose: a 453 GB cold load takes about two minutes and is neither idle nor
-  decode. The five states add up to the sampled window (`sampled_seconds`).
+  decode. The five states add up to the sampled window (`sampled_seconds`);
+  time a host spends in an operator-declared maintenance window is booked as
+  `maintenance_seconds` instead of a state and counted in that window too
+  (issue #330).
 * **How much prefill and decode time did it really spend?** oMLX measures it
   itself and returns it in `usage` on every response, streamed or not:
   `prompt_eval_duration` is the prefill, `generation_duration` the decode. The
@@ -90,7 +93,7 @@ import os
 import time
 from dataclasses import dataclass, field, fields
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Iterable, cast
 
 log = logging.getLogger("ripple")
 
@@ -238,7 +241,14 @@ DEFAULT_PERIOD = PERIOD_RESET
 # `sampled_seconds` on a host row only, the six fleet counters on the fleet row
 # only. Validated on load so a damaged file cannot inject a column the payload
 # never reads.
-BUCKET_FIELD_NAMES = frozenset(WORK) | frozenset(STATES) | {"sampled_seconds"}
+BUCKET_FIELD_NAMES = (frozenset(WORK) | frozenset(STATES)
+                      | {"sampled_seconds", "maintenance_seconds"})
+
+# What a per-(node, model) bucket may carry: the work fields plus the stream
+# time (#146). `stream_seconds` is the sum of n * dt over the probe ticks of
+# that minute/hour — n being RIPPLE's own streams (pp + tg) — so the mean
+# concurrency is `stream_seconds / sampled_seconds` for the same slot.
+MODEL_BUCKET_FIELD_NAMES = frozenset(WORK) | {"stream_seconds"}
 
 # Every bucket value that is a whole count, in either kind of row: written as an
 # int and read back with `_count`, so `3.0` never enters the file.
@@ -543,7 +553,7 @@ def _model_buckets_in(row: Any, raw: Any) -> None:
                 continue
             per_model = buckets.setdefault(model, {})
             for slot, entry in slots.items():
-                _fill_bucket(per_model, slot, entry, frozenset(WORK))
+                _fill_bucket(per_model, slot, entry, MODEL_BUCKET_FIELD_NAMES)
 
 
 class _BucketMaps:
@@ -735,10 +745,15 @@ class HostCounters(WorkCounters):
     prefill: float = 0.0
     decode: float = 0.0
     mixed: float = 0.0
-    # The window this row's five states add up to. Equal to the ledger's own
-    # `sampled_seconds` as long as the node answered every tick; a tick the node
-    # did not answer is in no state, so the row's window can be smaller.
+    # The window this row's five states and its maintenance time add up to.
+    # Equal to the ledger's own `sampled_seconds` as long as the node answered
+    # every tick; a tick the node did not answer is in no state, so the row's
+    # window can be smaller.
     sampled_seconds: float = 0.0
+    # The part of `sampled_seconds` the node was in an operator-declared
+    # maintenance window (issue #330): charged instead of a state, so a later
+    # reader can subtract it from the window to get the available time.
+    maintenance_seconds: float = 0.0
     # The same work fields per model **on this node** (the load-key estimator).
     # `{model: {slot: {field: value}}}`, minutes and hours like the row's own
     # maps. The pair is what a prefill rate belongs to: the engine and the batch
@@ -760,6 +775,45 @@ class HostCounters(WorkCounters):
         setattr(self, state, getattr(self, state) + seconds)
         self.sampled_seconds += seconds
         self.add_to_buckets({state: seconds, "sampled_seconds": seconds}, at=at)
+
+    def add_maintenance(self, seconds: float, *,
+                        at: float | None = None) -> None:
+        """Charge `seconds` of maintenance to the row and both maps (#330).
+
+        The bucket gets `maintenance_seconds` and `sampled_seconds` together,
+        exactly like `add_state` charges a state and the window together, so
+        the five states plus the maintenance time add up to `sampled_seconds`
+        per bucket too. A reader that wants the time the node was observed and
+        available subtracts `maintenance_seconds` from `sampled_seconds`.
+        """
+        if seconds <= 0:
+            return
+        self.maintenance_seconds += seconds
+        self.sampled_seconds += seconds
+        self.add_to_buckets({"maintenance_seconds": seconds,
+                             "sampled_seconds": seconds}, at=at)
+
+    def add_stream_seconds(self, model: str, seconds: float, *,
+                           at: float | None = None) -> None:
+        """Charge stream-seconds to the (node, model) pair (#146).
+
+        `seconds` is n * dt for one probe interval: n streams observed at the
+        previous tick, held for dt seconds (left Riemann, like the states).
+        One slot in each grid, the same instant as the state sampler, so a
+        minute's `stream_seconds / sampled_seconds` is the mean concurrency of
+        that minute and `completion_tokens / generation_seconds` in the same
+        row is its per-stream decode rate.
+        """
+        if not model or seconds <= 0:
+            return
+        moment = time.time() if at is None else float(at)
+        for buckets, slot in ((self.models_m, int(moment) // MINUTE),
+                              (self.models_h, int(moment) // HOUR)):
+            per_model = buckets.setdefault(model, {})
+            row = per_model.get(slot)
+            if row is None:
+                row = per_model[slot] = {}
+            row["stream_seconds"] = row.get("stream_seconds", 0.0) + seconds
 
     def add_model_work(self, model: str, delta: dict[str, float], *,
                        at: float | None = None) -> None:
@@ -844,6 +898,7 @@ class HostCounters(WorkCounters):
         for key in STATES:
             row[key] = round(getattr(self, key), 3)
         row["sampled_seconds"] = round(self.sampled_seconds, 3)
+        row["maintenance_seconds"] = round(self.maintenance_seconds, 3)
         return row
 
     def as_stored(self, name: str | None = None) -> dict[str, Any]:
@@ -865,6 +920,9 @@ class HostCounters(WorkCounters):
         window = _number(raw.get("sampled_seconds"))
         if window is not None:
             out.sampled_seconds = window
+        maintenance = _number(raw.get("maintenance_seconds"))
+        if maintenance is not None:
+            out.maintenance_seconds = maintenance
         _model_buckets_in(out, raw)
         return out
 
@@ -1037,6 +1095,12 @@ class HostStats:
         # it, not to the one that happened to be seen at its end.
         self._observed: dict[str, str] = {}
         self._last_tick: float | None = None
+        # The streams observed at the previous tick per host (#146), and when
+        # that tick was: the same left-Riemann rule as the states, kept apart
+        # from `_observed` because a host that did not answer a tick drops out
+        # instead of holding its last count.
+        self._stream_seen: dict[str, dict[str, int]] = {}
+        self._last_stream_tick: float | None = None
         self._last_flush: float = 0.0
         self.dirty = False
         self.cross: dict[str, dict[str, Any]] = {}
@@ -1159,22 +1223,41 @@ class HostStats:
             host_row.add_model_work(model, delta, at=at)
         self.dirty = True
 
-    def error(self, name: str) -> None:
-        """A request that never reached the node: an error, and no request."""
-        self.host(name).errors += 1
+    def error(self, name: str, *, at: float | None = None) -> None:
+        """A request that never reached the node: an error, and no request.
+
+        Charged to both the cumulative counter and the two bucket maps at the
+        same instant, so a windowed period counts it exactly as `reset` does.
+        `requests` stays untouched: the node never saw it. `at` is the instant
+        the buckets are charged to; production leaves it out and the ledger
+        reads the clock.
+        """
+        row = self.host(name)
+        row.errors += 1
+        row.add_to_buckets({"errors": 1}, at=at)
         self.dirty = True
 
     # -- state sampling ----------------------------------------------------
-    def sample(self, states: dict[str, str], *, now: float | None = None) -> None:
+    def sample(self, states: dict[str, str], *, now: float | None = None,
+               maintenance: Iterable[str] = ()) -> None:
         """One probe tick: `states` is host → state, for the hosts that answered.
 
         The interval since the previous tick is charged to the state that was
         observed *at* that previous tick (a left Riemann sum: what was seen then
-        is what held in between). A host that is missing from `states` this time
-        keeps the state it was last seen in for that interval — the alternative,
-        dropping the time, would break the one claim the block makes, that the
-        five states add up to the window. A host that has never answered is in no
-        state and contributes nothing.
+        is what held in between) — but only for a host that answered this tick
+        as well. A host missing from `states` is dropped from the observation:
+        it is charged nothing for the interval and nothing after it, so the
+        five states add up to the time the host was actually observed, not to
+        the wall clock since the start (issue #330). A host that has never
+        answered is in no state and contributes nothing.
+
+        `maintenance` names the hosts in an operator-declared maintenance window
+        at this tick. Their interval is charged to `maintenance_seconds`
+        instead of a state (and to `sampled_seconds` with it), and they are
+        dropped from the observed states, so the state seen before the window
+        does not leak across it. Maintenance time is therefore part of the
+        sampled window, not a column beside it: the five states plus
+        `maintenance_seconds` add up to `sampled_seconds`.
 
         The very first tick after a start or a reset has nothing to charge, so it
         only records the observation.
@@ -1182,16 +1265,61 @@ class HostStats:
         now = time.time() if now is None else float(now)
         previous = self._last_tick
         self._last_tick = now
+        maintained = {name for name in maintenance
+                      if isinstance(name, str) and name}
+        observed = {name: state for name, state in states.items()
+                    if state in STATES and name not in maintained}
         if previous is not None:
             delta = max(0.0, now - previous)
             if delta > 0:
-                self.sampled_seconds += delta
+                charged = False
                 for name, state in self._observed.items():
+                    if name not in observed:
+                        continue
                     self.host(name).add_state(state, delta, at=now)
-                self.dirty = True
-        for name, state in states.items():
-            if state in STATES:
-                self._observed[name] = state
+                    charged = True
+                for name in maintained:
+                    self.host(name).add_maintenance(delta, at=now)
+                    charged = True
+                if charged:
+                    self.sampled_seconds += delta
+                    self.dirty = True
+        self._observed = observed
+
+    def sample_streams(self, streams: dict[str, dict[str, int]], *,
+                       now: float | None = None) -> None:
+        """One probe tick: `streams` is host → {model: n}, for hosts that answered.
+
+        The interval since the previous tick is charged to the streams observed
+        *at* that previous tick (the same left-Riemann rule as `sample`):
+        `n * delta` seconds go into `models_m[model][minute]` and
+        `models_h[model][hour]` as `stream_seconds`. A host missing from this
+        tick is not remembered for the next one, so a missing answer charges
+        nothing new; a host that has never answered contributes nothing, and a
+        model with n = 0 creates no bucket. The first tick after a start or a
+        reset only records the observation.
+        """
+        now = time.time() if now is None else float(now)
+        previous = self._last_stream_tick
+        self._last_stream_tick = now
+        if previous is not None:
+            delta = max(0.0, now - previous)
+            if delta > 0:
+                for name, per_model in self._stream_seen.items():
+                    row = self.host(name)
+                    for model, count in per_model.items():
+                        if count > 0:
+                            row.add_stream_seconds(model, count * delta, at=now)
+                if self._stream_seen:
+                    self.dirty = True
+        self._stream_seen = {
+            name: {model: int(count)
+                   for model, count in (per_model or {}).items()
+                   if isinstance(count, (int, float)) and not isinstance(count, bool)
+                   and count > 0}
+            for name, per_model in streams.items()
+            if isinstance(name, str) and isinstance(per_model, dict)
+        }
 
     def forget_tick(self) -> None:
         """Drop the sampling clocks (after a reset: nothing before it counts).
@@ -1203,6 +1331,8 @@ class HostStats:
         """
         self._observed = {}
         self._last_tick = None
+        self._stream_seen = {}
+        self._last_stream_tick = None
         self._fleet_seen = None
 
     # -- fleet counters (issue #265) ---------------------------------------
@@ -1580,7 +1710,10 @@ class HostStats:
         `sampled_seconds` is the time the states were actually sampled over —
         they differ from the window when a node did not answer a tick, and the
         page shows both instead of pretending the five states cover a window
-        they do not.
+        they do not. `maintenance_seconds` is the part of that time the node
+        was in an operator-declared maintenance window, charged instead of a
+        state, so the five states plus `maintenance_seconds` add up to
+        `sampled_seconds`.
 
         `keys` (issue #208) and `models` (issue #259) are the same work
         counters per client key and per model, sorted by `requests` descending
@@ -1599,7 +1732,7 @@ class HostStats:
         at = time.time() if now is None else float(now)
         span = period_seconds(period)      # ValueError for an unknown token
         shown = self._fleet or self._order
-        host_fields = WORK + STATES + ("sampled_seconds",)
+        host_fields = WORK + STATES + ("sampled_seconds", "maintenance_seconds")
         if period == PERIOD_RESET:
             since = self.reset_at or self.started_at
             data_since = since

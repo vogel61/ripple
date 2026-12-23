@@ -1,4 +1,4 @@
-"""Client authentication: FA-23 / AS-14.
+"""Client authentication.
 
 Measured 14.11.2026 before this existed: `POST :8010` without any Authorization
 header answered 200 while oMLX itself answered 401 — every machine on the LAN
@@ -31,7 +31,7 @@ def _auth(token: str | None) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"} if token else {}
 
 
-async def test_fa23_request_without_key_is_rejected(stub_factory, ripple_factory, tmp_path):
+async def test_auth_request_without_key_is_rejected(stub_factory, ripple_factory, tmp_path):
     stub = stub_factory(models=[stub_model_loaded("m1")])
     harness = await ripple_factory(
         _cfg([host_config("A", stub.url, node_id=stub.state.node_id)], tmp_path / "keys.yaml"))
@@ -44,7 +44,7 @@ async def test_fa23_request_without_key_is_rejected(stub_factory, ripple_factory
     assert (await harness.stats())["auth_failures"] == 1
 
 
-async def test_fa23_valid_key_passes(stub_factory, ripple_factory, tmp_path):
+async def test_auth_valid_key_passes(stub_factory, ripple_factory, tmp_path):
     stub = stub_factory(models=[stub_model_loaded("m1")])
     harness = await ripple_factory(
         _cfg([host_config("A", stub.url, node_id=stub.state.node_id)], tmp_path / "keys.yaml"))
@@ -56,7 +56,7 @@ async def test_fa23_valid_key_passes(stub_factory, ripple_factory, tmp_path):
     assert (await harness.stats())["by_key"] == {"hermes": 1}
 
 
-async def test_fa23_disabled_key_is_rejected(stub_factory, ripple_factory, tmp_path):
+async def test_auth_disabled_key_is_rejected(stub_factory, ripple_factory, tmp_path):
     stub = stub_factory(models=[stub_model_loaded("m1")])
     harness = await ripple_factory(
         _cfg([host_config("A", stub.url, node_id=stub.state.node_id)], tmp_path / "keys.yaml"))
@@ -68,7 +68,7 @@ async def test_fa23_disabled_key_is_rejected(stub_factory, ripple_factory, tmp_p
     assert resp.status_code == 401
 
 
-async def test_fa23_model_outside_the_key_scope_is_404(stub_factory, ripple_factory, tmp_path):
+async def test_auth_model_outside_the_key_scope_is_404(stub_factory, ripple_factory, tmp_path):
     stub = stub_factory(models=[stub_model_loaded("m1")])
     harness = await ripple_factory(
         _cfg([host_config("A", stub.url, node_id=stub.state.node_id)], tmp_path / "keys.yaml"))
@@ -80,7 +80,7 @@ async def test_fa23_model_outside_the_key_scope_is_404(stub_factory, ripple_fact
     assert resp.json()["error"]["code"] == "model_not_found"
 
 
-async def test_fa23_models_endpoint_needs_a_key_and_filters(stub_factory, ripple_factory, tmp_path):
+async def test_auth_models_endpoint_needs_a_key_and_filters(stub_factory, ripple_factory, tmp_path):
     stub = stub_factory(models=[stub_model_loaded("m1")])
     harness = await ripple_factory(
         _cfg([host_config("A", stub.url, node_id=stub.state.node_id)], tmp_path / "keys.yaml"))
@@ -97,7 +97,7 @@ async def test_fa23_models_endpoint_needs_a_key_and_filters(stub_factory, ripple
     assert [m["id"] for m in listing.json()["data"]] == ["m1"]
 
 
-async def test_fa23_loopback_exemption(stub_factory, ripple_factory, tmp_path):
+async def test_auth_loopback_exemption(stub_factory, ripple_factory, tmp_path):
     """The staged rollout: with allow_loopback the operator's own tools keep
     working while the LAN already needs a key."""
     stub = stub_factory(models=[stub_model_loaded("m1")])
@@ -110,7 +110,7 @@ async def test_fa23_loopback_exemption(stub_factory, ripple_factory, tmp_path):
     assert resp.status_code == 200
 
 
-async def test_fa23_admin_endpoints(stub_factory, ripple_factory, tmp_path):
+async def test_auth_admin_endpoints(stub_factory, ripple_factory, tmp_path):
     stub = stub_factory(models=[stub_model_loaded("m1")])
     harness = await ripple_factory(
         _cfg([host_config("A", stub.url, node_id=stub.state.node_id)], tmp_path / "keys.yaml"))
@@ -148,7 +148,7 @@ async def test_fa23_admin_endpoints(stub_factory, ripple_factory, tmp_path):
     assert (await harness.client.get("/admin/keys", headers=_auth(ADMIN))).json()["keys"] == []
 
 
-async def test_fa23_keys_page_is_served(stub_factory, ripple_factory, tmp_path):
+async def test_auth_keys_page_is_served(stub_factory, ripple_factory, tmp_path):
     stub = stub_factory(models=[stub_model_loaded("m1")])
     harness = await ripple_factory(
         _cfg([host_config("A", stub.url, node_id=stub.state.node_id)], tmp_path / "keys.yaml"))
@@ -159,7 +159,7 @@ async def test_fa23_keys_page_is_served(stub_factory, ripple_factory, tmp_path):
     assert ADMIN not in page.text        # the admin key is never rendered into the page
 
 
-async def test_fa23_auth_disabled_changes_nothing(stub_factory, ripple_factory):
+async def test_auth_disabled_changes_nothing(stub_factory, ripple_factory):
     """Default stays off so a fresh checkout behaves as before."""
     stub = stub_factory(models=[stub_model_loaded("m1")])
     harness = await ripple_factory(make_config([host_config("A", stub.url,

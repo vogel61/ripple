@@ -1087,6 +1087,16 @@
   .dist-cols .dc.ctx b{font-weight:500;color:var(--fg-3)}
   .dist-cols .num,.dist-cols .num b{text-align:right}
   .dist-cols .key{display:block;margin-top:1px;line-height:1.3}
+  /* Die ehrliche Trennlinie des dominanten Modells (issue #331): eine Zeile
+     unter den Flottenzeilen, die je Knoten Zielanteil (mit Herkunft),
+     Gewichtsanteil, Ist-Anteil, 24-h-Arbeit, lebende Decode-Rate und warme
+     TTFT nennt — alles aus `threads` → `split`, nichts auf der Seite gerechnet.
+     Sie bricht um, statt in die Nachbarspalte zu laufen; eine eigene
+     Trennlinie hebt sie von den Flottenzeilen ab. */
+  .dist-split{margin-top:8px;padding-top:8px;border-top:1px solid var(--line);
+              font-size:var(--t-xs);color:var(--fg-3);line-height:1.55}
+  .dist-split .ds-label{color:var(--fg-2);font-family:var(--mono);
+                        margin-right:var(--s3)}
   .dist-host{font-size:var(--t-s);color:var(--fg-2);white-space:nowrap;
              overflow:hidden;text-overflow:ellipsis}
   /* Kein belegter Slot: statt eines leeren Balkens steht hier der Grund (#91).

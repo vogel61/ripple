@@ -1,10 +1,11 @@
 # Commercial landscape
 
 **Date:** Nov 20th, 2026
+**Refreshed:** Dec 21st, 2026 — figures and statements re-read from primary sources; the Nov 20 screening was not repeated.
 **Scope:** the proprietary and hosted half of the market that [`./landscape.md`](./landscape.md) and [`./litellm.md`](./litellm.md) deliberately exclude — managed AI gateways, routers sold as a product, hyperscaler model routing, and the "rent capacity instead of building a fleet" alternative.
 **Question:** Does any commercial product model a backend as memory that currently holds a specific model — or do they all model it as a stateless URL that is always available?
 
-Every price below was read from the vendor's own pricing page on that date; where a price is not public the text says **not public** rather than guessing. No account was created, no trial started, no payment data entered.
+Every price below was read from the vendor's own pricing page (or, where noted, its retail price API) on the date shown next to it; where a price is not public the text says **not public** rather than guessing. No account was created, no trial started, no payment data entered.
 
 ---
 
@@ -104,9 +105,13 @@ document has the second thing, and §9 explains why that is structural rather th
   provider" toggle and a `customHost` parameter, with the provider type set to `openai` because the
   server speaks the OpenAI schema (https://portkey.ai/docs/integrations/llms/vllm). That makes each
   Mac a *provider*.
-- **Balancing.** `{"strategy": {"mode": "loadbalance"}, "targets": [{"provider": "@a", "weight":
-  0.7}, {"provider": "@b", "weight": 0.3}]}` — weighted, per request, on the provider list
-  (https://portkey.ai/docs/product/ai-gateway/load-balancing).
+- **Balancing (read 21.12.2026).** `{"strategy": {"mode": "loadbalance"}, "targets": [{"provider": "@a", "weight":
+  0.7}, {"provider": "@b", "weight": 0.3}]}` — weighted per request on the provider list, with
+  optional sticky sessions: `strategy.loadbalance.sticky.enabled` plus `hash_fields` (dot notation,
+  e.g. `metadata.user_id`) and `ttl` (default 3600 s) pins a caller-chosen key to the target it
+  first drew; Redis is needed to persist the pin across gateway instances
+  (https://portkey.ai/docs/product/ai-gateway/load-balancing). Still no deficit accumulator and no
+  residency.
 - **Residency/eviction.** None. There is no concept of a model being loaded, of memory headroom, or
   of a request that must not be placed because it would evict something else. Weights are static
   fractions applied per request; there is no deficit accumulator, so 3:2 holds only in expectation.
@@ -115,9 +120,12 @@ document has the second thing, and §9 explains why that is structural rather th
 
 - **What it is.** A gateway that sits on Cloudflare's edge in front of provider APIs, adding
   analytics, caching, rate limiting, DLP and guardrails.
-- **Pricing (read 20.11.2026, https://developers.cloudflare.com/ai-gateway/reference/pricing/).**
-  Core features — dashboard analytics, caching, rate limiting — are **free on all plans**. Log
-  retention follows the Workers plan (100k logs on Workers Free, 10M per gateway on Workers Paid).
+- **Pricing (read 21.12.2026, https://developers.cloudflare.com/ai-gateway/reference/pricing/).**
+  Core features — dashboard analytics, caching, rate limiting — are **free on all plans**. Logs:
+  gateways created on or after 24.09.2026 write to Workers Logs and follow Observability pricing
+  (Free: 0.5 GB/day with 7-day retention; Paid: 50 GB per cycle included, then $0.25/GB ingestion
+  and $0.10/GB-month storage; charges start 01.12.2026) — the 100k / 10M log limits apply only to
+  accounts created before that date (https://developers.cloudflare.com/observability/pricing/).
   Unified Billing credits carry a **5% fee**; inference is passed through with no markup. DLP is free;
   guardrails are billed as Workers AI tokens.
 - **Can it front my two Macs?** Yes — "Custom Providers" takes a `base_url` that "must start with
@@ -126,8 +134,13 @@ document has the second thing, and §9 explains why that is structural rather th
   hardest constraint for a LAN fleet: the gateway is at the edge, so the Macs must be reachable over
   HTTPS from the public internet. That is a tunnel, a certificate and an exposure decision, not a
   config line.
-- **Balancing.** Fallbacks and rate limiting are documented; weighted distribution across two custom
-  providers is not. The Universal Endpoint that used to do multi-provider fallback is marked
+- **Balancing (read 21.12.2026).** Fallbacks and rate limiting are documented, and dynamic routes add
+  a **Percentage** node that routes requests probabilistically across model nodes, alongside Model,
+  Conditional, Rate-limit and Budget nodes
+  (https://developers.cloudflare.com/ai-gateway/features/routing/dynamic-routing/). Since 02.12.2026,
+  multi-provider routing sends a request for a model to any provider that serves it
+  (https://developers.cloudflare.com/ai-gateway/changelog/). All per request; no deficit accounting
+  and no session stickiness. The Universal Endpoint that used to do multi-provider fallback is marked
   **deprecated** (https://developers.cloudflare.com/ai-gateway/usage/universal).
 - **Residency/eviction.** None.
 
@@ -142,14 +155,25 @@ marketing language comes closest to RIPPLE's vocabulary.
   **$200 per additional 1M requests/month**, max 10M requests/month, **$100/month per model** with a
   5-model limit on Plus. Dedicated Cloud Gateways: **$500/month per control plane + $0.15/GB**.
   Hybrid: **$200/month per control plane**. Fully self-hosted AI gateway: custom (Gateway Enterprise).
+  On 21.12.2026 the Kong pricing page rendered only "Plus — From $25/month plus usage" and
+  "Enterprise — Custom"; the line items above rest on the 20.11.2026 read and third-party rate-card
+  summaries from Oct/Nov 2026.
 - **Can it front my two Macs?** Yes: "You only need to configure a URL if you're using a self-hosted
   or OpenAI-compatible endpoint, in which case set the `upstream_url` option in your AI Model
   configuration" (https://developer.konghq.com/ai-gateway/ai-providers/openai).
-- **Balancing (https://developer.konghq.com/ai-gateway/load-balancing/).** Four documented
-  algorithms: **weighted round-robin**, **consistent-hashing** on a configurable header (default
-  `X-Kong-LLM-Request-ID`) described as "enabling sticky sessions", **least-connections**, and
-  **lowest-usage** by token count. This is genuinely the closest commercial analogue to RIPPLE's
-  weight + affinity pair.
+- **Balancing (read 21.12.2026, https://developer.konghq.com/ai-gateway/load-balancing/).** Seven
+  documented algorithms: **weighted round-robin**, **consistent-hashing** on a configurable header
+  (default `X-Kong-LLM-Request-ID`) described as "enabling sticky sessions", **least-connections**,
+  **lowest-usage** by token count, **lowest-latency** (peak EWMA over TCP connect to body),
+  **semantic** (prompt-to-model-description similarity via embeddings) and **priority**. Consistent
+  hashing is still the only stickiness primitive; this is genuinely the closest commercial analogue
+  to RIPPLE's weight + affinity pair.
+- **Intelligent Routing (read 21.12.2026).** AI Management 2.4 (17.12.2026) puts *Intelligent
+  Routing* into private beta: a pool of models behind one name, selected by task type, public
+  benchmark scores, the organisation's model pricing and a quality/balance/cost priority, alongside
+  Policies in Konnect, advanced observability and a `kong-harnesses` CLI
+  (https://konghq.com/company/press-room/press-release/kong-brings-automated-model-selection-and-interoperable-policy-enforcement-to-konnect).
+  This is model *selection*, not placement — no residency, no per-thread target share.
 - **Residency/eviction.** None. Consistent hashing is *prefix-cache* affinity in intent ("sticky
   sessions for maintaining context"), not residency: the docs never claim the gateway knows whether a
   model is loaded. Nothing refuses a request to protect a loaded model, because for Kong a model is a
@@ -173,8 +197,11 @@ marketing language comes closest to RIPPLE's vocabulary.
   across providers. A custom OpenAI-compatible upstream is not part of the gateway overview I read.
   Treat this as **not documented** rather than "no".
 - **Residency/eviction.** None.
-- **Note.** The pricing page carries a banner: "Helicone is no longer part of Mintlify. Details to
-  come soon." That is a product-status risk worth knowing before adopting it as a control plane.
+- **Note (read 21.12.2026).** Mintlify acquired Helicone in March 2026 and put it in maintenance
+  mode; since 19.10.2026 the pricing page carries a banner that Helicone is no longer part of
+  Mintlify, with no new owner named (https://www.helicone.ai/pricing). Secondary sources report
+  that cloud sign-ups are disabled — that part is secondary-source only. That is a product-status
+  risk worth knowing before adopting it as a control plane.
 
 ### 3.5 Databricks Unity Gateway
 
@@ -182,30 +209,39 @@ marketing language comes closest to RIPPLE's vocabulary.
   "smart routing" that "automatically route[s] requests to the best-fit model and harness for cost,
   speed, and quality" across "Claude, GPT, Gemini, Grok, Kimi and GLM" plus open models
   (https://www.databricks.com/product/artificial-intelligence/unity-gateway).
-- **Pricing.** **Not public** as a per-request or per-seat figure. Databricks bills in DBUs at
-  per-second granularity and the Unity Gateway page defers to a quote
-  (https://www.databricks.com/product/pricing). Anything quoted to you as "the Unity Gateway price"
+- **Pricing (read 21.12.2026).** No separate Unity Gateway fee: Databricks bills the model serving
+  and services routed through it (DBUs at per-second granularity; per-token for Foundation Model
+  APIs), and external providers are billed by the provider
+  (https://answers.databricks.com/much-does-it-cost-build-operate-custom-ai;
+  https://www.databricks.com/product/artificial-intelligence/unity-gateway). There is still no
+  public per-request or per-seat price list, so anything quoted to you as "the Unity Gateway price"
   is a negotiated number.
 - **Can it front my two Macs?** Not documented. The gateway's backends are Unity Catalog model
   services and external model providers. A pair of Macs on a LAN is not one of those classes.
-- **Residency/eviction.** None. Its "traffic management" is "load balance traffic across models and
-  providers, with automatic fallbacks" — a Problem-B feature.
+- **Residency/eviction.** None. Traffic management is weighted traffic splitting (per-destination
+  percentages, up to 10 primary destinations, must sum to 100%) with ordered fallbacks; with
+  splitting on, session affinity is enabled automatically and pins a client-supplied session header
+  to one destination while other requests follow the split
+  (https://docs.databricks.com/aws/en/ai-gateway/configure-traffic-splitting). Weights are per
+  request; no deficit accounting.
 - **Verdict.** Only relevant if you are already a Databricks shop. For a two-Mac operator it is a
   platform purchase to solve a problem you do not have.
 
 ### 3.6 Azure API Management (AI gateway)
 
-The most interesting commercial product in this section, because it is the only one whose load
-balancer is documented with a *session* mode and whose backend list explicitly includes self-hosted
-models.
+The most interesting commercial product in this section, because its load balancer is documented with
+a *session* mode and its backend list explicitly includes self-hosted models.
 
 - **What it is.** APIM's AI capabilities: token limits, semantic caching, content safety, and a
   backend load balancer, applied to LLM APIs.
-- **Pricing (read 20.11.2026, https://azure.microsoft.com/en-us/pricing/details/api-management/).**
-  **Consumption**: 0–1M API operations per subscription included, then **$0.042 per 10,000
-  operations** — and the footnote states it is "Free for up to 100,000 requests when created as an AI
-  Gateway in Azure AI Foundry". **Developer $48.04/month**, **Basic $147.17**, **Standard $686.72**,
-  **Premium $2,795.17** (per unit; incremental units at 50%).
+- **Pricing (read 21.12.2026; Azure retail prices API, East US, the pricing page being
+  JS-rendered).** The page now leads with v2 tiers: **Basic v2 $150/month**, **Standard v2 $700**,
+  **Premium v2 $2,800**; classic **Developer $48.04/month**, **Basic $147.17**, **Standard $686.72**,
+  **Premium $2,795.17** (per unit; incremental units at 50%). **Consumption**: 0–1M API operations
+  per subscription included, then **$0.035 per 10,000 operations** in East US ($0.042 in
+  Central/South Central US). A new "API Management (AI Gateway tier)" row says "Pricing details are
+  coming soon". The "Free for up to 100,000 requests when created as an AI Gateway in Azure AI
+  Foundry" footnote now sits on the v2 table, not on Consumption.
 - **Can it front my two Macs?** Yes, explicitly: the capability list includes "**Self-hosted** models
   and endpoints" among the backend classes it manages
   (https://learn.microsoft.com/en-us/azure/api-management/genai-gateway-capabilities).
@@ -214,10 +250,22 @@ models.
   a caller on one backend (by cookie or header, depending on configuration); it is a stickiness
   primitive, not a residency model. Weights are static per backend.
 - **Residency/eviction.** None. APIM has no idea that loading model B on Mac 1 unloads model A.
-- **Cost shape for this use case.** Consumption tier at $0.042/10k operations is ~$4.20 per million
-  requests, which is cheap; but the request path now leaves the LAN and comes back through an Azure
-  region, and the Macs must be reachable from it. For a LAN-latency design (`requirements.md`: single-
-  digit-millisecond RTT) that is a category error, not a price problem.
+- **Cost shape for this use case.** Consumption tier at $0.035/10k operations (East US) is ~$3.50 per
+  million requests, which is cheap; but the request path now leaves the LAN and comes back through an
+  Azure region, and the Macs must be reachable from it. For a LAN-latency design (`requirements.md`:
+  single-digit-millisecond RTT) that is a category error, not a price problem.
+
+**Azure AI Gateway (standalone, GA 17.11.2026).** Since 17.11.2026 the AI gateway is also a
+standalone service, no longer only an APIM tier: 10,000 free requests/month (Microsoft's GA post
+says per subscription; other coverage says per gateway — unresolved), then **$500 per gateway per
+month** up to 10M requests and **$20 per additional 1M**, billed from 01.01.2027. It has
+OpenAI-compatible and Anthropic Messages front doors, MCP federation, Model Router (preview) inside
+it, and backends including Foundry, Azure OpenAI, OpenAI, Anthropic, Bedrock, Vertex AI and
+"OpenAI-compatible endpoints"
+(https://techcommunity.microsoft.com/blog/integrationsonazureblog/azure-ai-gateway-is-now-generally-available-ship-faster-stay-in-control/4572644,
+read 21.12.2026). That last backend class is the first hyperscaler gateway with an explicitly
+published flat price and a stated OpenAI-compatible backend class. It still has no memory model: no
+residency, no eviction guard.
 
 ---
 
@@ -230,6 +278,12 @@ models.
 - **Routing criteria.** Price, latency, throughput and uptime per provider, plus "auto-routing,
   preferred vendor selections", data-policy routing and EU/US in-region routing — all listed on the
   pricing page's feature table.
+- **Stickiness (read 21.12.2026).** Provider sticky routing: after a request that uses prompt
+  caching, OpenRouter remembers the provider and routes subsequent requests for that model to it —
+  keyed on `session_id` (body), `x-session-id` header or `prompt_cache_key`, with a 60-minute idle
+  expiry; only active when the provider's cache-read price is cheaper, and ignored when
+  `provider.order` is set (https://openrouter.ai/docs/guides/best-practices/prompt-caching). It is
+  cache-warmth affinity, not residency.
 - **Can it route to my own endpoints?** Two mechanisms, and both have a shape that excludes a private
   fleet:
   1. **BYOK** — bring provider API keys. The fee becomes "5% of what the same model/provider would
@@ -242,7 +296,7 @@ models.
      that already exists in the OpenRouter catalog, with the same request and response shape"
      (https://openrouter.ai/docs/guides/routing/private-endpoints). So a Mac running a catalog model
      can be *added to that model's provider list* — one endpoint per model, preferred when it has
-     access, no weights, no thread affinity, no residency.
+     access, no weights, no residency.
 - **Residency/eviction.** None, and it cannot exist: OpenRouter's providers are assumed to have the
   model available.
 
@@ -251,9 +305,11 @@ models.
 - **What it is.** A routing *recommender*, and it says so: "Not Diamond is not a gateway. Rather, we
   integrate with your existing gateway infrastructure"
   (https://www.notdiamond.ai/pricing).
-- **Pricing (read 20.11.2026).** **$0.05 per million tokens routed**, pay-as-you-go; Enterprise
-  custom. Their FAQ quotes "average added per request latency of our router is 100–150ms" — a quoted
-  vendor number, and 20–40× the latency budget RIPPLE sets for itself (NFA-1: p95 < 20 ms).
+- **Pricing (read 20.11.2026; pay-as-you-go gating re-read 21.12.2026, https://www.notdiamond.ai/pricing).**
+  **$0.05 per million tokens routed**, pay-as-you-go (now behind an "Apply for access" coding-agent
+  waitlist); Enterprise custom. Their FAQ quotes "average added per request latency of our router is
+  100–150ms" — a quoted vendor number, and 20–40× the latency budget RIPPLE sets for itself (NFA-1:
+  p95 < 20 ms).
 - **Routing criteria.** Predicted quality/cost from a learned model over prompt semantics, "KV cache
   state", session outcomes and harness signals.
 - **Can it route to my own endpoints?** Not directly — it recommends a model from a pool, and your
@@ -310,9 +366,13 @@ and the "router" is a classifier, not a balancer.
 "Model router is a trained language model that intelligently routes your prompts in real time to the
 most suitable large language model… You deploy model router like any other Foundry model"
 (https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/model-router). It is billed as a
-model deployment; the per-token price of the router deployment itself is **not public** on the concept
-page I read. Backends are Foundry model deployments (plus Claude, which must be deployed separately).
-No self-hosted endpoints, no weights, no affinity.
+model deployment at **$0.14 per 1M input tokens** on the Azure retail price list ($0.154 in a data
+zone); output tokens are not charged (Azure retail prices API, https://prices.azure.com/api/retail/prices,
+read 21.12.2026). Backends are Foundry model deployments — 45 models as of 18.11.2026 across OpenAI,
+Anthropic, xAI, DeepSeek, Meta and Fireworks — with Auto mode (preview) and **session affinity
+(preview)** that keeps a conversation on one model
+(https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/model-router, read 21.12.2026). No
+self-hosted endpoints and no weights; the affinity is cache affinity rather than residency.
 
 **Google Cloud — API Gateway model routing.**
 Explicitly positioned as "a managed alternative to client-side proxies such as LiteLLM": it "accepts
@@ -353,7 +413,7 @@ Real inference load is bursty and idle draw is far below 480 W, so the true elec
 lower. Using the ceiling biases the comparison *in favour of the build*, which is the direction an
 honest comparison should err.
 
-### 6.2 Rented prices for the same model (read 20.11.2026)
+### 6.2 Rented prices for the same model (read 20.11.2026; re-read 21.12.2026)
 
 | Vendor | Model | Input /1M | Cached input /1M | Output /1M | Source |
 |---|---|---|---|---|---|
@@ -361,7 +421,7 @@ honest comparison should err.
 | DeepInfra | DeepSeek-V4-Flash | $0.09 | $0.018 | $0.18 | https://deepinfra.com/pricing |
 | Ollama Cloud | deepseek-v4.1-flash | $0.30 (off-peak $0.15) | $0.006 | $1.20 (off-peak $0.60) | https://ollama.com/pricing |
 | DeepInfra | Kimi-K3 (frontier-class) | $2.85 | $0.285 | $14.25 | https://deepinfra.com/pricing |
-| Groq | gpt-oss-120b | $0.15 | — | $0.60 | https://console.groq.com/docs/models |
+| Groq | gpt-oss-120b | $0.33 | — | $0.71 | https://console.groq.com/docs/models |
 | Groq | Llama 3.3 70B, Muse Spark Open, MiniMax M2.7 | **not public** ("Contact Sales") | — | — | same page |
 
 Groq belongs in the list for completeness, not as a candidate: every model on its public list that
@@ -416,19 +476,20 @@ a static weight is marked **static**.
 
 | Product | Model | Can front my own 2 Macs? | Thread affinity | Weighted 3:2 | Residency-aware | Eviction guard | Price model | Verdict for a RIPPLE user |
 |---|---|---|---|---|---|---|---|---|
-| **Portkey** | Managed gateway | Yes (`customHost`, "Local/Privately hosted provider") | No | Static weights per request | No | No | Free (10k logs) / $49/mo / custom | Governance and observability you do not need; adds a WAN hop |
-| **Cloudflare AI Gateway** | Edge gateway | Partial (HTTPS `base_url` only — needs a public tunnel) | No | No | No | No | Free core; 5% on credits; logs on Workers plan | Good for caching/logging in front of public providers; wrong topology for a LAN fleet |
+| **Portkey** | Managed gateway | Yes (`customHost`, "Local/Privately hosted provider") | **Partial** — sticky hash on chosen fields | Static weights per request | No | No | Free (10k logs) / $49/mo / custom | Governance and observability you do not need; adds a WAN hop |
+| **Cloudflare AI Gateway** | Edge gateway | Partial (HTTPS `base_url` only — needs a public tunnel) | No | **Static** (Percentage node) | No | No | Free core; 5% on credits; logs via Workers Logs (Observability pricing) for new gateways | Good for caching/logging in front of public providers; wrong topology for a LAN fleet |
 | **Kong AI Gateway** | Gateway + API mgmt | Yes (`upstream_url`) | **Yes** — consistent hashing on a header | **Static** weighted RR | No | No | $25/mo + $200 per extra 1M req; $100/model/mo (5 models) | Closest commercial feature match; still no residency, and priced per model |
 | **Helicone** | Observability + gateway | Not documented | No | No | No | No | $0 / $79 / $799 / custom | Observability product; gateway is a side feature |
-| **Databricks Unity Gateway** | Platform gateway | Not documented | No | No | No | No | **Not public** (DBU/quote) | Only if already on Databricks |
-| **Azure API Management** | Enterprise gateway | **Yes** — "self-hosted models and endpoints" | **Partial** — "session-aware" LB | **Static** weighted | No | No | Consumption $0.042/10k ops (100k free as AI Gateway in Foundry); Dev $48.04, Basic $147.17, Std $686.72, Prem $2,795.17/mo | The only one with a real session mode; enterprise price and topology |
-| **OpenRouter** | Router/marketplace | **Partial** — Enterprise "Private Endpoints", must serve a catalog model | No | No | No | No | 5.5% platform fee (8% Business); BYOK 5% of list | Solves the *other* problem; the fleet becomes one provider among 80 |
+| **Databricks Unity Gateway** | Platform gateway | Not documented | **Yes** — session header, automatic with traffic splitting | **Static** (percentage split) | No | No | No separate gateway fee; serving billed in DBUs | Only if already on Databricks |
+| **Azure API Management** | Enterprise gateway | **Yes** — "self-hosted models and endpoints" | **Partial** — "session-aware" LB | **Static** weighted | No | No | Basic v2 $150, Std v2 $700, Prem v2 $2,800/mo; classic Dev $48.04, Basic $147.17, Std $686.72, Prem $2,795.17/mo; Consumption $0.035/10k ops (East US) | A real session mode in the load balancer; enterprise price and topology |
+| **Azure AI Gateway** | Standalone AI gateway (GA 17.11.2026) | Partial — backends include "OpenAI-compatible endpoints" | No | No | No | No | 10k free req/mo (per subscription or per gateway, unresolved); $500/gateway/mo up to 10M, $20 per extra 1M (from 01.01.2027) | Flat-priced hyperscaler gateway; still no memory model |
+| **OpenRouter** | Router/marketplace | **Partial** — Enterprise "Private Endpoints", must serve a catalog model | **Partial** — provider sticky routing | No | No | No | 5.5% platform fee (8% Business); BYOK 5% of list | Solves the *other* problem; the fleet becomes one provider among 80 |
 | **Requesty** | Router/gateway | Partial ("custom model hosting", Enterprise) | No | No | No | No | 5% markup; free 200 req/day | Same as OpenRouter, smaller |
 | **NotDiamond** | Routing recommender | No (not a gateway) | No | No | No | No | $0.05 per 1M tokens routed | Recommends models; 100–150 ms added latency per their FAQ |
 | **Martian** | — | — | — | — | — | — | **Not public** — no router product on site | Not currently a purchasable router |
 | **Unify** | — | — | — | — | — | — | **Not public** — pivoted to continual learning | Not currently a purchasable router |
 | **Bedrock IPR** | Hyperscaler routing | No | No | No | No | No | $1 per 1,000 requests (see §5 caveat) | Two models, one family, on Bedrock |
-| **Foundry model router** | Hyperscaler routing | No | No | No | No | No | Billed as a model deployment; price not public | Foundry-only |
+| **Foundry model router** | Hyperscaler routing | No | **Partial** — session affinity (preview) | No | No | No | $0.14/1M input tokens ($0.154 data zone); output not charged | Foundry-only |
 | **Google API Gateway routing** | Hyperscaler routing | No | No | No | No | No | API Gateway pricing; routing fee not public | Model Garden-only |
 | **Together / Fireworks / DeepInfra / Ollama Cloud** | Capacity rental | n/a — they *are* the backend | n/a | n/a | n/a | n/a | Per token (see §6.2) | Cheaper than owning below ~4B input tokens/month |
 | **RIPPLE** (reference) | LAN proxy | n/a | **Yes** (thread key → node, TTL, spill cap) | **Yes** (deficit accumulator over new threads) | **Yes** (residency tier before dispatch) | **Yes** (503 rather than evict a live thread's model) | Self-hosted, MIT | The only row that answers Problem A |
@@ -484,8 +545,10 @@ From that one difference, everything else follows:
    furthest below target, so the ratio holds at every sample size. This is not a tuning difference; it
    is a different unit of accounting, and none of the commercial products has a thread as a first-
    class object with its own target share.
-3. **Affinity without semantics is just a hash.** Consistent hashing (Kong) and session-aware LB
-   (APIM) keep a caller on a backend. They do not know that the caller's thread has gone idle, that a
+3. **Affinity without semantics is just a hash.** Consistent hashing (Kong), session-aware LB
+   (APIM), Portkey's sticky hash, OpenRouter's provider sticky routing, Databricks' automatic session
+   affinity and Foundry's session affinity (preview) keep a caller on a backend. They do not know
+   that the caller's thread has gone idle, that a
    node is at its thread cap, that a thread should spill after two in-flight requests, or that an
    ephemeral one-shot prompt should not hold a slot at all. RIPPLE's FA-5/FA-7/FA-19 behaviours have
    no commercial equivalent because they are properties of *conversations*, and no gateway in this
@@ -509,7 +572,12 @@ From that one difference, everything else follows:
 
 ## 10. Sources
 
-All accessed **Nov 20th, 2026**. Prices are point-in-time.
+All accessed **Nov 20th, 2026**. Re-read **21.12.2026** for the refresh: Portkey pricing and load
+balancing, Cloudflare AI Gateway pricing and custom providers, Kong pricing and load balancing,
+Helicone pricing and gateway, Databricks Unity Gateway, Azure API Management pricing and capabilities,
+OpenRouter pricing and private endpoints, Requesty, NotDiamond, Martian, Unify, Bedrock IPR, Foundry
+model router, Google model routing, Together, DeepInfra, Ollama, Groq, Fireworks. Prices are
+point-in-time.
 
 **Gateways**
 
@@ -558,6 +626,18 @@ All accessed **Nov 20th, 2026**. Prices are point-in-time.
 - Apple Store Mac Studio (configuration page; memory priced only after configuration) — https://www.apple.com/shop/buy-mac/mac-studio
 - BDEW Strompreisanalyse, 2026 household average 37.0 ct/kWh — https://www.bdew.de/service/daten-und-grafiken/bdew-strompreisanalyse
 - ECB euro reference rate USD, 20.11.2026 (1.1681) — https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/eurofxref-graph-usd.en.html
+
+**Added 21.12.2026**
+
+- Cloudflare AI Gateway dynamic routes — https://developers.cloudflare.com/ai-gateway/features/routing/dynamic-routing/
+- Cloudflare AI Gateway changelog — https://developers.cloudflare.com/ai-gateway/changelog/
+- Cloudflare Observability pricing — https://developers.cloudflare.com/observability/pricing/
+- Kong AI Management 2.4 press release — https://konghq.com/company/press-room/press-release/kong-brings-automated-model-selection-and-interoperable-policy-enforcement-to-konnect
+- Databricks AI Gateway traffic splitting — https://docs.databricks.com/aws/en/ai-gateway/configure-traffic-splitting
+- Databricks cost FAQ — https://answers.databricks.com/much-does-it-cost-build-operate-custom-ai
+- Azure retail prices API — https://prices.azure.com/api/retail/prices
+- Azure AI Gateway generally available (17.11.2026) — https://techcommunity.microsoft.com/blog/integrationsonazureblog/azure-ai-gateway-is-now-generally-available-ship-faster-stay-in-control/4572644
+- OpenRouter prompt caching / provider sticky routing — https://openrouter.ai/docs/guides/best-practices/prompt-caching
 
 **Companion documents**
 

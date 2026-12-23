@@ -117,6 +117,43 @@ def test_the_persisted_curve_fills_a_level_the_ring_has_none_for():
     assert merged == {1.0: 80.0, 5.0: 30.0}
 
 
+def test_a_live_level_is_a_bounded_rolling_window():
+    """Issue #330: the store must not average over all samples ever.
+
+    One old level at 10 tok/s with a full window, then a full window at
+    20 tok/s: the point is 20, not the lifetime mean of 15. And the sample
+    count stays capped instead of growing without bound.
+    """
+    from ripple.curve import SAMPLE_CAP
+
+    store = CurveStore()
+    store.record("m5", "qwen", 1, 10.0, SAMPLE_CAP)
+    point = store.record("m5", "qwen", 1, 20.0, SAMPLE_CAP)
+
+    assert point.rate == 20.0
+    assert point.samples == SAMPLE_CAP
+
+    for _ in range(SAMPLE_CAP):
+        point = store.record("m5", "qwen", 1, 20.0, 1)
+    assert point.samples == SAMPLE_CAP
+    assert point.rate == 20.0
+
+
+def test_the_sample_window_is_stored_apart_from_the_write_stamp(tmp_path):
+    """`measured_at` is the write, `last_sample_at` the newest sample window."""
+    path = tmp_path / "curve.json"
+    store = CurveStore(path)
+    point = store.record("m5", "qwen", 1, 71.2, 4,
+                         measured_at="2026-12-05T10:00:00Z",
+                         last_sample_at="2026-12-05T09:59:55Z")
+
+    assert point.measured_at == "2026-12-05T10:00:00Z"
+    assert point.last_sample_at == "2026-12-05T09:59:55Z"
+    assert store.save() is True
+    again = CurveStore.load(path).points("m5", "qwen")[1.0]
+    assert again.last_sample_at == "2026-12-05T09:59:55Z"
+
+
 def test_the_merge_is_keyed_by_float_levels_and_sorted():
     """`curve()` has always answered float keys in level order; keep it."""
     store = CurveStore()

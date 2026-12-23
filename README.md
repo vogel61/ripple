@@ -40,8 +40,8 @@ Why a second Mac only helps when the work above RIPPLE is parallel:
 
 State: `ripple init`, `ripple discover`, `ripple doctor`, `ripple calibrate` and
 `ripple quiet` exist, the distribution builds as `ripple-proxy`, and the suite
-has 1564 tests — 1564 passed, 0 skipped, 266.52 s (`python -m pytest -q`,
-23.11.2026; a snapshot with a date on it, not a target).
+has 2,648 tests — 2,648 passed, 0 skipped, 437.63 s (`python -m pytest -q`,
+22.12.2026; a snapshot with a date on it, not a target).
 Start with [`docs/install.md`](docs/install.md) (English, the primary document)
 or [`docs/install-de.md`](docs/install-de.md) (German).
 
@@ -105,7 +105,7 @@ candidate instead of aborting:
    model would evict a model that a running thread holds (or that is pinned). If no
    node can take the request without evicting, the answer is HTTP 503 naming the
    conflict. **Where no forecast exists** — the node reports no `residency`, the guard
-   is off, or `estimated_size` is unknown — the load is allowed **unchecked**, and
+   is off, or `resident_size` is unknown — the load is allowed **unchecked**, and
    oMLX's own LRU decides what goes. See *Protected and unprotected loads* below.
 
 Capacity comes before the deficit rule: no new thread goes to a node with
@@ -120,12 +120,14 @@ that survives a compressed conversation.
 
 ## Protected and unprotected loads
 
-RIPPLE issues no load command. It places a request, and oMLX loads the model if it is
-not resident. Two kinds of load follow from that, and only one of them is checked.
+RIPPLE starts two loads itself — a calibration, and the preload of a locked or pinned
+model as soon as its node is healthy (`docs/manual-en.md` §1). Otherwise it only places
+a request, and oMLX loads the model if it is not resident. Two kinds of load follow from
+that, and only one of them is checked.
 
 | | Protected | Unprotected |
 |---|---|---|
-| When | the node reports `residency` and `ceiling_bytes`, and `estimated_size` is known for every loaded model | any of those is missing, or the eviction guard is off for that host |
+| When | the node reports `residency` and `ceiling_bytes`, and `resident_size` is known for every loaded model | any of those is missing, or the eviction guard is off for that host |
 | What RIPPLE knows | `sum(loaded) + new <= hard_threshold × ceiling` — or exactly which idle models would go | nothing; no arithmetic is done |
 | What it does | refuses the host if a locked, pinned or running model would go (503 `model_locked` / `conflict`); otherwise allows it, or allows it after an idle eviction (`evict_idle`) | allows it |
 | What you see | `x-ripple-reason: cold_load` or `evict_idle`, and the note on the request log line | `x-ripple-reason: cold_load` — **the same token**; the note `no_eviction_forecast`, `size_unknown` or `no_ceiling` appears only in `decision=` on the log line |
@@ -140,10 +142,11 @@ fleet), but not in the response the client gets.
 - Models only one node offers (e.g. a large model that only alpha has) go 100 % there. 3:2 only
   applies to models **both** nodes offer.
 - The smaller node pays a cold load whenever a spill lands on it and the model is not
-  resident — 60–70 s for a 400 GB model. RIPPLE does not preload it: `warmup` is accepted
-  in the configuration but does nothing, and `ripple config` warns about it. Keep the
-  model warm on the smaller node with a periodic request, or accept the load.
-- The eviction guard needs `estimated_size` and `final_ceiling` from the
+  resident — 60–70 s for a 400 GB model. `warmup` is accepted but inert, warning at
+  startup; a locked or pinned model is preloaded as soon as its node is healthy
+  (`docs/manual-en.md` §1). Keep the model warm on the smaller node with a periodic
+  request, or accept the load.
+- The eviction guard needs `resident_size` and `final_ceiling` from the
   backend. Without them (adapter without `residency`) the guard switches itself
   **off visibly** — `eviction_guard: false` in `/healthz` and a banner in the
   dashboard. That flag is the fleet's AND, while `guard_enabled` is per host: a node
@@ -277,7 +280,7 @@ See `config.example.yaml` (commented). Short version:
 | `discovery.interval_seconds` | how often models/residency are re-read |
 | `placement.quiet_file` / `placement.quiet_max_minutes` | measurement-window store (default `~/.ripple/quiet.yaml`) and its upper bound in minutes (240) |
 | `placement.curve_file` | the measured decode curve (default `~/.ripple/curve.json`) |
-| `warmup` | accepted and **inert** — RIPPLE issues no load command (FA-16 not implemented); a non-empty list warns at startup |
+| `warmup` | accepted and **inert** (FA-16 not implemented); a non-empty list warns at startup; locked or pinned models are preloaded (`docs/manual-en.md` §1) |
 
 The runtime overlay (`~/.ripple/runtime.yaml`) also carries the load keys:
 `load_keys.<host>.models.<model>.pp_tps` / `.tg_tps` and a measured prefill

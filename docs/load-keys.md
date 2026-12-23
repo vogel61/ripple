@@ -52,6 +52,20 @@ Three levels, and the more specific one wins:
   (isotonic, because a larger prompt is never prefilled slower per token). The
   curve is model-level only — `pp_curve` requires `model`.
 
+The decode **concurrency curve** (`rate_h(n)`, `placement.curve_file` →
+`~/.ripple/curve.json`) is a separate document from the load keys: one point per
+(node, model, level) with `rate`, `samples`, `measured_at`, `last_sample_at` and
+`source`. Since #330 the live flush submits only new 5 s buckets, `samples` is a
+bounded rolling window (at most 720 buckets) rather than a lifetime count, and
+`last_sample_at` names the newest sample window while `measured_at` is only the
+write stamp; the isotonic repair behind `rate_h(k)` is sample-weighted PAV instead
+of a running maximum. Since #332 the live curve's primary channel is the
+**per-request sample**: every completed request adds one `(n_during_decode, rate)`
+observation — the mean in-flight `tg` stream count over its own decode interval
+(rounded to the integer level), with `rate = completion_tokens /
+generation_duration` — and `samples` counts those requests one each; the 5 s
+ring's EMA buckets are only the fallback for a level no request sample exists for.
+
 A pair without a curve has a five-step price chain, in this order: the size
 curve → the persisted scalar `pp_tps` (model level, else node level) → the
 configured `placement.rebind.default_pp_tps` → the ledger's cold prefill rate
@@ -295,7 +309,10 @@ the node back to the weights for a reason nobody asked for.
 batch size, so the ledger counts the work per pair (`HostCounters.models_m`,
 `models_h`) and the estimator reads the pair. A model switch therefore has its
 own numbers from the first request, and an old model cannot colour a new one's
-rate for 24 h.
+rate for 24 h. Beside the work fields each pair bucket also carries
+`stream_seconds` (Σ n · dt from the probe tick), so the mean concurrency of a
+minute is `stream_seconds / sampled_seconds` and the split can be measured by
+time, not by thread count (issue #146).
 
 **The operator wins.** A rate the operator set — an admin POST without a
 `source` mark, a hand edit of `runtime.yaml`, a line in `config.yaml` — is

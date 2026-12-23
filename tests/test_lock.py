@@ -85,7 +85,7 @@ def _hosts(a, b):
 
 
 def _client(harness) -> dict[str, str]:
-    """A client key: the config has auth on, so a chat needs one (FA-23)."""
+    """A client key: the config has auth on, so a chat needs one."""
     return bearer(harness.ripple.keys.create(f"client-{uuid.uuid4().hex[:8]}",
                                              "interactive").key)
 

@@ -30,7 +30,7 @@ from pathlib import Path
 import pytest
 
 from ripple.config import (AuthConfig, DiscoveryConfig, ReplicationConfig, StatsConfig)
-from ripple.host_stats import (WORK, HostStats, cross_from_usage,
+from ripple.host_stats import (STATES, WORK, HostStats, cross_from_usage,
                               state_from_activity)
 
 from tests.support import (StubModel, bearer, chat_body, host_config, make_config,
@@ -127,16 +127,71 @@ def test_a_host_that_has_never_answered_contributes_nothing():
     assert snapshot["sampled_seconds"] == 10.0
 
 
-def test_a_host_that_stops_answering_keeps_its_last_state():
-    """The interval is charged to the state that was last seen — otherwise the
-    five states would no longer add up to the window, which is the one claim the
-    block makes. A node that is silent was last seen doing something."""
+def test_a_host_that_stops_answering_stops_charging():
+    """A host missing from `states` is dropped from the observation, not kept
+    in its last state (issue #330): the states add up to the time the host was
+    actually observed, never to the wall clock since the start."""
     ledger = HostStats(["A", "B"])
     ledger.sample({"A": "decode", "B": "idle"}, now=1000.0)
-    ledger.sample({"A": "decode"}, now=1010.0)      # B silent this tick
-    rows = {row["name"]: row for row in ledger.snapshot(now=1010.0)["hosts"]}
+    ledger.sample({"A": "decode", "B": "idle"}, now=1010.0)   # 10 s each
+    ledger.sample({"A": "decode"}, now=1020.0)                # B silent this tick
+    ledger.sample({"A": "decode"}, now=1030.0)                # B still silent
+    rows = {row["name"]: row for row in ledger.snapshot(now=1030.0)["hosts"]}
+    assert rows["A"]["decode"] == 30.0
     assert rows["B"]["idle"] == 10.0
     assert rows["B"]["sampled_seconds"] == 10.0
+    assert sum(rows["B"][state] for state in STATES) == pytest.approx(
+        rows["B"]["sampled_seconds"])
+    # A host that answers again starts charging from its next answer on.
+    ledger.sample({"A": "decode", "B": "idle"}, now=1040.0)
+    rows = {row["name"]: row for row in ledger.snapshot(now=1040.0)["hosts"]}
+    assert rows["B"]["idle"] == 10.0
+    ledger.sample({"A": "decode", "B": "idle"}, now=1050.0)
+    rows = {row["name"]: row for row in ledger.snapshot(now=1050.0)["hosts"]}
+    assert rows["B"]["idle"] == 20.0
+
+
+def test_a_maintenance_tick_charges_maintenance_seconds():
+    """Maintenance time is part of the sampled window, charged instead of a
+    state, so the five states plus `maintenance_seconds` add up to
+    `sampled_seconds` (issue #330)."""
+    ledger = HostStats(["A"])
+    ledger.sample({"A": "idle"}, now=1000.0)                   # observation only
+    ledger.sample({"A": "idle"}, now=1010.0, maintenance={"A"})  # 10 s maintenance
+    ledger.sample({"A": "idle"}, now=1020.0, maintenance={"A"})  # 10 s maintenance
+    ledger.sample({"A": "idle"}, now=1030.0)                   # state dropped
+    ledger.sample({"A": "idle"}, now=1040.0)                   # 10 s idle
+    row = ledger.snapshot(now=1040.0)["hosts"][0]
+    assert row["maintenance_seconds"] == 20.0
+    assert row["idle"] == 10.0
+    assert row["sampled_seconds"] == 30.0
+    assert sum(row[state] for state in STATES) + row["maintenance_seconds"] == \
+        pytest.approx(row["sampled_seconds"])
+    # A maintenance host that does not answer the probe is still booked as
+    # maintenance: the window is operator-declared, not guessed from a probe.
+    ledger.sample({}, now=1050.0, maintenance={"A"})
+    row = ledger.snapshot(now=1050.0)["hosts"][0]
+    assert row["maintenance_seconds"] == 30.0
+    assert row["sampled_seconds"] == 40.0
+
+
+def test_maintenance_seconds_survives_a_restart(tmp_path):
+    """`maintenance_seconds` is carried by the row and both bucket maps."""
+    first = _ledger(tmp_path)
+    first.sample({"A": "idle", "B": "idle"}, now=1000.0)
+    first.sample({"A": "idle", "B": "idle"}, now=1010.0, maintenance={"B"})
+    first.sample({"A": "idle", "B": "idle"}, now=1020.0, maintenance={"B"})
+    first.flush(force=True, now=1020.0)
+
+    second = _ledger(tmp_path)
+    second.load()
+    row = {r["name"]: r for r in second.snapshot(now=1020.0)["hosts"]}["B"]
+    assert row["maintenance_seconds"] == 20.0
+    assert row["sampled_seconds"] == 20.0
+    window = {r["name"]: r
+              for r in second.snapshot(now=1020.0, period="24h")["hosts"]}["B"]
+    assert window["maintenance_seconds"] == 20.0
+    assert window["sampled_seconds"] == 20.0
 
 
 # ---------------------------------------------------------------------------
@@ -238,6 +293,26 @@ def test_a_request_that_never_reached_the_node_is_an_error_not_a_request():
     ledger.error("A")
     row = ledger.snapshot()["hosts"][0]
     assert row["requests"] == 0 and row["errors"] == 1
+    for period in ("15m", "24h"):
+        windowed = ledger.snapshot(period=period)
+        row = windowed["hosts"][0]
+        assert row["requests"] == 0 and row["errors"] == 1, period
+        assert windowed["fleet"]["errors"] == windowed["total"]["errors"] == 1
+    assert ledger.snapshot()["fleet"]["errors"] == ledger.snapshot()["total"]["errors"]
+
+
+def test_errors_in_two_different_minutes_both_land_in_the_window_totals():
+    ledger = HostStats(["A"])
+    first, second, now = 1_800_000_000.0, 1_800_000_060.0, 1_800_000_120.0
+    ledger.error("A", at=first)
+    ledger.error("A", at=second)
+    for period in ("15m", "24h", "30d"):
+        windowed = ledger.snapshot(now=now, period=period)
+        assert windowed["hosts"][0]["errors"] == 2, period
+        assert windowed["hosts"][0]["requests"] == 0, period
+        assert windowed["total"]["errors"] == 2, period
+        assert windowed["fleet"]["errors"] == 2, period
+    assert ledger.snapshot(now=now)["hosts"][0]["errors"] == 2
 
 
 def test_the_cross_check_is_read_from_the_nodes_own_totals():

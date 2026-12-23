@@ -1,6 +1,7 @@
 # Olla evaluation against two oMLX instances
 
 **Date:** 14 November 2026
+**Refreshed:** Dec 21st, 2026 — figures and statements re-read from primary sources; the Nov 20 screening was not repeated.
 **Test object:** `thushan/olla` v0.1.0 and v0.0.29 (Apache-2.0, Go)
 **Setup:** Olla as a local process (127.0.0.1) in front of alpha (`localhost:8000`) and
 beta (`192.0.2.12:8000`), both with `type: omlx`.
@@ -58,7 +59,11 @@ failed to load endpoints from config: invalid endpoint config for "alpha":
 unsupported endpoint type: omlx, supported types: [llamacpp lm-studio ollama auto]
 ```
 
-The documentation says "Since Olla v0.0.28" — the profile exists in the source code
+**Resolved in v0.2.0 (2026-11-24):** the macOS zip now ships `config/profiles/` (14 profiles, including `omlx` and `rapid-mlx`); the v0.1.0 and v0.0.29 zips still lack it ([v0.2.0 zip listing](https://github.com/thushan/olla/releases/download/v0.2.0/olla_v0.2.0_macos_arm64.zip), read 2026-12-21; not executed here).
+
+The measurements in §4–§7 remain measurements of v0.1.0 and v0.0.29 from 14.11.2026; v0.2.0 was not re-measured. By inspection of the v0.2.0 release notes and source, the routing verdict is unchanged: still three balancers (`least-connections`, `priority`, `round-robin`), no weight field, no residency criterion and no eviction guard ([v0.2.0 release](https://github.com/thushan/olla/releases/tag/v0.2.0), [repository](https://github.com/thushan/olla), read 2026-12-21).
+
+In the v0.1.0 and v0.0.29 zips, the documentation says "Since Olla v0.0.28" — the profile exists in the source code
 (`config/profiles/omlx.yaml`) but is not shipped. After pulling the
 twelve profile files from the tag it runs immediately:
 
@@ -72,6 +77,7 @@ Registering provider routes from profiles, count=12
 for exactly this configuration. The tool does not check
 endpoint types. A green validation result is therefore no
 promise of a successful start — for a production environment a serious defect.
+Static inspection of `validate.go` at v0.2.0 shows URL validation plus profile loading and still no endpoint-type check (not executed; [v0.2.0 repository](https://github.com/thushan/olla/tree/v0.2.0), read 2026-12-21).
 
 ---
 
@@ -241,8 +247,8 @@ availability, not residency.
    author has explicitly ruled out lifecycle control. To put two features of this
    size against a project's design decision is not a
    reliable plan.
-5. **Before every use of Olla:** pull `config/profiles/` from the tag and
-   verify the start — `--validate-config` is not enough.
+5. **Before every use of Olla:** verify the start — `--validate-config` is not enough. On v0.1.0 and
+   v0.0.29 pull `config/profiles/` from the tag first; v0.2.0 ships it.
 
 ---
 

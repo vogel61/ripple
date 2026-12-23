@@ -3,11 +3,90 @@
 All notable changes to this project. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.9.0] - 2026-12-23
+
+### Added
+
+- **A prefill headroom forecast before dispatch (#130).** oMLX's own prefill guard can
+  evict an idle model — even a locked one — when a large prompt needs memory, and the reload
+  costs minutes (10.12.2026: `predicted=13.97GB` for 213,270 prompt tokens, the 79.7 s reload of
+  DeepSeek-V4.1-Flash). RIPPLE now prices the prompt before it chooses a host:
+  `placement.prefill_reserve()` charges `PREFILL_BYTES_PER_TOKEN = 70_335` bytes per prompt
+  token, `prefill_headroom()` subtracts the resident sizes of the loaded engines from
+  `hard_threshold × ceiling`, and `prefill_veto()` refuses a host whose headroom the prompt would
+  exceed. `choose()` answers **503 `prefill_headroom`** (after the lock, before the cap),
+  `admit()` vetoes a load the same way, and the proxy falls back only to a host that already has
+  the model loaded and room for the prompt — never to a cold start. The reason is translated in
+  all 16 catalogs; manual §5.4, §4.5 and the new §6.2 describe it, FA-18 names the reserve.
+
+- **`stream_seconds` per (host, model) bucket (#131).** The ledger now records how many
+  streams were in flight over time: `stream_seconds` = Σ n·dt (n = prefill + decode streams,
+  left-Riemann over the 2 s ticks) in every `models_m` and `models_h` bucket, next to
+  `sampled_seconds`, `requests`, `completion_tokens` and `generation_seconds`. `HostStats`
+  gains `sample_streams()` and `add_stream_seconds()`, `HostRuntime.stream_counts()` feeds the
+  same candidates as the rate series, and the field persists, resets and snapshots like the
+  other counters (the snapshot shape is unchanged).
+
+- **`maintenance_seconds` per host row and bucket (#132).** Time a host spends in an
+  operator-declared maintenance window is booked as `maintenance_seconds` instead of a state
+  and counted in `sampled_seconds`, so the five states plus `maintenance_seconds` add up to
+  `sampled_seconds` — and a host that stopped answering is charged nothing after its last
+  answer (`HostStats.sample()` drops it from `_observed`). The Ledger glossary names both
+  terms — `stream_seconds` and `maintenance_seconds` — in all 16 languages.
+
+- **The split line: what the fleet is actually splitting by (#133).** `/healthz →
+  threads.split` reports, for the model with the most bound threads: `target {share, source}`,
+  `weight_share`, `actual_share`, 24 h `work` (`generation_seconds` / `completion_tokens`),
+  `tg_tps` with its age (`tg_age_s`, 60 s gate) and `warm_ttft_s` — `null` wherever a value is
+  missing, `split: null` without bound threads. The dashboard shows the line in the fleet block
+  with a tooltip (7 new i18n ids in all 16 catalogs); manual §6.8 explains it. No equal-time
+  claim: the line reports, the operator decides.
+
+- **Per-request curve samples `(n_during_decode, rate)` at completion (#134).** A `tg`
+  time integral per model — with the prefill-deadline promotion and `TG_POINT_CAP = 512`
+  checkpoints, so a past instant can be read back — lets a request read the mean number of
+  decode streams over its own decode interval. `record_rate()` takes the first-token mark
+  (streaming) or `usage.generation_duration` (non-streaming) and files the sample at the
+  rounded level (at least 1). `curve()` and `curve_weights()` read the request samples first;
+  the ring's EMA buckets are the fallback for levels no request sample covers; `_flush_curve()`
+  submits them incrementally. `_sample_series()` stays as it was for the chart.
+
+### Changed
+
+- **The curve ring is fresh, the store is bounded, the flush is incremental, the isotonic
+  repair is a sample-weighted PAV (#132).** `_ring_curve()` no longer filters at read
+  time (the 900 s ring is what it says); `CurveStore` keeps at most `SAMPLE_CAP = 720` points
+  per level and carries `last_sample_at` next to `measured_at`; `_flush_curve()` sends only new
+  5 s buckets (`points_since`); `_curve_rate()` repairs `T(k) = k·rate(k)` with a
+  sample-weighted pool-adjacent-violators pass instead of a running maximum — one outlier no
+  longer lifts every higher level (47, 67, 47, 53 → 47, 56, 56, 56).
+
+- **`weight: auto` is dropped (#131, NZ-9).** The share of new threads stays the
+  operator's `weight` or the measured `tg` target share of the `load_keys`; the split line
+  shows the deviation, the operator decides. Recorded as NZ-9 in `docs/requirements.md` §4 and
+  quoted in `docs/comparisons/baseline.md` §3.
+
+- **A tested LiteLLM-in-front recipe (#135).** Manual §7.5 carries the copy-paste config
+  (timeout 600 and stream_timeout 600, `disable_cooldowns: true`, `num_retries: 0`,
+  `background_health_checks: false`, `forward_client_headers_to_llm_api: true`), measured with
+  LiteLLM 1.115.0: a chat with `X-Session-Id` answers in 0.12 s, a 503 passes through in
+  0.08 s, and LiteLLM's defaults cost 4.2–5.0 s and three RIPPLE requests per client call.
+  `docs/comparisons/litellm.md` §9 links to it. The competitive comparisons were refreshed to
+  2026-12-21, `docs/comparisons/baseline.md` was re-inventoried at 0.8.0 and its flagged
+  sentences corrected.
+
+### Fixed
+
+- **A windowed period counts the requests a node never answered (#136).** `HostStats.error()`
+  charged only the cumulative counter; a 1 h or 24 h window lost every error that never reached
+  a node. It is now charged to the cumulative counter and the two bucket maps at the same
+  instant (`requests` stays untouched: the node never saw it), exactly as `reset` does.
+
 ## [0.8.0] - 2026-12-21
 
 ### Added
 
-- **`resident_size` per (host, model), with its source and uncertainty (#318).** oMLX 0.8.x
+- **`resident_size` per (host, model), with its source and uncertainty (#126).** oMLX 0.8.x
   can keep parts of a model on SSD (DeepSeek V4.1 Engram tables, Qwen4 PLE tables, hy4
   Engram, MoE expert offload), so `estimated_size` overstates what the node must hold
   resident. RIPPLE now parses `/v1/models/status → resident_estimated_size` and reads
@@ -17,10 +96,10 @@ Versions follow [Semantic Versioning](https://semver.org/).
   `estimate` | `unknown`) and `size_uncertain` on every `models[].hosts[]` row, and
   `offload_metadata` (`available` | `absent` | `unavailable`) on every `hosts[]` row.
   `estimated_size` and `actual_size` stay untouched; the forecasts price `resident_size`
-  (#319).
+  (#127).
 
 - **The dashboard, glossary and `ripple doctor` show `resident_size`, its source and its
-  uncertainty (#320).** The dashboard's Size cell keeps `estimated / measured` and adds the
+  uncertainty (#128).** The dashboard's Size cell keeps `estimated / measured` and adds the
   planned resident size when it differs from the full checkpoint estimate (`230.1 GB with
   SSD offload`, `79.5 GB resident`), with a `?` marker and tooltip for `size_uncertain`
   (active offload with no published byte figure: expert offload on a family without a table,
@@ -35,7 +114,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
-- **Forecasts price a cold load with `resident_size`, not the full checkpoint (#319).**
+- **Forecasts price a cold load with `resident_size`, not the full checkpoint (#127).**
   `placement.residency_tier`, `HostRuntime._forecast` (and with it `preload_forecast`,
   `loadable`, `routing_level`), `proxy._supervise_load` and the calibration's candidate pick
   and eviction forecast now use `host.resident_size(...)` for the loaded engines and the new
@@ -44,9 +123,9 @@ Versions follow [Semantic Versioning](https://semver.org/).
   counted at its runtime plan (`resident_estimated_size`) instead of the full estimate. A
   `size_uncertain` model keeps the full estimate; a zero size counts as no size (the
   `unknown` branch), so a guardless node still answers `None`. `estimated_size` stays the
-  full checkpoint.
+  full checkpoint. Reported by @scottlowry in #123.
 
-- **The utility rate banner and doctor's `utility` line name the way out (#315).** The
+- **The utility rate banner and doctor's `utility` line name the way out (#124).** The
   message said what happens — the share falls back to the weight share until the estimator
   has `min_minutes` cold minutes of the model's traffic (`source: estimated`), and no tour
   visits a utility model — but not how to get rid of it. Both now end with the operator's
@@ -58,7 +137,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
   `banner.utility_rates` sentence is translated in all 16 catalogs.
 
 - **The calibration banner and doctor's `prefill` line name the command that runs the tour
-  (#316).** `banner.calibration` said a cold `{tokens}`-token prompt per pair prices the pair
+  (#125).** `banner.calibration` said a cold `{tokens}`-token prompt per pair prices the pair
   and offered `Decline {pair}`, but not what starts the measurement. It now reads "No prefill
   price for {pairs} — `ripple calibrate --prefill` sends one cold {tokens}-token prompt per
   pair and prices it; this line stays until it is measured or declined." and `ripple doctor`'s
@@ -68,7 +147,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
-- **The fleet card shows the oMLX version again (#321).** `OmlxBackend.version()` read
+- **The fleet card shows the oMLX version again (#129).** `OmlxBackend.version()` read
   `GET /api/cluster/node_id`, a route oMLX registers only while
   `server.distributed_inference_enabled` is on, so both nodes answered 404 and
   `hosts[].version` was null. The version now comes from `GET /api/status` (same API key,
@@ -92,7 +171,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
   `prefill_tour.unpriced_utility_pairs`, feeds the doctor line and `/healthz → calibration.utility`
   (with `utility_minutes`), and the page shows an informational banner (new id
   `banner.utility_rates`, English placeholder in the 14 untranslated catalogs) beside the chat
-  calibration banner — no button, nothing is sent (issue #300).
+  calibration banner — no button, nothing is sent (#111).
 
 - **The manual names the prefill tour, the estimator and the load keys.** §6.3 gained a
   subsection on how a prefill rate comes about — `ripple calibrate --prefill` (one cold
@@ -118,7 +197,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
   source it used (`pp_source=curve`, `pp=curve`). The admin API accepts and reports `pp_curve`
   (`POST/GET/DELETE /admin/nodes/{name}/load_keys`, `/healthz`), `tools/prefill_bench.py --push
   URL` posts a measured curve, and the dashboard's pp tooltip names the curve when one exists
-  (issue #290).
+  (#103).
 
 - **The admission cap comes from the node, not from a hand-written number.** `max_inflight: 8` in
   `config.yaml` was right by accident: oMLX runs that limit itself and publishes it on
@@ -216,7 +295,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
   serve). Admin endpoints, `/healthz`, the dashboard, `/v1/models` and loopback traffic are never
   affected, so the window cannot lock the operator out of his own instance. `/healthz → quiet`
   carries `open`, `until`, `seconds_left`, `minutes_left`, `keys`, `reason`, `since`, `by` and
-  `refused`, and `ripple doctor` reports an open window with its remaining time (issue #281).
+  `refused`, and `ripple doctor` reports an open window with its remaining time (#96).
 
 ### Changed
 
@@ -232,7 +311,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
   `_record_pp_probe` keeps `prompt_tokens / words` from the probe it just filed — the next prompt is
   sized by that measurement. The `pp_probe` line still names the size it measured (`prompt_tokens=`,
   now with `words=` beside it), so a probe that comes back too small stays visible in the log instead
-  of silently pricing a 135k move. Cooldown and cadence untouched; the size curve of issue #290 is a
+  of silently pricing a 135k move. Cooldown and cadence untouched; the size curve of issue #103 is a
   later wave.
 
 - **The node identity no longer depends on the cluster feature: `owner_hash` is the machine.** The
@@ -257,7 +336,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
   silence; and an unreadable `device-info` (a 401 after a key rotation) is "unknown", not "a
   different machine" — nothing is moved and nothing is deleted, and the curve is still found by the
   host association. `version()` is untouched and stays unknown, because the cluster route was its
-  only source (issue #284).
+  only source (#98).
 
 ### Fixed
 
@@ -275,25 +354,25 @@ Versions follow [Semantic Versioning](https://semver.org/).
   type(s) for |: 'types.GenericAlias' and 'NoneType'`, before the configuration check and the test
   request. The aliases are `Optional[...]` now, the `install_tour` import sits inside the tour step's
   `try` (an import failure is the step's WARN, not a crash), and `tests/test_py39.py` scans every
-  module for `|` in import-time expressions — not only route annotations (issue #306).
+  module for `|` in import-time expressions — not only route annotations (#113).
 
 - **`ripple init --home-dir` now writes `placement.quiet_file` and `placement.curve_file` under that
   home** — it wrote every other store there, these two stayed at `~/.ripple/quiet.yaml` and
   `~/.ripple/curve.json`. A fresh install under `--home-dir` read the production instance's quiet
   window and wrote its decode sweep into the production's curve file, where the next save of the
-  production instance dropped it again (issue #302).
+  production instance dropped it again (#114).
 
 - **`ripple calibrate --curve` no longer treats a `markitdown` converter as a chat candidate.** The
   sweep's filter (`not is_utility_type(...)`) let a converter through: 4
   `calibration_curve_level_skipped … reason=no sample` WARNs per node and a misleading `models` list.
   The filter is the tour's `has_prefill` classifier (`llm`/`vlm`, an empty type still counts as chat)
-  (issue #303).
+  (#115).
 
 - **`ripple calibrate --load` finishes on a node whose largest model fills it.** The job loaded the
   largest candidate first and kept it loaded while it tried the next; on a 512 GB node the 453 GB
   model left no room, both remaining candidates were refused and the job failed with `only 1 load(s)
   could be measured; a curve needs two`. Each measured model is now unloaded before the next load —
-  every load starts from the same residency (issue #304).
+  every load starts from the same residency (#116).
 
 - **Docs: the allow-list default is every offered model since #193** — `docs/install.md` §3.1 (sample
   transcript and the "Name, weight, models" paragraph), `docs/install-de.md` and `docs/manual-en.md`
@@ -311,7 +390,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
   model some node holds now (`routable`) first — no load at all —, else a **locked** chat model (its
   load is wanted anyway), else the first chat model `/v1/models` names; utility models (embedding,
   reranker) are never candidates, and a fleet with no chat model, or one where every chat model is
-  `blocked`, gets a sentence instead of an unrelated 503 (issue #301).
+  `blocked`, gets a sentence instead of an unrelated 503 (#112).
 
 - **The estimator can price an embedding: a pure-prefill minute without `cached_tokens` counts as cold.**
   Embedding and rerank endpoints report no cache counters, so their minute rows never carry
@@ -324,7 +403,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
   `is_cold_prompt` gives a live observation — while chat minutes without the field keep the #289
   rule and are still skipped. From the 15:00 ingest ledger this prices M5 ~6 900 and M3 ~1 380
   tok/s, and `target_share(host, "pp", model)` follows the rate ratio instead of the weights
-  (issue #298).
+  (#101).
 
 - **`ripple doctor`'s name column overflowed and its §4 sample was stale.** `calibration` (11
   characters) was wider than `_NAME_WIDTH = 10`, so its line started its description one column
@@ -332,7 +411,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
   price, not the load/decode calibration file). `policy-seed` (11) is `policy` for the same reason.
   The sample output in `install.md` §4 and its German mirror now carries the real 18-check output
   of a single-node install — including `quiet`, `prefill`, `seed` and `policy` — and the check
-  table lists every row (issue #295).
+  table lists every row (#110).
 
 - **`ripple doctor` asked an embedding for a prefill price.** The `calibration` line (#292) treated
   every pair named in `config.yaml` as a chat model, because `_DeclaredHost.model_type()` answered
@@ -347,7 +426,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
   says why ("the configuration does not type models, and no service is running to ask") instead of a
   WARN naming pairs it cannot judge; doctor still needs no service to run. The non-resident pairs
   stay in the list — a pair without a price is still a pair without a price — and the line now names
-  which of them need a load first, the reason the banner leaves them out (issue #294).
+  which of them need a load first, the reason the banner leaves them out (#109).
 
 - **A ledger minute written before `cached_tokens` existed was read as a cold minute, so the filter
   from #285 passed everything it was built to remove.** `host_stats.is_cold_prompt` answers "cold"
@@ -364,7 +443,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
   answers `no_sample` on the current ledger until enough **new** cold minutes exist, the pair keeps
   the operator value or none, and placement falls back to `hosts[].pp_tps` or the weight. A foreign
   backend that never reports the field gets no ledger-derived `pp`; the operator value and the
-  rebind path still work (issue #289).
+  rebind path still work (#100).
 
 - **The load key priced cache hits as capacity, so `pp_tps` came out at 265 804 tok/s.** The
   estimator takes a p90 of the per-minute `prompt_tokens / prefill_seconds`, and oMLX reports the
@@ -382,7 +461,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
   The throughput bound for prefill-only minutes stays: that one is about the queue, not the cache.
   The consequence is written down where the number is made: cold minutes are rare on this fleet, so
   `no_sample` is the normal outcome for hours and the pair keeps the operator's value or none — never
-  a value invented to fill the gap (issue #285).
+  a value invented to fill the gap (#99).
 
 - **Embeddings and reranks were invisible to the placement rule, so a bulk ingest pinned itself to one
   node.** `_deficit()` counted a node's load as `max(weighted_slots + ephemeral, inflight)` — and
@@ -394,7 +473,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
   disjoint (a utility request is deliberately not ephemeral), so the load term is their sum — the node's
   real concurrency — with the `+1.0` cap on the claim unchanged. A chat turn is now also placed away
   from a node that is embedding, and vice versa: the GPU is shared, which is what the docstring always
-  said (issue #282).
+  said (#102).
 
 - **The documentation matches the code again — a full audit against every change since 0.6.1
   (issues #310–#313).** `docs/manual-en.md` and `docs/glossary.json` (mirrored into §10, four new
@@ -422,7 +501,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
   share stayed on the weight for ever. `_prefill_from_clock` now fills `prompt_tokens` from
   `total_tokens` for prefill-only work (embedding, rerank) when the backend named none, and takes
   the prefill seconds from the request's own wall clock as it already did for an embedding; a
-  chat turn with the same usage shape stays `requests_without_usage` (issue #308).
+  chat turn with the same usage shape stays `requests_without_usage` (#117).
 
 - **The Σ tok/s cell is the cluster's parallel throughput again, not the sum of per-thread
   rates.** `capacityOf()` summed `models[].hosts[].tg_tps` — the per-request decode EMA, which
@@ -432,7 +511,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
   out, n = 0 contributes 0.0, no host with a number is `—`. `tg_tps` stays where it is (the model
   cell's `tok/s`, the distribution's ÷ n) — the rate one thread gets on a node, good for
   calibration, not a capacity marker. Manual, glossary (16 files), `dashboard-design.md` and the
-  tooltip follow (issue #309).
+  tooltip follow (#118).
 
 ## [0.6.1] - 2026-12-13
 
@@ -447,7 +526,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
   A host without a measured rate is unknown, not 0, and does not enter the sum; a model that no host
   has measured reads `—`, and the total row reads `—` as well, because capacity is a property of one
   model and two models share the same machines. The delivered rate did not vanish — it sits in the
-  cell's tooltip beside the capacity, with the sample it was taken from (issue #274).
+  cell's tooltip beside the capacity, with the sample it was taken from (#91).
 
 - **The fleet card's two rate columns were two hardcoded em dashes and a sentence.** `tok/s` and
   `je Anfrage ÷ n` carried the sentence "No rate for the fleet — the fleet card carries each node's
@@ -458,14 +537,14 @@ Versions follow [Semantic Versioning](https://semver.org/).
   the rate of one stream while it generates, whose quotient is the time-averaged number of
   generating streams. The sentence for the remaining case names why a node has no rate, and below
   820 px each row keeps its `gesamt … tok/s · je Anfrage …` line instead of the two columns
-  (issue #278).
+  (#92).
 
 - **`Ziel` / `Ist` / `Abweichung` read as one arithmetic that did not add up.** All eight heads of
   the distribution block were equally bold, so the three comparison columns and the five context
   columns around them looked like a single statement. The three now sit under a bracket band over
   exactly those columns, and the context columns `tok/s`, `je Anfrage` and `Anfragen` step back
   (`font-weight: 500`, dimmed): the row is one comparison, and the numbers beside it are the reasons
-  for it (issue #277).
+  for it (#93).
 
 ### Fixed
 
@@ -475,19 +554,19 @@ Versions follow [Semantic Versioning](https://semver.org/).
   9 px. The heads wrap now and a long word may break inside (`overflow-wrap:anywhere`,
   `hyphens:auto`, and the document carries `lang`, so the browser hyphenates the right language);
   a second line costs the block 15 px once, a wider column would cost the bar. Measured after: 0
-  overflowing cells in all sixteen languages (issue #276).
+  overflowing cells in all sixteen languages (#94).
 
 - **Ten `load.*` ids carried the English sentence in fourteen catalogs.** `cross_book`,
   `cross_ledger_shorter`, `cross_no_range`, `cross_same_span`, `data_since`, `fleet_503`, `fleet_507`,
   `rate_sample`, `reset_confirm` and `reset_confirm_empty` were English in `cs, el, es, fr, hr, hu,
   it, pl, pt, ru, sk, sl, tr, zh`; German already had them. They are translated now. Formulas and
-  units (`{state} — {t} · {pct} %`, `⌀ tok/s`) stay untranslated by rule (issue #275).
+  units (`{state} — {t} · {pct} %`, `⌀ tok/s`) stay untranslated by rule (#95).
 
 ## [0.6.0] - 2026-12-13
 
 ### Added
 
-- **The statistics reset asks first and names the loss** (issue #270). One mis-click on `löschen`
+- **The statistics reset asks first and names the loss** (#88). One mis-click on `löschen`
   deleted months of ledger: the button sits next to the period selector and fired on the first click.
   It now opens a confirmation that reads the numbers it is about — *Reset the ledger? This deletes 413
   requests, 1.47 Mtok prompt and 0.06 Mtok completion tokens recorded over 2 h since 16.11. 11:46 —
@@ -495,7 +574,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
   request, no spinner, no re-read. On an empty ledger the sentence says that instead of asking about
   nothing.
 
-- **One period for the whole load block** (issue #259). The block answered for two spans at once: the
+- **One period for the whole load block** (#80). The block answered for two spans at once: the
   two counters above the tables came from the ledger (hours, since a reset), the model table from a
   900-second series. Measured on a running instance: 9,087 requests / 1.18 G tokens against 7
   requests / 214 k tokens, a factor of 5,500. The ledger now carries a per-model row and minute/hour
@@ -504,19 +583,19 @@ Versions follow [Semantic Versioning](https://semver.org/).
   immediately. `/healthz` gains `load.period`, `load.data_since` and `load.models[]`; an unknown
   token is a `400`, not a silent fallback.
 
-- **The fleet counters are the fourth block of §2.1** (issue #265). Requests, errors, 503 and 507
+- **The fleet counters are the fourth block of §2.1** (#83). Requests, errors, 503 and 507
   refusals, thread hits, threads new, evicted and rebound — the same period as the three tables above,
   from a bucketed fleet row. The §1 strip that carried five of them, and its two "since start"
   sentences, are gone; uptime stays in the footer, where a process lifetime belongs.
 
-- **`⌀ tok/s` is a decode rate over the period** (issue #264). The model table's last column is now
+- **`⌀ tok/s` is a decode rate over the period** (#82). The model table's last column is now
   Σ `completion_tokens` / Σ `generation_seconds`: how fast the model computes while it computes.
   Idle time does not dilute it, contention from other models on the same node does — that is the
   honest reading of a shared machine. Below 30 s of generation the cell and the total say `—`; the
   total is the quotient of the sums, not the sum of the rates (mock fleet: 25.6 against an unweighted
   33.5). The `~` and `≥` marks and the bucket-age caption went with the old semantics.
 
-- **One declared reason vocabulary** (issue #266). `ripple/reasons.py` holds 33 tokens in three groups
+- **One declared reason vocabulary** (#84). `ripple/reasons.py` holds 33 tokens in three groups
   — routing, migration, refusal — each with the sentence that defines it, plus the ten tokens that
   only ever appear in `optimizer_skip` log lines. Every token has a catalog entry in all 16 languages
   and a row in the manual's table, and a test compares code, catalog and table in both directions, so
@@ -533,37 +612,37 @@ Versions follow [Semantic Versioning](https://semver.org/).
   generates) — their quotient is the time-averaged number of generating streams, which is the `n` the
   model block divides by, so both blocks speak one vocabulary. Live on 13.12. (window 10,592 s):
   alpha 26.7 · 51.1, beta 12.6 · 42.0. A node without counted usage keeps `—` and says why.
-- **The fleet band says which of its numbers are inside another** (issue #271). `503` and `507` are
+- **The fleet band says which of its numbers are inside another** (#89). `503` and `507` are
   counted inside `errors` — every `status >= 400` goes into the same total — and the three cells sat
   side by side as if they added up. They are labelled `of which 503` / `of which 507`, the errors
   tooltip says both are part of it, and the manual has the entry it was missing: the causes of a 503
   (no node offering the model, `no_slot` from a node, a locked model, one switched off or hidden, a
   fleet momentarily full) and the single cause of a 507. The mock carried ten refusals under three
   errors; a test now pins `errors ≥ 503 + 507` on the payload.
-- **The `503` tooltip no longer counts to two** (issue #271). It said "503 sums two refusals" while the
+- **The `503` tooltip no longer counts to two** (#89). It said "503 sums two refusals" while the
   dispatcher had five ways to answer 503. It names them in four readable groups now and says that the
   number alone does not tell which.
 
-- **The cross-check asks for the period's own range** (issues #268, #269). The row reads each node's
+- **The cross-check asks for the period's own range** (#86, #87). The row reads each node's
   own SQLite and always asked for `today`, whatever period the block showed — while the node knows
   only `today · 7d · 30d`. It now asks for `7d` or `30d` when the period has an equivalent, and has
   three states instead of two numbers: comparable, `no_node_range` (the node has no such span) and
   `ledger_shorter` (the span matches but the ledger does not cover it — the case that made a
   four-hour ledger sit inside a seven-day window and invite 6 against 20,463). None of the three
   looks like a failed read.
-- **The reason column's table is complete and counted** (issue #266). The manual claimed twenty-six
+- **The reason column's table is complete and counted** (#84). The manual claimed twenty-six
   tokens and listed 27; the second-most-common token in the live buffer — `delta_non_positive`, 56 of
   200 rows — was in neither. Now 33 rows, and the sentences that admitted bare tokens are gone
   because they became false.
-- **§2 labels its instantaneous rate `now`** (issue #264), so the same three letters no longer mean
+- **§2 labels its instantaneous rate `now`** (#82), so the same three letters no longer mean
   two different things on one page.
-- **The footer loses FA-22** (issue #263) — a requirement id belongs in the traceability file, not
+- **The footer loses FA-22** (#81) — a requirement id belongs in the traceability file, not
   under the operator's nose — and a node's `role · site` no longer prints a dangling separator when
   it has no site.
 
 ### Fixed
 
-- **A model that is not approved now reads as not approved** (issue #272). Its row was dimmed one
+- **A model that is not approved now reads as not approved** (#90). Its row was dimmed one
   step below an ordinary "not loaded" row, which on screen was barely visible; the bold node name
   carries its own colour rule and stayed white in the middle of a dark row; and the `löschen` button
   in a thread block sat 4.0 px below the text beside it, because the meta fields were stretched to the
@@ -571,21 +650,21 @@ Versions follow [Semantic Versioning](https://semver.org/).
   `--fg-3` 5.26:1 against `--fg-4` 3.71:1 on the background, and a text top of 359.7 px against
   355.7 px. The name follows its row now, and the button shares the line.
 
-- **14 glossaries named a block that no longer exists** (issue #267). The five entries that said "KPI
+- **14 glossaries named a block that no longer exists** (#85). The five entries that said "KPI
   strip" in `cs, el, es, fr, hr, hu, it, pl, pt, ru, sk, sl, tr, zh` now say fleet block — and the
   footer for uptime — in each language's own words.
 
 ### Removed
 
-- The §1 KPI strip and its catalog ids (issue #265), `load.bucket_age` and its 16 catalog entries
-  (issue #264), the hardcoded English cross-check clause (issue #268), and `tests/test_i18n.py`'s
-  second copy of the reason list (issue #266).
+- The §1 KPI strip and its catalog ids (#83), `load.bucket_age` and its 16 catalog entries
+  (#82), the hardcoded English cross-check clause (#86), and `tests/test_i18n.py`'s
+  second copy of the reason list (#84).
 
 ## [0.5.0] - 2026-12-12
 
 ### Added
 
-- **Seven levels, from numbers the fleet already reports** (issue #243). The page
+- **Seven levels, from numbers the fleet already reports** (#72). The page
   said *routable* and meant five different things by it. A model's row now carries one
   level, derived on every read from four facts — how many nodes hold the weights, how
   many may carry them, whether RIPPLE holds a lock, and whether any of those nodes
@@ -600,14 +679,14 @@ Versions follow [Semantic Versioning](https://semver.org/).
   and about nothing else — measured 2026-12-10, oMLX' prefill guard took a copy RIPPLE
   had locked.
 
-- **A gate before the move, not after the eviction** (issue #246). RIPPLE would move a
+- **A gate before the move, not after the eviction** (#73). RIPPLE would move a
   thread to a node whose memory was already at its admission target, evict a model to
   make room, and pay a reload when the eviction turned out not to be enough — measured:
   `M5 at 100% of its admission target: 497.6 GB of 497.3 GB`, and the thread paid a
   79.7 s reload. A move now carries `no_headroom` and does not start; the percentage is
   against the admission target, because that is the number the refusal is about.
 
-- **A load RIPPLE did not start is visible** (issues #247 and #249). Two doors lead to
+- **A load RIPPLE did not start is visible** (#74 and #249). Two doors lead to
   the same memory: RIPPLE's own preload, and anything else that asks oMLX for a model —
   the prefill guard, or an operator with the node's admin API. The second was invisible,
   so RIPPLE reported a foreign load as its own `loading_external` and then explained the
@@ -615,15 +694,15 @@ Versions follow [Semantic Versioning](https://semver.org/).
   source, whether it is foreign, size, started_at, eta) and the page shows a banner
   above the cards until the load ends.
 
-- **`model_gone`: the copy a request was routed to can disappear** (issue #250). When
+- **`model_gone`: the copy a request was routed to can disappear** (#76). When
   the node no longer holds the model the request was dispatched to, the answer is a 503
   with that reason token instead of a cold start that cannot happen.
 
-- **One forecast, two projections** (issue #251). `preload_forecast` and `loadable` now
+- **One forecast, two projections** (#77). `preload_forecast` and `loadable` now
   share one arithmetic; a profile row whose engine is already warm adds no bytes, and
   "the guard is off" is `null`, never `yes`.
 
-- **One state per (node, model), four values — and one control** (issue #257). Two
+- **One state per (node, model), four values — and one control** (#78). Two
   mechanisms said the same thing and were ANDed: the allow-list (`hosts.<n>.models`, edit
   and restart) and the model policy (`disabled`/`hidden`, a click). Both set
   `permitted=false`, the page needed two sentences to say which one had spoken, and an
@@ -657,7 +736,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
   2026-12-12 is gone — it was a second family for a state the route already says, and it
   left `route-off` negating a sign that no longer existed.
 
-- **The Models tab has one control per row again** (issue #257). The policy select offers
+- **The Models tab has one control per row again** (#78). The policy select offers
   the four target states — *in Betrieb*, *deaktiviert*, *ausgeblendet*, *nicht zugelassen* —
   and writes all of them through the route that already existed; the second button, the
   five `/admin/nodes/{n}/allow` routes and the two-door sentences are gone. The node cell
@@ -673,12 +752,12 @@ Versions follow [Semantic Versioning](https://semver.org/).
 ### Fixed
 
 - The Distribution's `Ist` column named no denominator while the column beside it counted
-  requests, so 116 : 6 requests next to "50 %" read as a contradiction (issue #258). The header
+  requests, so 116 : 6 requests next to "50 %" read as a contradiction (#79). The header
   now carries the currency — `Ist (Slots)` / `Ist (Anfragen)` / `Ist (Token)`, following the
   block's key. The number is unchanged; only its denominator is named.
 - The node column of the Models tab was 108 px and the policy select inside it 90, so the
   fourth state was cut off in thirteen of sixteen languages — Hungarian needs 138 px for
-  "nincs engedélyezve", the German "nicht zugelassen" 122 (issue #257's own state, invisible in
+  "nincs engedélyezve", the German "nicht zugelassen" 122 (#78's own state, invisible in
   most catalogs). The column is 156 px now, paid for by "loaded" (108 → 80; its header
   needs 56 px, its cell at most 28) and by the model column's `auto` remainder. A phone
   never showed it: below 700 px the table becomes cards and the select gets the row.
@@ -695,7 +774,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- **The glossary is translated, not just its heading** (issue #241). `/glossary`
+- **The glossary is translated, not just its heading** (#62). `/glossary`
   printed the English definitions under every language's heading: the selector
   and the Glossar button changed the chrome, the 44 entries stayed English, and
   the page never said so. Each language now has its own file beside the source,
@@ -707,7 +786,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
   The English file stays the source, so manual §10 and its PDF are unchanged.
 
 - **Section 2.1 is titled after its three tables, and the third one says which
-  model carries the load** (issue #240). The heading was the name of its first
+  model carries the load** (#63). The heading was the name of its first
   table, so the per-API-key table an earlier release added had no title of its own and
   the question *which model carries the load* had no table at all. The section
   is `Loads (hosts, API, models)` in all sixteen catalogs, every table has its
@@ -726,7 +805,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
 ### Changed
 
 - **The fleet card reports the node's throughput, not one of its models**
-  (issue #237). The card showed the rate of one unnamed model as the node's,
+  (#64). The card showed the rate of one unnamed model as the node's,
   and beside it a per-request rate that has no node-level meaning. It now
   carries one number, `series_node.total` — the sum over every model the node
   ran in that bucket — with the age of the measurement and one word that says
@@ -742,7 +821,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
   and on the one measured there all 24 rate cells were unreachable.
 
 - **The distribution's actual share is the model's, and the fleet is a block of
-  its own** (issue #238). The block is titled with a model, but the share it
+  its own** (#65). The block is titled with a model, but the share it
   printed was the fleet's — every bound thread on a node, whatever model it
   holds — so a model split 2:0 read 50:50 as soon as the fleet happened to be
   even. `/healthz → threads.model_share` carries the split per model and node
@@ -776,7 +855,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
 ### Fixed
 
 - **A full node hands its oldest idle slot to a request for another model
-  instead of answering `503 no_slot`** (issue #239). A slot belongs to the
+  instead of answering `503 no_slot`** (#67). A slot belongs to the
   host, not to a model: `slots_on_host()` counts every bound thread on the
   node, whatever model it holds. The eviction candidate was filtered by the
   requested model, so a node whose slots were all held by idle conversations
@@ -803,8 +882,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
   fleet; `Uptime` has an entry next to `Window, since`, which is the
   distinction it needed. The per-key tooltip names five node states, not four.
 
-- **A restart reaches the browser: the shell is served `no-store`** (issue
-  #233). The shell carries the version stamp of `dashboard.js` in its own
+- **A restart reaches the browser: the shell is served `no-store`** (#69). The shell carries the version stamp of `dashboard.js` in its own
   markup, so a cached copy pinned the page to a script that no longer existed
   on disk: the server served the new code and the browser kept drawing the old
   page, which reads as "the fix did not arrive". `/` and `/glossary` now answer
@@ -813,13 +891,13 @@ Versions follow [Semantic Versioning](https://semver.org/).
   assets keep their caching; their URL carries the mtime.
 
 - **A curve with gaps collapses into runs, not into a list of every level**
-  (issue #232). Only a fully contiguous list became a range, so `1, 2, 3, 5`
+  (#70). Only a fully contiguous list became a range, so `1, 2, 3, 5`
   was printed level by level although `1 … 4` was a range. Every run of three
   or more is a range now, a run of one or two stays numbers — `3–4` is no
   shorter than `3, 4` and reads as a value range, a mistake fixed once before and
   already.
 
-- **The rate formula no longer swallows its source** (issue #234). The tooltip
+- **The rate formula no longer swallows its source** (#71). The tooltip
   read `total ÷ 1  Source: …`, and the operator asked what a "Source" was: the
   formula ends in a number, so the citation could not follow it on the same
   line. It gets its own line now; every other tooltip ends in a sentence and
@@ -861,7 +939,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
   level is missing.
 
 - **A decode sweep could not fill the curve on a fleet that keeps its models
-  resident** (issues #213, #214, #215). Three separate guards refused the same
+  resident** (#59, #60, #61). Three separate guards refused the same
   run, each for its own reason, and each was measured on the live fleet before it
   was changed.
 
@@ -892,7 +970,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
 ### Fixed
 
 - **A client that disconnected left its generation running, and a body without
-  `max_tokens` got the model's whole context window** (issue #212). Measured on
+  `max_tokens` got the model's whole context window** (#58). Measured on
   05.12.2026: a non-streaming request whose client was long gone kept a node
   decoding for 76 minutes (207 060 of 262 144 tokens) while RIPPLE's own socket
   for it was already `CLOSED` — RIPPLE awaited the upstream and never looked at
@@ -908,7 +986,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
   is the worse trade; the runaway the key would bound is ended by the watcher.
 
 - **A non-streaming request sat in `pp` for its whole life, and its stale rate
-  became a curve point** (issue #211). A request that never reports a first token
+  became a curve point** (#57). A request that never reports a first token
   stayed "prefilling" until it ended, so a 68-minute generation blinked the model
   cell yellow for an hour. `tg_tps` is an EMA fed once per request, at its
   completion, so the fleet card showed the *previous* request's speed (25 tok/s
@@ -921,7 +999,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
   with `agent=` at dispatch, so it is visible while it runs.
 
 - **The update hint names a release published after the start, and it names it
-  for a pre-release too** (issue #209). Two defects met: the check ran once per
+  for a pre-release too** (#56). Two defects met: the check ran once per
   start and never again, and `parse_version` dropped the pre-release suffix, so
   `0.3.0rc1` and `v0.3.0` compared equal — an operator on the candidate never saw
   the release. The check now asks again every `update.interval_hours` (24 h by
@@ -1073,21 +1151,21 @@ line the file made and the process dropped.
   the measured sum — so an engine is counted once, a new profile of a warm
   engine adds nothing, and an eviction frees a whole group at a time. The
   pinned/busy/locked vetoes are untouched.
-- **The published tree ships no test that loads a withheld tool** (issue #196).
+- **The published tree ships no test that loads a withheld tool** (#51).
   A `!` line in `tools/public_allow.txt` lost against a group pattern such as
   `tests/**`, so the entry that withheld the release tooling was decorative and
   `tests/test_github_release.py` was published while `tools/github_release.py`
   was not: sixteen failures on a fresh checkout. `!` now wins, `drop_unlisted()`
   uses that one classification instead of reading the allowlist twice, and the
   export refuses to finish when a published test names an unpublished tool.
-- **The suite runs on Linux** (issue #197). The launchd plist test carried the
+- **The suite runs on Linux** (#52). The launchd plist test carried the
   oMLX key on a host whose config file could not be read yet, the TIME_WAIT
   fixtures built a listener RIPPLE cannot run (uvicorn sets `SO_REUSEADDR`), and
   two replication tests parsed whatever format the host's rsync happened to
   print. One `darwin_only` marker, capability-detected rsync, and fixtures that
   model the real server: 24 failures to 0 on Debian 13.
 - **The replication progress parser reads the byte count under any locale**
-  (issue #198). `_PROGRESS_RE` reads a comma as the thousands separator, which
+  (#53). `_PROGRESS_RE` reads a comma as the thousands separator, which
   is what `LC_ALL=C` prints; under `LANG=de_DE.UTF-8` rsync prints `2.097.152`
   and the parse stopped at the first digit — a 2 MB copy reported 2 bytes and
   1 %. Every child RIPPLE starts now runs in the C locale, the remote side
@@ -1109,8 +1187,8 @@ line the file made and the process dropped.
   deployment is loaded — so a cluster that is declared and not yet activated
   reads as two machines and no deployment, which is the truth rather than a
   guess. `docs/install.md` §8 carries the second profile, the two-command switch
-  and the rollback (issue #194).
-- **`distributed` and `cluster` on each `/healthz` model row** (issue #194,
+  and the rollback (#49).
+- **`distributed` and `cluster` on each `/healthz` model row** (#49,
   step 1). oMLX's own words: `distributed: true` says *this node is the
   coordinator* of a parallel deployment, and `cluster` carries `deployment_id`,
   `world_size`, `tensor_parallel_size`, `pipeline_stages`, `strategy`, `backend`,
@@ -1126,7 +1204,7 @@ grows a key (`hosts[].max_inflight_utility`) and the proxy serves a fourth path.
 
 ### Added
 
-- **`POST /v1/rerank`** (issue #193). RIPPLE forwards a reranker call with the
+- **`POST /v1/rerank`** (#47). RIPPLE forwards a reranker call with the
   Cohere/Jina body (`query`, `documents`, `top_n`, `return_documents`), balances
   it like any other request and shows it in the dashboard. Until now a RAG stack
   needed a second base URL and a second key for its reranker, and the model lived
@@ -1143,7 +1221,7 @@ grows a key (`hosts[].max_inflight_utility`) and the proxy serves a fourth path.
 
 ### Fixed
 
-- **The ghost thread disappears** (issue #193). `POST /v1/embeddings` used to
+- **The ghost thread disappears** (#47). `POST /v1/embeddings` used to
   open a thread — `anon:x`, or one per `X-Session-Id` — that held a slot for
   `affinity.ttl_seconds`: twenty embedding calls could take a node's whole slot
   account, and a request the node rejected left the same thread behind, because
@@ -1182,63 +1260,63 @@ that were never searched although typing `192.0.2.0/24` reads as "look there".
 
 ### Fixed
 
-- **A fresh install ended without an admin key** (issue #158). `init` generated
+- **A fresh install ended without an admin key** (#13). `init` generated
   one, wrote it to `auth.admin_key` and said "not shown here", so the first thing
   an operator did was copy a secret out of a mode-0600 file — or conclude there
   was none. The question is `RIPPLE admin key (empty = generate a 32-hex one):`
   now; an empty answer prints the key once, in the same shape as the client key,
   and `--yes` does the same so a scripted run does not end without one.
-- **The oMLX key went to `defaults.api_key` only** (issue #159), so a fresh start
+- **The oMLX key went to `defaults.api_key` only** (#14), so a fresh start
   logged `host_stats: no oMLX admin key (replication.admin_key)` while `ripple
   doctor` reported the admin rights as OK — two statements that contradict each
   other on the same file, and the per-host curves never sampled. `init` writes
   both names now; `replication.enabled` keeps its `false`.
-- **The add-node flow never asked for the node's own key** (issue #161). A node
+- **The add-node flow never asked for the node's own key** (#15). A node
   inherits nothing from `defaults`, so it arrived with `models=0`, no residency
   and FA-18 off fleet-wide. 7.1 has a field for it, the dry run and the add both
   send it, and an empty answer is a valid read-only node that says so instead of
   reporting "0 models".
-- **An empty allow-list made oMLX's utility engines routable** (issue #157):
+- **An empty allow-list made oMLX's utility engines routable** (#16):
   `MarkItDown` (`model_type: markitdown`, loaded) appeared as its own block in
   the distribution and was offered over `/v1/models`. The empty answer now means
   the chat-capable models, `init` names what it left out, and `all` keeps the
   documented way to route everything.
 - **A port a closed listener left in `TIME_WAIT` was called "in use by an
-  unidentified process"** (issue #151) — and under `--yes` `init` moved to 8011
+  unidentified process"** (#18) — and under `--yes` `init` moved to 8011
   while launchd and every client still pointed at 8010. The probe sets
   `SO_REUSEADDR` like uvicorn does and checks both the wildcard and the loopback
   address; a moved port is announced in one line at the end of the run.
-- **The comma-separated network line `init` proposed was refused** (issue #152):
+- **The comma-separated network line `init` proposed was refused** (#19):
   the whole line was handed to `ipaddress`, so the site was written with
   `networks: []` — a block `ripple doctor` can only report, never check. A string
   is split on commas and whitespace now, every token must parse as CIDR and must
   carry a prefix (`192.0.2.0` quietly became a `/32` before).
-- **A `${VAR}` that expanded to empty was silent** (issue #153). The message
+- **A `${VAR}` that expanded to empty was silent** (#21). The message
   names the field and the variable.
 - **`init --force` replaced the config and the key store without a backup**
-  (issue #154) — the destructive path ran at the worst moment. Both files are
+  (#23) — the destructive path ran at the worst moment. Both files are
   copied aside as `<file>.bak-<YYYYmmdd-HHMMSS>`, mode 0600, before either is
   written, and both paths are printed.
-- **The node sweep probed every candidate without the key** (issue #155), so
+- **The node sweep probed every candidate without the key** (#25), so
   every candidate came back with `model_count: 0` and `admin: false` — the one
   an operator will not add. `POST /admin/discover` sends the key the fleet
   itself probes with, and a swept node that has no key keeps its reason.
-- **A rotated admin key looked like a broken sweep** (issue #156): the refusal
+- **A rotated admin key looked like a broken sweep** (#24): the refusal
   was a bare `admin key required`, which the page could not map to a step. It
   carries `step: "admin"` and `code: "admin_key_refused"` now, with its own
   sentence in all sixteen catalogs that says where the current key is.
-- **`ripple doctor` checked the wrong port** (issue #162): `--url` had a fixed
+- **`ripple doctor` checked the wrong port** (#22): `--url` had a fixed
   default of 8010, so an installation on any other port was told its port was
   free and had its dashboard and completion checks skipped. Without `--url` the
   URL now comes from `listen_port` in the configuration that was just read.
-- **The port question accepted `80`** (issue #166). Everything from 1 to 65535
+- **The port question accepted `80`** (#20). Everything from 1 to 65535
   passed, and a port below 1024 then failed at start-up with `EACCES`, minutes
   after the question. Now 1024–65535 is accepted, the documented range
   `8010–8099` is named in the message, and the four ways to answer wrong (not a
   number, `0`, needs root, too high) each get their own sentence. A typo asks
   again instead of ending the install, and `--port 80` is refused the same way
   instead of writing a configuration that cannot bind.
-- **An address typed at the question was never probed** (issue #167), so a typo
+- **An address typed at the question was never probed** (#31), so a typo
   or a machine without oMLX became a node that never answers, silently. Typed
   addresses go through the probe the automatic path already used, and the run
   says what it found: oMLX answered with its `node_id`, something answered that
@@ -1248,7 +1326,7 @@ that were never searched although typing `192.0.2.0/24` reads as "look there".
   at all. An address that answers nothing stays possible — a node that is
   switched off today is the one you configure today — but it is confirmed once
   instead of assumed.
-- **The launchd plist carried the oMLX key** (issue #185). `install-service`
+- **The launchd plist carried the oMLX key** (#46). `install-service`
   copied `~/.omlx/api_key.txt` into `EnvironmentVariables.OMLX_API_KEY`, so the
   key sat in a second file — one that every backup of `~/Library` picks up —
   although a configuration written by `init` names it as `defaults.api_key_file`
@@ -1257,7 +1335,7 @@ that were never searched although typing `192.0.2.0/24` reads as "look there".
   marks the block with `__KEY_BEGIN__`/`__KEY_END__` and `render_plist` drops it.
   `ripple doctor` gained a `plist` line: it warns in both directions — a key
   nobody needs, or a missing one the configuration asks for.
-- **The site networks were never searched** (issue #187). Entering
+- **The site networks were never searched** (#45). Entering
   `192.0.2.0/24` at the networks question reads as "look there", but `init`
   probes only the addresses it was given — so a second machine was never asked
   for its name, weight or key. After the networks, `init` now offers the sweep
@@ -1265,28 +1343,27 @@ that were never searched although typing `192.0.2.0/24` reads as "look there".
   it finds is asked the same three questions as one on loopback. A node already
   in the fleet is skipped by `node_id`.
 - **`ripple -perm` read the checkout's config, which the install no longer
-  writes** (issue #186). `service.config_path()` defaulted to the working
+  writes** (#44). `service.config_path()` defaulted to the working
   directory — and the installed wrapper `cd`s into the checkout — so after #183
   every service command died on `<repo>/config.yaml` with advice about copying
   `config.example.yaml`. Both the command path and the plist path now use
   `default_config_path()` (`~/.ripple/config.yaml`, else `./config.yaml`), the
   job path always absolute, and the missing-file hint names `ripple init`.
-- **A node added at the page answered 401** (issue #182). The runtime overlay
+- **A node added at the page answered 401** (#41). The runtime overlay
   has no field for a key — and must not have one, it is written by the API — so
   the node had none, `/v1/models` answered 401 and the eviction guard switched
   off fleet-wide. An overlay node now uses the fleet key (`defaults.api_key` or
   its `api_key_file` reference); a key set on the block itself still wins, and a
   fleet without any key says so once.
-- **`init` wrote the config into the directory it ran in** (issue #183).
+- **`init` wrote the config into the directory it ran in** (#42).
   `./install.sh` runs inside the checkout, so a stranger's `config.yaml` landed
   in the clone — invisible to `ripple` started elsewhere, and gone after the
   next re-clone — while the key store went to `~/.ripple/`. `init` now writes
   `~/.ripple/config.yaml`, and `ripple`/`ripple doctor` read it without a flag
   (`./config.yaml` stays the fallback).
-- **The last line of `init` named `auth.admin_key` in `config.yaml`** (issue
-  #184) — the file that stopped carrying it in #179. It names
+- **The last line of `init` named `auth.admin_key` in `config.yaml`** (#43) — the file that stopped carrying it in #179. It names
   `~/.ripple/secrets.yaml` now.
-- **The legend explained the fleet before the fleet was visible** (issue #181).
+- **The legend explained the fleet before the fleet was visible** (#40).
   On the fleet tab the seven states and the shape note stood above the node
   cards, so the first screen at 1440×900 was the explanation of a state nobody
   had seen yet. The legend keeps its place and collapses: `▶ Legende anzeigen`
@@ -1294,27 +1371,26 @@ that were never searched although typing `192.0.2.0/24` reads as "look there".
   button. The choice is remembered in `localStorage`, and the shape note travels
   inside the collapsible part.
 - **The node list said `model list not read (the key comes later)` and was read
-  a step later** (issue #180). The key question moved in front of the discovery,
+  a step later** (#39). The key question moved in front of the discovery,
   so the line carries the count it measured — `local  http://127.0.0.1:8000  23
   model(s)` — and a key that does not fit is visible there instead of one step
   on. The sentence stays for the install without any key.
 - **The configuration carried the keys, so every shared file was a leak**
-  (issue #179). `init` wrote the oMLX key and the admin key into `config.yaml`
+  (#38). `init` wrote the oMLX key and the admin key into `config.yaml`
   in plain text — the file an operator pastes into a forum. A credential may now
   be a reference instead: `api_key_file: ~/.ripple/secrets.yaml#omlx.fleet`, with
   the values in a 0600 file that `init` writes. A literal still works and wins
   over the reference, so older files load unchanged. `ripple doctor` gained a
   `secrets` check — `OK` when the file as written carries no credential, `WARN`
   naming the fields when it does.
-- **The key question sent a fresh install to a file oMLX never writes** (issue
-  #177). `oMLX API key (usually in ~/.omlx/api_key.txt …)` and the docs said the
+- **The key question sent a fresh install to a file oMLX never writes** (#37). `oMLX API key (usually in ~/.omlx/api_key.txt …)` and the docs said the
   key "usually sits" there — but oMLX keeps it in `settings.json` under
   `auth.api_key` (admin panel → Settings → API key) and writes no text copy; the
   string appears in none of its binaries. A stranger with two fresh Mac Studios
   was sent to a path that does not exist, twice. The question now names the
   panel, per node; a file that *is* there is offered and called what it is — a
   copy — and the same holds in `docs/install*.md` and in the launchd error.
-- **`install.sh` for the prerequisite nobody installs** (issue #178). macOS has
+- **`install.sh` for the prerequisite nobody installs** (#36). macOS has
   shipped no Python since 12.3, so `python3 -m venv` printed `command not found`
   and the documentation listed "Python >= 3.9" without saying how to get it.
   `./install.sh` finds an interpreter (3.9–3.13), refuses anything older, creates
@@ -1330,7 +1406,7 @@ that were never searched although typing `192.0.2.0/24` reads as "look there".
 - **The German dashboard said `Calibrate`** (issue #174) in the node card and in
   two sentences — the only untranslated strings in `de.json`. Now
   `Kalibrieren`.
-- **One oMLX key for the whole fleet made a second node read-only** (issue #171).
+- **One oMLX key for the whole fleet made a second node read-only** (#33).
   `hosts.<name>.api_key` exists for the fleet whose machines each carry their own
   `~/.omlx/api_key.txt`, but `init` asked once and wrote that key everywhere — the
   second node answered 401, delivered no model list and no residency signal, and
@@ -1340,13 +1416,13 @@ that were never searched although typing `192.0.2.0/24` reads as "look there".
   written as `hosts.<name>.api_key`. `empty = read-only` stays an answer, and a
   scripted run (`--yes`, `--omlx-key`) reports the refused node instead of
   asking.
-- **A port outside 8010-8099 said `written as asked`** (issue #172) — a sentence
+- **A port outside 8010-8099 said `written as asked`** (#34) — a sentence
   that admitted a deviation and then shrugged. It names the consequence now (the
   dashboard, `ripple doctor` and `ripple start` follow that number) and asks
   once, default no, so a typo like `8199` for `8099` no longer passes as a
   decision. `--port` and `--yes` keep writing it: a flag is a decision, and a
   scripted run has nobody to ask.
-- **A node typed at the address question got no name** (issue #173), so an empty
+- **A node typed at the address question got no name** (#35), so an empty
   answer wrote `name: ''` and the run ended with `the written configuration does
   not load: hosts[0]: 'name' missing` after the files were written. The typed
   address gets the suggestion the automatic path gets (`local`, or a `node-…`
@@ -1364,19 +1440,18 @@ that were never searched although typing `192.0.2.0/24` reads as "look there".
   answer gets its own sentence and asks again. The file stays as tolerant as it
   was — `hosts.*.weight` is a positive float, so a hand-edited `1.5` keeps
   working; the range is what the question asks for, not what the file allows.
-- **The discovered list said `0 model(s)` before the key was asked** (issue
-  #168). oMLX answers `401` on `/v1/models` without a key, so the number named a
+- **The discovered list said `0 model(s)` before the key was asked** (#32). oMLX answers `401` on `/v1/models` without a key, so the number named a
   measurement nobody had made. The line says what was measured now — that the
   node answered, and that the model list needs the key — and keeps the real count
   when a key was available.
 
 ### Added
 
-- **One smoke test walks the install path** (issue #160): stop, `init --force
+- **One smoke test walks the install path** (#26): stop, `init --force
   --yes` against a stub node, start, read the log. Six defects reached the
   operator on one morning and every one had green unit tests; each part was
   correct, the path between them was not, and no test walked it.
-- **The model dot blinks blue while a node loads** (issue #149): a cold load was
+- **The model dot blinks blue while a node loads** (#27): a cold load was
   invisible as a load — the request that triggered it sits in `pp`, so the dot
   blinked orange and read like a prefill on resident weights, for the minutes a
   453 GB load runs. `load` wins over `pp`, and `/healthz` carries the fact as
@@ -1384,7 +1459,7 @@ that were never searched although typing `192.0.2.0/24` reads as "look there".
 
 ### Changed
 
-- **The two tok/s cells say "current", not "15 min"** (issue #150). The caption
+- **The two tok/s cells say "current", not "15 min"** (#28). The caption
   named a period the number does not use and read as an average the page never
   computes; the window stays on the chart, where it describes the line.
 

@@ -527,7 +527,7 @@ window, and the operator's own house is subject to the same test.
 | 200k prompt prefill | 48 s / 191 s | `docs/measurements.md` |
 | model sizes | 402.6 / 453.6 / 111.6 / 6.5 GB | `docs/requirements.md` §2, `docs/measurements.md` |
 | 400 GB cold load | 60–70 s | `docs/requirements.md` §2 |
-| ledger fields | `prefill_seconds`, `generation_seconds`, `requests`, `client_seconds`, `requests_without_usage` | `ripple/host_stats.py` |
+| ledger fields | `prefill_seconds`, `generation_seconds`, `requests`, `client_seconds`, `requests_without_usage`, `stream_seconds` (Σ n · dt per `(host, model)` minute/hour bucket; `n_mean = stream_seconds / sampled_seconds`, issue #146) | `ripple/host_stats.py` |
 
 The upload times, wall times, break-even prompts and credit values in this
 document are arithmetic over those inputs, not measurements; where a number is

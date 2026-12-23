@@ -79,7 +79,8 @@ async def _chat(harness, body: dict):
     """One completion, with a client key — these configs have auth on.
 
     The admin key unlocks `/admin/*` and nothing else: a request on `/v1/*` still
-    needs a key of its own, which is exactly the separation FA-23 asks for.
+    needs a key of its own, which is exactly the separation client
+    authentication asks for.
     """
     key = getattr(harness, "_test_key", None)
     if key is None:

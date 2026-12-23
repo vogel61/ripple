@@ -3958,6 +3958,101 @@ def test_the_fleet_card_no_longer_hardcodes_a_dash(js):
         assert old not in cat["dist.fleet_no_rate"], path.name
 
 
+# -- the honest split line of the dominant model (issue #331) ---------------
+# Step 1 of #146: the binding policy is the per-model `tg` target share (live
+# 55.8 : 44.2 for DeepSeek-1214), not a 60:40 slogan, and the equal-time fixed
+# point is dropped — it mixed bound threads with in-flight streams and rested on
+# curves that are not trustworthy yet (#330). The fleet block draws one line
+# from `threads.split`: target with its source, weight share, actual share,
+# 24 h work, the live per-thread decode rate and the warm TTFT.
+def _healthz_split() -> dict:
+    """`threads.split` with every state the line has to render.
+
+    One node carries all the numbers (fresh EMA, warm TTFT, a ledger row); the
+    other has none of the three (`null` → `—`, never `0`), while its shares
+    stay real. The target is the per-model decode share with its source, and it
+    differs from the weight quotient — the whole point of the line.
+    """
+    h = json.loads(json.dumps(_healthz()))
+    h["threads"]["split"] = {
+        "model": DEEPSEEK, "n_active": 2,
+        "target": {"alpha": {"share": 0.558, "source": "estimated"},
+                   "beta": {"share": 0.442, "source": "calibration"}},
+        "weight_share": {"alpha": 0.6, "beta": 0.4},
+        "actual_share": {"alpha": 0.5, "beta": 0.5},
+        "work": {"alpha": {"generation_seconds": 5219.5,
+                              "completion_tokens": 266_509},
+                 "beta": {"generation_seconds": None,
+                             "completion_tokens": None}},
+        "tg_tps": {"alpha": 43.5, "beta": None},
+        "tg_age_s": {"alpha": 8.0, "beta": 180.0},
+        "warm_ttft_s": {"alpha": 1.72, "beta": None},
+    }
+    return h
+
+
+@pytest.fixture(scope="module")
+def dist_split(tmp_path_factory) -> dict:
+    return _run_stub(tmp_path_factory.mktemp("dashboard-split"),
+                     _stub_fixture(healthz=_healthz_split()))
+
+
+def _split_line(markup: str) -> str:
+    """The split line's inner markup, or the assertion that there is none."""
+    fleet = _fleet_block(markup)
+    found = re.search(r'<div class="dist-split tip"[^>]*>(.*?)</div>', fleet, re.S)
+    assert found, fleet[:400]
+    return found.group(1)
+
+
+def test_the_fleet_block_carries_the_honest_split_line(dist_split):
+    """One line under the fleet rows, every number from `threads.split`."""
+    en = _en()
+    fleet = _fleet_block(dist_split["parts"]["dist"])
+    assert fleet.count('class="dist-split tip"') == 1
+    label = en["dist.split"].replace("{model}", DEEPSEEK).replace("{n}", "2")
+    assert label in fleet
+    seg = _split_line(dist_split["parts"]["dist"])
+    # 55.8 : 44.2 target, 60 : 40 weight, 50 : 50 actual — the issue's numbers
+    for needle in ("55.8 %", "44.2 %", "60.0 %", "40.0 %", "50.0 %",
+                   "43.5", "1.72", "5,219.5", "266,509"):
+        assert needle in seg, needle
+    # the source is a word beside the target, one per node
+    assert en["dist.split_src_estimated"] in seg
+    assert en["dist.split_src_calibration"] in seg
+
+
+def test_the_split_line_reads_a_dash_where_a_number_is_absent(dist_split):
+    """`null` renders `—`: no rate, no warm TTFT and no ledger row on M3."""
+    en = _en()
+    seg = _split_line(dist_split["parts"]["dist"])
+    assert "{" not in seg                      # no placeholder left unfilled
+    m3 = seg.split("beta")[1]
+    assert "—" in m3
+    assert "43.5" not in m3 and "1.72" not in m3 and "5,219.5" not in m3
+    # the shares M3 does have are still numbers
+    assert "44.2 %" in m3 and "40.0 %" in m3 and "50.0 %" in m3
+    assert en["dist.split_src_calibration"] in m3
+
+
+def test_the_split_tooltip_names_every_source(dist_split):
+    """The tooltip names where each number comes from, not just the label."""
+    en = _en()
+    fleet = _fleet_block(dist_split["parts"]["dist"])
+    tip = re.search(r'class="dist-split tip" data-tip="([^"]+)"', fleet).group(1)
+    assert en["tip.split"] in tip
+    for name in ("threads.split", "threads.load_keys.source", "threads.model_share",
+                 "target_share", "generation_seconds", "completion_tokens",
+                 "tg_tps", "warm_pp", "ttft_s", "60 s"):
+        assert name in tip, name
+
+
+def test_a_payload_without_split_draws_no_line(rendered):
+    """An older server (or no bound thread): the fleet block has no line."""
+    assert 'class="dist-split' not in rendered["parts"]["dist"]
+    assert 'class="dist-split' not in _fleet_block(rendered["parts"]["dist"])
+
+
 # -- a model that never holds a slot (issue #193) ---------------------------
 # `BGE-M3` is an embedding model: oMLX reports `type: embedding`, RIPPLE never
 # gives it a thread, and both nodes served it in the window. The Threads column

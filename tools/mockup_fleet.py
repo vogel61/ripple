@@ -632,6 +632,24 @@ def healthz(now: float | None = None, commit: str = "0000000",
             # cannot tell the two numbers apart.
             "model_share": {ATLAS32: {NODE_A: 0.75, NODE_B: 0.25},
                             ATLAS9: {NODE_A: 0.0, NODE_B: 1.0}},
+            # The split line (#331): what the fleet is actually splitting by,
+            # for the model with the most bound threads — the per-model tg
+            # target with its source, the weight, the actual thread share, the
+            # 24 h work, the gated decode rate and the warm TTFT. The page
+            # renders `threads.split` and draws no line without it.
+            "split": {
+                "model": ATLAS32,
+                "n_active": 6,
+                "target": {NODE_A: {"share": 0.55, "source": "estimated"},
+                           NODE_B: {"share": 0.45, "source": "estimated"}},
+                "weight_share": {NODE_A: 0.6, NODE_B: 0.4},
+                "actual_share": {NODE_A: 0.67, NODE_B: 0.33},
+                "work": {NODE_A: {"generation_seconds": 51234.5, "completion_tokens": 2345678},
+                         NODE_B: {"generation_seconds": 38123.4, "completion_tokens": 1502345}},
+                "tg_tps": {NODE_A: 41.2, NODE_B: 38.7},
+                "tg_age_s": {NODE_A: 0.4, NODE_B: 12.1},
+                "warm_ttft_s": {NODE_A: 1.63, NODE_B: 5.37},
+            },
             "registry": [
                 # One line per conversation; the busy one is `active: 1` and is
                 # the thread the Threads tab's second picture is about.

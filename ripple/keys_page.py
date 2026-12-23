@@ -1,4 +1,4 @@
-"""The key page at `/keys` (FA-23).
+"""The key page at `/keys`.
 
 Same rules as the dashboard: no build step, no CDN, no framework — it has to work
 with the internet cable pulled. It is the only page that writes anything, and it

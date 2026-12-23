@@ -1,6 +1,8 @@
 # Adversarial fact-check — `litellm.md` and `landscape.md`
 
 **Date:** Nov 20th, 2026
+**Refreshed:** Dec 21st, 2026 — figures and statements re-read from primary sources; the Nov 20 screening was not repeated.
+**Status 21.12.2026:** the check was re-read against primary sources on 2026-12-21. Rows A1, A2, A7, A12, A16, A17, A21 and A23 moved; the Nov 20 verdicts below stand as the record of that day, and the dated status for those rows is in the "Status 21.12.2026" section below.
 **Scope:** adversarial verification of [`./litellm.md`](./litellm.md) and [`./landscape.md`](./landscape.md)
 against primary sources only — GitHub REST/GraphQL API, `raw.githubusercontent.com` at `main`,
 `docs.litellm.ai`, `localai.io`, `lightseek.org/smg`, `theagentrouter.ai`.
@@ -21,6 +23,28 @@ every one of them was applied to [`./litellm.md`](./litellm.md) and [`./landscap
 match the API to within +1/+2 stars of drift. Two things will get the author mocked on Hacker News,
 and both are the same class of error — **a quote that is real but sourced to a page that no longer
 exists** (`litellm.md` §1) — plus one wrong commit hash and one wrong quote path.
+
+---
+
+## Status 21.12.2026
+
+Re-read on 2026-12-21 against the same primary sources (GitHub REST as `vogel61`, PyPI JSON,
+`docs.litellm.ai`, `raw.githubusercontent.com` at `main`). The Nov 20 verdicts above are kept as
+written; these rows moved:
+
+| # | Nov 20 record | Status 21.12.2026 | Evidence (read 2026-12-21) |
+|---|---|---|---|
+| A1 | CONFIRMED `v1.110.2` is current stable; PyPI upload 2026-11-20T04:05:22Z, release 2026-11-20T04:06:19Z | **Moved:** current stable is `v1.114.2`; PyPI upload 2026-12-19T02:35:59Z, GitHub release 2026-12-19T02:37:14Z | PyPI JSON; GitHub releases |
+| A2 | CONFIRMED stars 63,589 (API 63,591); forks 13,439; subscribers 238; open issues 5,300 | **Moved:** `stargazers_count: 65464`; forks 14,270; subscribers 242; open issues 6,464 | `gh api repos/BerriAI/litellm` |
+| A7 | WRONG (citation) — quote real, page deleted; correction text recorded 53 % in `v1.111.0-rc.2`, `/v1/messages` a 2026-12-01 target | **Moved:** 61 % as of `v1.113.0-rc.1`; `/v1/messages` shipped in v1.112.0 behind `LITELLM_RUST_FIRST=true`, widened in v1.113.0-rc.1. The deleted-page citation finding stands | `docs.litellm.ai/rust-migration` |
+| A12 | CONFIRMED CRUD only; source has 2 GET / 8 POST / 1 PATCH, 11 paths | **Moved:** 2 GET / **9 POST** / 1 PATCH; the extra POST is `/auto_router/classifier/default_prompt`; still no load/unload/evict/pin route | raw `model_management_endpoints.py` at `main` |
+| A16 | CONFIRMED `enable_weighted_failover` with `order`: the order filter runs before the weighted pick | **Moved:** with `order`, a failed request goes straight to the next order level; weighted failover runs only after all order levels and `fallbacks` are exhausted | `docs.litellm.ai/docs/routing` |
+| A17 | CONFIRMED `tag_based_routing` is a 404; sitemap has no tag-routing page | **Moved:** `/docs/proxy/tag_based_routing` is still 404, but tag routing is documented at `/docs/proxy/tag_routing` and has existed since 2024; the 404 was a slug error | `docs.litellm.ai/docs/proxy/tag_routing`; `litellm-docs` history |
+| A21 | CONFIRMED states/titles; close dates #47482 2026-11-10, #38193 2026-09-03, #50874 2026-11-11 | **Moved:** #48994 closed 2026-12-17; #36926 closed 2026-12-18; #19755 closed 2026-05-04 as not planned; the other states above unchanged | GitHub issues API |
+| A23 | CONFIRMED 968 PyPI releases; ~1,960 contributors; LTS `1.108.13` | **Moved:** 991 PyPI releases; ~2,013 contributors; LTS `1.108.33` | PyPI JSON; contributors API; releases |
+
+Still unverified after the re-read: Berri AI's funding history; whether any hidden configuration
+key implements residency or backend-state introspection.
 
 ---
 

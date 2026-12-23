@@ -39,7 +39,7 @@ from .backends import (Backend, CacheSettings, Capacity, Hardware, Health, Model
 from .calibration import (Calibration, adopt as adopt_calibration, collisions,
                           estimate, load as load_calibration, save as save_calibration)
 from .config import DEFAULT_MAX_INFLIGHT, Config, HostConfig, PlacementConfig
-from .curve import CurveStore
+from .curve import SAMPLE_CAP, CurveStore, _utc_stamp
 from .model_policy import HIDING_LEVELS, ModelPolicy
 from .sizes import OffloadInfo, SizeEstimate, derive_resident_size
 from .stats import (BUCKET_SECONDS, SERIES_BUCKETS, SERIES_WINDOW_SECONDS, Bucket,
@@ -98,6 +98,13 @@ CURVE_FLUSH_SECONDS = 60.0
 # churn, and it would make the file's `measured_at` claim a freshness that the
 # measurement does not have.
 CURVE_FLUSH_MOVE = 0.02
+
+# How many checkpoints of the tg time integral one model keeps (issue #332).
+# A checkpoint is appended on every phase change, and the per-request sample
+# channel reads a mark from the recent past (a non-streaming decode start is
+# derived from its `generation_duration` or its prefill deadline). The deque is
+# bounded so a long-running model cannot grow it without end.
+TG_POINT_CAP = 512
 
 # How old `metrics[model]["tg_tps"]` may be and still count as a measurement of
 # the current 5 s bucket (issue #211). The EMA is fed once per request, at its
@@ -361,11 +368,23 @@ class SeriesRing:
         Read-only on purpose: the pruning that `digest()` does belongs to the
         payload path, and a measurement query must not shrink the ring.
         """
+        return [(model, n, rate)
+                for model, n, rate, _index in self.points_since(window_s, now=now)]
+
+    def points_since(self, window_s: float = SERIES_WINDOW_SECONDS, *,
+                     now: float | None = None
+                     ) -> list[tuple[str, float, float, int]]:
+        """`points()` with the bucket index — for the incremental curve flush.
+
+        The flush submits only buckets it has not submitted before (issue #330),
+        so it needs to know which 5 s bucket each row belongs to. One definition
+        of a clean, rate-carrying, non-held bucket serves both readers.
+        """
         moment = time.time() if now is None else float(now)
         count = min(series_points(window_s, self.bucket_s), self.buckets)
         end = bucket_index(moment, self.bucket_s)
         start = end - count + 1
-        rows: list[tuple[str, float, float]] = []
+        rows: list[tuple[str, float, float, int]] = []
         for model in sorted(self._by_model):
             for bucket in self._by_model[model]:
                 if bucket.index < start or bucket.index > end:
@@ -373,7 +392,7 @@ class SeriesRing:
                 rate = bucket.rate
                 if rate is None or bucket.held:
                     continue
-                rows.append((model, bucket.n, rate))
+                rows.append((model, bucket.n, rate, bucket.index))
         return rows
 
 
@@ -660,6 +679,30 @@ class HostRuntime:
     # the monotonic clock. Per model, because a node that runs two models
     # measures two curves and they move independently.
     _curve_flushed: dict[str, float] = field(default_factory=dict, repr=False)
+    # The newest ring bucket index already submitted to the store, per model
+    # (issue #330). `_flush_curve` used to re-submit the whole 900 s ring every
+    # minute, so the same 5 s buckets were counted again and again; the index
+    # makes the flush incremental.
+    _curve_submitted: dict[str, int] = field(default_factory=dict, repr=False)
+    # The tg time integral per model (issue #332): ∫ tg_eff dt on the monotonic
+    # clock, where `tg_eff` is the `tg` count plus the `pp` requests whose
+    # prefill estimate has already passed (the non-streaming promotion, #211).
+    # Advanced whenever the phase bookkeeping changes; a per-request sample
+    # reads it at decode start and at completion. `_tg_points` keeps a bounded
+    # checkpoint history so a non-streaming decode start — derived after the
+    # fact from `generation_duration` or the prefill deadline — can be read.
+    _tg_integral: dict[str, float] = field(default_factory=dict, repr=False)
+    _tg_integral_at: dict[str, float] = field(default_factory=dict, repr=False)
+    _tg_points: dict[str, deque] = field(default_factory=dict, repr=False)
+    # Per-request curve samples (issue #332): `(at, level, rate, seq)` per
+    # model, appended at request completion when the decode rate is known. The
+    # `n` is the mean in-flight `tg` count over that request's decode interval,
+    # rounded to the integer level the curve is keyed by. Bounded by
+    # `SAMPLE_CAP`; `_request_submitted` tracks the newest sequence number the
+    # store has seen so the flush stays incremental.
+    request_samples: dict[str, deque] = field(default_factory=dict, repr=False)
+    _request_seq: dict[str, int] = field(default_factory=dict, repr=False)
+    _request_submitted: dict[str, int] = field(default_factory=dict, repr=False)
     # The clock seam for that throttle — `time.monotonic`, never `time.time`: a
     # wall-clock step (NTP) must not silence the flush for an hour.
     monotonic: Any = time.monotonic
@@ -2365,6 +2408,7 @@ class HostRuntime:
         `pp` that never shows is worse than the old behaviour.
         """
         before = self.model_phase(model)
+        now = self._tg_sync(model)
         self._seen.add(model)
         slot = self.phases.setdefault(model, {"pp": 0, "tg": 0})
         slot["pp"] += 1
@@ -2372,17 +2416,20 @@ class HostRuntime:
             self._prefill_deadlines.setdefault(model, []).append(
                 self._phase_clock() + float(prefill_seconds))
         self._note_phase(model, before)
+        self._tg_checkpoint(model, now)
         return before
 
     def note_first_token(self, model: str) -> str | None:
         """The first token went out: this request is generating, not prefilling."""
         before = self.model_phase(model)
+        now = self._tg_sync(model)
         slot = self.phases.setdefault(model, {"pp": 0, "tg": 0})
         if slot["pp"]:
             slot["pp"] -= 1
             self._drop_deadline(model)
         slot["tg"] += 1
         self._note_phase(model, before)
+        self._tg_checkpoint(model, now)
         return before
 
     def end_phase(self, model: str, phase: str) -> str | None:
@@ -2398,6 +2445,7 @@ class HostRuntime:
         dropped with the same step, so nothing is left behind either.
         """
         before = self.model_phase(model)
+        now = self._tg_sync(model)
         slot = self.phases.get(model)
         if slot is not None:
             key = PHASE_TG if phase == PHASE_TG else PHASE_PP
@@ -2408,8 +2456,90 @@ class HostRuntime:
             if not slot["pp"] and not slot["tg"]:
                 self.phases.pop(model, None)
                 self._prefill_deadlines.pop(model, None)
+            self._tg_checkpoint(model, now)
         self._note_phase(model, before)
         return before
+
+    # -- tg integral and per-request samples (issue #332) -------------------
+    def _tg_sync(self, model: str, now: float | None = None) -> float:
+        """Advance the tg time integral of `model` to `now` and return the time.
+
+        `tg_eff(t)` is the `tg` count plus every `pp` request whose prefill
+        estimate has passed (`_prefill_deadlines`, the same rule `_prefilling`
+        reports): a non-streaming request is decoding from its deadline on even
+        though its counter still sits in `pp`. Over `(base, now]` the integral
+        therefore grows by `tg · (now - base)` plus, for each deadline `d`,
+        `now - max(base, d)` when that is positive. Exact, no sampling tick.
+        """
+        moment = self._phase_clock() if now is None else float(now)
+        base = self._tg_integral_at.get(model)
+        if base is None:
+            self._tg_integral_at[model] = moment
+            self._tg_integral.setdefault(model, 0.0)
+            return moment
+        if moment > base:
+            slot = self.phases.get(model) or {}
+            tg = int(slot.get(PHASE_TG, 0))
+            total = tg * (moment - base)
+            for deadline in self._prefill_deadlines.get(model) or []:
+                start = base if float(deadline) <= base else float(deadline)
+                if moment > start:
+                    total += moment - start
+            self._tg_integral[model] = self._tg_integral.get(model, 0.0) + total
+            self._tg_integral_at[model] = moment
+        return self._tg_integral_at[model]
+
+    def _tg_checkpoint(self, model: str, now: float) -> None:
+        """Record the state at `now` so a past instant can be integrated later.
+
+        Between two checkpoints no phase event happened, so the effective count
+        is `tg` plus the deadlines that have passed since — the deadlines are
+        stored with the checkpoint because the list is mutated by later events
+        (`_drop_deadline`) and the past must not change with it.
+        """
+        slot = self.phases.get(model) or {}
+        points = self._tg_points.get(model)
+        if points is None:
+            points = deque(maxlen=TG_POINT_CAP)
+            self._tg_points[model] = points
+        elif points and now < points[-1][0]:
+            return                              # a stepped-back clock: keep order
+        points.append((float(now), self._tg_integral.get(model, 0.0),
+                       int(slot.get(PHASE_TG, 0)),
+                       tuple(float(d) for d in self._prefill_deadlines.get(model) or ())))
+
+    def _tg_integral_before(self, model: str, moment: float) -> float:
+        """∫ tg_eff dt up to `moment` (monotonic), from the checkpoint history."""
+        points = self._tg_points.get(model)
+        if not points:
+            return 0.0
+        chosen = None
+        for point in points:
+            if point[0] <= moment:
+                chosen = point
+            else:
+                break
+        if chosen is None:
+            # Before this host saw the model: nothing ran yet.
+            return points[0][1]
+        at, integral, tg, deadlines = chosen
+        value = integral + tg * (moment - at)
+        for deadline in deadlines:
+            start = at if deadline <= at else deadline
+            if moment > start:
+                value += moment - start
+        return value
+
+    def decode_mark(self, model: str) -> tuple[float, float]:
+        """The tg integral at the moment a request starts decoding (issue #332).
+
+        Called by the stream path right after `note_first_token`: from here on
+        the request itself is one of the `tg` streams, so the mean over its
+        decode interval is `(I(now) - I(mark)) / (now - mark_t)`.
+        """
+        now = self._tg_sync(model)
+        self._tg_checkpoint(model, now)
+        return now, self._tg_integral.get(model, 0.0)
 
     def _drop_deadline(self, model: str) -> None:
         """Forget one prefill estimate — the oldest, i.e. the request that left.
@@ -2435,20 +2565,38 @@ class HostRuntime:
         log.debug("phase host=%s model=%s %s->%s", self.cfg.name, model,
                   before or "idle", after or "idle")
 
-    def record_tps(self, model: str, completion_tokens: int, seconds: float) -> None:
+    def record_tps(self, model: str, completion_tokens: int, seconds: float,
+                   **timing: Any) -> None:
         """Decode rate, exponentially smoothed.
 
         One request is a noisy sample — a single long prefill or a burst of
         concurrent streams swings it by a factor of four (measured: the M3
         reported 3.9 tok/s while idle at 43.5). The rebind cost model decides
         with this number, so it must not jump on one request.
+
+        `timing` is passed through to `record_rate` for the per-request curve
+        sample (issue #332): the same completion, the same sample channel.
         """
         if completion_tokens <= 0 or seconds <= 0:
             return
-        self.record_rate(model, completion_tokens / seconds)
+        self.record_rate(model, completion_tokens / seconds, **timing)
 
-    def record_rate(self, model: str, rate: float) -> None:
-        """Record a decode rate that was measured elsewhere (oMLX reports one)."""
+    def record_rate(self, model: str, rate: float, *,
+                    mark: tuple[float, float] | None = None,
+                    decode_seconds: float | None = None,
+                    duration_seconds: float | None = None,
+                    prefill_seconds: float | None = None) -> None:
+        """Record a decode rate that was measured elsewhere (oMLX reports one).
+
+        Beside the EMA, the completion files one per-request curve sample
+        (issue #332) when it knows the request's decode interval: `mark` is
+        the `decode_mark()` captured at the first token (streaming), else
+        `decode_seconds` is `usage.generation_duration` and the interval is
+        read back from the tg integral's checkpoint history, else the prefill
+        deadline (`duration_seconds`, `prefill_seconds`) is the decode start.
+        Without any of them the EMA is updated exactly as before and no
+        sample is filed — the ring stays the fallback for that level.
+        """
         if rate <= 0:
             return
         m = self.metrics.setdefault(model, {})
@@ -2456,6 +2604,64 @@ class HostRuntime:
         m["tg_tps"] = round(rate, 1) if prev is None else round(prev + (rate - prev) * 0.3, 1)
         m["tg_samples"] = m.get("tg_samples", 0) + 1
         m["measured_at"] = round(time.time(), 1)
+        self._record_request_sample(model, float(rate), mark=mark,
+                                    decode_seconds=decode_seconds,
+                                    duration_seconds=duration_seconds,
+                                    prefill_seconds=prefill_seconds)
+
+    def _record_request_sample(self, model: str, rate: float, *,
+                               mark: tuple[float, float] | None = None,
+                               decode_seconds: float | None = None,
+                               duration_seconds: float | None = None,
+                               prefill_seconds: float | None = None) -> int | None:
+        """File one `(n_during_decode, rate)` sample at request completion.
+
+        `n_during_decode` is the mean in-flight `tg` count over this request's
+        decode interval — the integral of `tg_eff` across that interval divided
+        by its length. The level is the rounded mean, at least 1: the curve is
+        keyed by integer concurrency (`placement._curve_rate` reads `int(level)`),
+        and a request that decoded is itself one stream even if the mean rounds
+        below it. Returns the level, or None when no interval could be formed.
+        """
+        if self.is_utility_model(model):
+            return None
+        now = self._tg_sync(model)
+        integral_now = self._tg_integral.get(model, 0.0)
+        n_mean: float | None = None
+        if mark is not None:
+            started, start_integral = mark
+            span = now - started
+            if span > 0:
+                n_mean = (integral_now - start_integral) / span
+        elif decode_seconds is not None and decode_seconds > 0:
+            started = now - float(decode_seconds)
+            base = self._tg_integral_before(model, started)
+            uncounted = 0.0
+            if prefill_seconds is not None and duration_seconds is not None:
+                # The request itself decoded in [started, now] even while the
+                # phase counters still had it in `pp` (its estimate had not
+                # expired): add the part of the interval the integral missed.
+                own_deadline = now - float(duration_seconds) + float(prefill_seconds)
+                uncounted = max(0.0, min(now, own_deadline) - started)
+            n_mean = (integral_now - base + uncounted) / float(decode_seconds)
+        elif (prefill_seconds is not None and duration_seconds is not None
+              and duration_seconds > prefill_seconds):
+            started = now - float(duration_seconds) + float(prefill_seconds)
+            span = now - started
+            base = self._tg_integral_before(model, started)
+            n_mean = (integral_now - base) / span
+        if n_mean is None or n_mean <= 0:
+            return None
+        level = max(1, int(n_mean + 0.5))
+        ring = self.request_samples.get(model)
+        if ring is None:
+            ring = deque(maxlen=SAMPLE_CAP)
+            self.request_samples[model] = ring
+        seq = self._request_seq.get(model, 0) + 1
+        self._request_seq[model] = seq
+        ring.append((time.time(), level, round(rate, 1), seq))
+        self._flush_curve(model)
+        return level
 
     def _rate_age(self, model: str, moment: float) -> float | None:
         """Seconds since this model's rate was measured; `None` when unknown.
@@ -2496,6 +2702,26 @@ class HostRuntime:
         """
         slot = self.phases.get(model) or {}
         return int(slot.get(PHASE_PP, 0)) + int(slot.get(PHASE_TG, 0))
+
+    def stream_counts(self) -> dict[str, int]:
+        """Streams per model now, for the ledger's `stream_seconds` (#146).
+
+        Same candidates and rules as `_sample_series`: `metrics ∪ phases ∪
+        `_seen`, utility models skipped, a host whose last probe said `down`
+        reports nothing. Only models with n > 0 are returned — a model at 0
+        adds no bucket to the ledger.
+        """
+        if self.status == "down":
+            return {}
+        candidates = set(self.metrics) | set(self.phases) | self._seen
+        out: dict[str, int] = {}
+        for model in sorted(candidates):
+            if self.is_utility_model(model):
+                continue
+            count = self._model_streams(model)
+            if count > 0:
+                out[model] = count
+        return out
 
     def _sample_series(self, now: float | None = None) -> None:
         """Take one sample per model this host has seen (issue #83, #237).
@@ -2558,6 +2784,12 @@ class HostRuntime:
         held buckets out, so a held rate never becomes a `rate_h(n)`.
 
         `now` is a test seam; the default is the wall clock.
+
+        Since issue #332 the ring is the **chart's** store and the curve's
+        fallback: a completed request files a per-request sample
+        (`(n_during_decode, rate)`, `record_rate`) and `curve()` /
+        `_flush_curve()` read that channel first, using these EMA buckets only
+        for a level no request sample exists for.
         """
         if self.status == "down":
             return
@@ -2590,20 +2822,32 @@ class HostRuntime:
     def _flush_curve(self, model: str) -> None:
         """File what the ring measured into the store — rarely, and only news.
 
-        Two throttles, and both are about the file being one document shared by
-        the whole fleet:
+        Three rules, and all of them are about the file being one document
+        shared by the whole fleet:
 
         * at most once per `CURVE_FLUSH_SECONDS` per (host, model). The ring
           already holds an hour, and a single 5 s bucket does not need a write.
-        * inside that, only a level that is **new** or whose rate moved more
-          than `CURVE_FLUSH_MOVE` is recorded. A stable curve is already on
-          disk; the file would otherwise claim a `measured_at` for a number
-          nobody re-measured.
+        * **only buckets not submitted yet** (issue #330): the ring keeps 900 s
+          of 5 s buckets and re-submitting all of them every minute counted the
+          same measurement over and over (`samples=150,616` on M5 level 1).
+          The last submitted bucket index per model makes the flush
+          incremental; a level's window count still has to pass
+          `CURVE_MIN_BUCKETS` before any of its new buckets is recorded.
+        * inside that, only a level whose rate moved more than
+          `CURVE_FLUSH_MOVE` is recorded. A stable curve is already on disk; the
+          file would otherwise claim a `measured_at` for a number nobody
+          re-measured.
 
-        The store's own save is throttled globally (5 s), so a fleet whose hosts
-        tick together writes once, not once per host. When that write is skipped
-        the stamp is cleared again: the points are still in memory, and the next
-        tick carries them instead of waiting a full minute.
+        `last_sample_at` is the newest submitted bucket's window, not the write
+        moment. The store's own save is throttled globally (5 s), so a fleet
+        whose hosts tick together writes once, not once per host. When that
+        write is skipped the stamp is cleared again: the points are still in
+        memory, and the next tick carries them instead of waiting a full minute.
+
+        Since issue #332 the **per-request samples** are submitted first, one
+        observation per completed request at its rounded mean decode level;
+        ring buckets at a level a request sample covers are skipped (the EMA
+        fallback only fills levels no request sample exists for).
         """
         store = self.curve_store
         if store is None:
@@ -2614,16 +2858,66 @@ class HostRuntime:
             return
         self._curve_flushed[model] = clock
         node = self.curve_key()
+        rows = self._curve_rows(SERIES_WINDOW_SECONDS, model)
+        counts: dict[float, int] = {}
+        for _row_model, level, _rate, _index in rows:
+            counts[level] = counts.get(level, 0) + 1
+        submitted = self._curve_submitted.get(model)
+        newest = submitted if submitted is not None else -1
+        fresh: dict[float, list[tuple[float, int]]] = {}
+        for _row_model, level, rate, index in rows:
+            if submitted is not None and index <= submitted:
+                continue
+            if index > newest:
+                newest = index
+            fresh.setdefault(level, []).append((rate, index))
         known = store.points(node, model)
-        for level, (rate, count) in self._ring_curve(
-                SERIES_WINDOW_SECONDS, model).items():
+        recorded = False
+        # Issue #332: the request samples are the primary channel. Levels that
+        # have one in the window are priced from them alone; the ring's EMA
+        # buckets are the fallback only for a level no request sample covers.
+        request_rows = self._request_rows(SERIES_WINDOW_SECONDS, model)
+        levels_with_requests = {level for _m, level, _r, _a, _s in request_rows}
+        submitted_seq = self._request_submitted.get(model, 0)
+        new_seq = submitted_seq
+        fresh_requests: dict[int, list[tuple[float, float]]] = {}
+        cutoff = time.time() - SERIES_WINDOW_SECONDS
+        for _row_model, level, rate, at, seq in request_rows:
+            if seq > new_seq:
+                new_seq = seq
+            if seq <= submitted_seq or at < cutoff:
+                continue
+            fresh_requests.setdefault(level, []).append((rate, at))
+        for level, items in sorted(fresh_requests.items()):
+            rate = sum(item_rate for item_rate, _at in items) / len(items)
+            old = known.get(float(level))
+            if (old is not None and old.rate > 0
+                    and abs(rate - old.rate) <= CURVE_FLUSH_MOVE * old.rate):
+                continue
+            newest_at = max(at for _rate, at in items)
+            store.record(node, model, int(level), rate, len(items),
+                         source="live", last_sample_at=_utc_stamp(newest_at))
+            recorded = True
+        self._request_submitted[model] = new_seq
+        for level, items in fresh.items():
+            if level in levels_with_requests:
+                continue
+            if counts.get(level, 0) < CURVE_MIN_BUCKETS:
+                continue
+            rate = sum(item_rate for item_rate, _index in items) / len(items)
             old = known.get(level)
             if (old is not None and old.rate > 0
                     and abs(rate - old.rate) <= CURVE_FLUSH_MOVE * old.rate):
                 continue
-            store.record(node, model, int(level), rate, count, source="live")
-        if not store.save(now=clock) and store.dirty:
-            self._curve_flushed.pop(model, None)
+            newest_sample = max(index for _rate, index in items)
+            store.record(node, model, int(level), rate, len(items), source="live",
+                         last_sample_at=_utc_stamp(
+                             newest_sample * self.series_ring.bucket_s))
+            recorded = True
+        self._curve_submitted[model] = newest
+        if recorded or store.dirty:
+            if not store.save(now=clock) and store.dirty:
+                self._curve_flushed.pop(model, None)
 
     def series_bundle(self, window_s: float | None = None) -> tuple[list[dict], dict]:
         """The served series and the node aggregate over it — one call, one clock.
@@ -2658,6 +2952,13 @@ class HostRuntime:
     def curve(self, window_s: float | None = None,
               model: str | None = None) -> dict[float, float]:
         """`rate_h(n)`: the measured per-stream rate at concurrency `n`.
+
+        Since issue #332 the primary source is the **per-request sample
+        channel**: every completed request files one `(n_during_decode, rate)`
+        at the rounded mean `tg` concurrency it decoded through, so the level is
+        the concurrency of the decode interval and not whatever `n` happened to
+        be at the completion instant. The ring below is the **fallback** for a
+        level no request sample covers yet.
 
         Grouped from the ring by `n`, `rate` is the mean of the per-thread rates
         of the buckets at that `n`. Only **clean** buckets are measurement
@@ -2697,13 +2998,71 @@ class HostRuntime:
         window = SERIES_WINDOW_SECONDS if window_s is None else window_s
         live = {level: round(mean, 1)
                 for level, (mean, _count) in
-                self._ring_curve(window, model).items()}
+                self._request_curve(window, model).items()}
+        for level, (mean, _count) in self._ring_curve(window, model).items():
+            live.setdefault(level, round(mean, 1))
         persisted = self._persisted_curve(model)
         if persisted:
             # Live wins at a level both know: it is the same machine *now*.
             persisted.update(live)
             return dict(sorted(persisted.items()))
         return dict(sorted(live.items()))
+
+    def _request_rows(self, window: float, model: str | None = None
+                      ) -> list[tuple[str, int, float, float, int]]:
+        """Per-request samples inside the window: `(model, level, rate, at, seq)`.
+
+        The channel beside the 5 s ring (issue #332): a completed request is one
+        observation at the mean concurrency it decoded through, not an average
+        over a bucket. `at` is the wall-clock completion, the same clock the
+        ring's window is cut on.
+        """
+        cutoff = time.time() - float(window)
+        rows: list[tuple[str, int, float, float, int]] = []
+        for row_model in sorted(self.request_samples):
+            if model is not None and row_model != model:
+                continue
+            for at, level, rate, seq in self.request_samples[row_model]:
+                if at < cutoff:
+                    continue
+                rows.append((row_model, level, rate, at, seq))
+        return rows
+
+    def _request_curve(self, window: float, model: str | None
+                       ) -> dict[float, tuple[float, int]]:
+        """`rate_h(n)` from the per-request samples: mean rate and sample count.
+
+        One completed request is already a measurement of its decode interval
+        (unlike a 5 s bucket, which needs `CURVE_MIN_BUCKETS` of them), so a
+        level exists as soon as one request decoded at it. The mean is over
+        the requests that landed on that integer level.
+        """
+        grouped: dict[int, list[float]] = {}
+        for _row_model, level, rate, _at, _seq in self._request_rows(window, model):
+            grouped.setdefault(level, []).append(rate)
+        return {float(level): (sum(rates) / len(rates), len(rates))
+                for level, rates in grouped.items()}
+
+    def _curve_rows(self, window: float, model: str | None) -> list[tuple[str, float, float, int]]:
+        """Clean rate-carrying buckets of the ring, with their bucket index.
+
+        One definition of what a clean bucket is for both `curve()` and the
+        incremental flush (issue #330): `n >= 1`, an integer `n`, a measured
+        (non-held) rate. There is deliberately no read-time freshness gate
+        here: a 60 s gap without a completion used to wipe the whole 900 s ring
+        because the *model's* EMA aged, even though every bucket in the ring
+        was a real measurement. The sample side already refuses a stale rate
+        (filing it as `held`), and `SeriesRing.points()` leaves held buckets
+        out.
+        """
+        rows: list[tuple[str, float, float, int]] = []
+        for row_model, n, rate, index in self.series_ring.points_since(window):
+            if model is not None and row_model != model:
+                continue
+            if n < 1 or n != round(n):
+                continue
+            rows.append((row_model, float(round(n)), rate, index))
+        return rows
 
     def _ring_curve(self, window: float,
                     model: str | None) -> dict[float, tuple[float, int]]:
@@ -2714,25 +3073,49 @@ class HostRuntime:
         grouping there would be the second place that decides what a clean
         bucket is.
 
-        A bucket whose rate is older than `RATE_MAX_AGE_SECONDS` is not a
-        measurement of a level (issue #211). The sample side already refuses to
-        write such a rate, so this is the second gate and the one that matters
-        for the file: a level assembled from stale EMAs must not reach
-        `curve.json` as `source=live` either.
+        Held buckets are not measurements and are already excluded by
+        `SeriesRing.points()`; the read-time freshness filter that used to sit
+        here (#211) was per model, not per bucket, and is gone (#330).
         """
-        moment = time.time()
         grouped: dict[float, list[float]] = {}
-        for row_model, n, rate in self.series_ring.points(window):
-            if model is not None and row_model != model:
-                continue
-            if n < 1 or n != round(n):
-                continue
-            if not self._rate_is_fresh(row_model, moment):
-                continue
-            grouped.setdefault(float(round(n)), []).append(rate)
+        for _row_model, level, rate, _index in self._curve_rows(window, model):
+            grouped.setdefault(level, []).append(rate)
         return {n: (sum(rates) / len(rates), len(rates))
                 for n, rates in grouped.items()
                 if len(rates) >= CURVE_MIN_BUCKETS}
+
+    def curve_weights(self, model: str | None = None) -> dict[float, float]:
+        """How many samples stand behind each level of `curve()` — PAV weights.
+
+        The same merge `curve()` does: the ring's live bucket count wins per
+        level, the store's `samples` fills the levels the ring has none for.
+        With `model=None` the weights are summed across models, matching the
+        mean `curve()` reports there. Used by `placement._curve_rate` so its
+        isotonic repair is sample-weighted: a level backed by 3 buckets does
+        not outvote one backed by 300.
+        """
+        live = {level: float(count)
+                for level, (_mean, count) in
+                self._request_curve(SERIES_WINDOW_SECONDS, model).items()}
+        for level, (_mean, count) in self._ring_curve(SERIES_WINDOW_SECONDS, model).items():
+            live.setdefault(level, float(count))
+        store = self.curve_store
+        if store is None:
+            return dict(sorted(live.items()))
+        node = self.curve_key()
+        if model is not None:
+            persisted = {level: float(point.samples)
+                         for level, point in store.points(node, model).items()}
+        else:
+            grouped: dict[float, list[float]] = {}
+            for name in store.models(node):
+                for level, point in store.points(node, name).items():
+                    grouped.setdefault(level, []).append(float(point.samples))
+            persisted = {level: sum(weights) for level, weights in grouped.items()}
+        if persisted:
+            persisted.update(live)
+            return dict(sorted(persisted.items()))
+        return dict(sorted(live.items()))
 
     def _persisted_curve(self, model: str | None) -> dict[float, float]:
         """The store's levels for this node, as `curve()` would report them.
@@ -2774,10 +3157,13 @@ class HostRuntime:
         remembers is still a level the optimizer may divide by, and `/healthz`
         (wave 3) reports this list instead of re-deriving it.
 
-        A level the ring only knows from a stale EMA is not one of them (issue
-        #211): `_ring_curve` drops those buckets, so the level either comes from
-        the store's dated measurement or is absent — "not measured now" rather
-        than a number carried over from a request that ended an hour ago.
+        A level the ring only knows from a held bucket is not one of them: the
+        sample side files a stale EMA as `held`, and `SeriesRing.points()`
+        leaves held buckets out — "not measured now" rather than a number
+        carried over from a request that ended an hour ago (issue #211). The
+        read side does not re-judge a bucket by the model's current EMA age
+        (#330): three clean buckets are a measurement even if no completion
+        followed for a minute.
         """
         return [int(level) for level in self.curve(model=model)]
 

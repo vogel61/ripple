@@ -58,6 +58,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable
 
+from .backends import ModelInfo
 from .config import Config
 from .hosts import Fleet, HostRuntime
 from .registry import Thread, ThreadRegistry
@@ -69,6 +70,27 @@ TIER_EVICT_IDLE = 3
 TIER_CONFLICT = 4
 TIER_NO_SLOT = 5
 TIER_FULL = 6
+
+#: Prefill headroom oMLX needs per prompt token, measured 2026-12-10 on
+#: alpha (issue #327): the guard asked for 13.97 GB of reserve for a
+#: 213,270-token prompt and evicted the RIPPLE-locked DeepSeek for it.
+#: 13.97 GiB / 213,270 = 70,335 B/token (the issue's "65.6 KB/token" reads the
+#: same quotient as decimal GB).
+#:
+#: oMLX's own predictor is not a per-prompt rate: `Scheduler.
+#: _predicted_chunk_transient()` prices `per_token × requested`, where
+#: `per_token` is the model's static profile or its measured EWMA and
+#: `requested` is the next prefill chunk (at most `prefill_step_size`), and
+#: neither number is published by `/health`, `/v1/models/status` or
+#: `/admin/api/global-settings`. A per-prompt linear reserve is therefore the
+#: observable equivalent: it reproduces the measured incident and it is the
+#: only form the node's numbers support. See `docs/manual-en.md` §6.2.
+PREFILL_BYTES_PER_TOKEN = 70_335
+
+#: oMLX prints its memory numbers in GiB (`/ 1024**3`), and the 2026-12-10
+#: incident is quoted in that unit; the new sentences print the same way so an
+#: operator can compare them with the node's own log line.
+_GIB = 1024 ** 3
 
 TIER_REASON = {
     TIER_RESIDENT: "resident",
@@ -98,6 +120,14 @@ class Candidate:
     # not a verdict: the candidate stays in the tier it earned and `choose()`
     # only prefers a roomier host of the same tier. None = no opinion.
     pressure: float | None = None
+    # The prompt's prefill reserve does not fit under this host's admission
+    # target (issue #327). Like `locked`, true means the host is *out*: oMLX's
+    # prefill guard would evict a resident model to find the transient room.
+    # `headroom_bytes` is `target − Σ resident_size(loaded engines)` and
+    # `reserve_bytes` is what the prompt needs (`prefill_reserve`).
+    prefill: bool = False
+    headroom_bytes: int | None = None
+    reserve_bytes: int | None = None
 
     @property
     def reason(self) -> str:
@@ -195,10 +225,111 @@ def routing_level(*, resident: int, eligible: int, locked: bool,
 
 
 # --------------------------------------------------------------------------
+# Prefill headroom (issue #327)
+# --------------------------------------------------------------------------
+def prefill_reserve(prompt_tokens: int) -> int:
+    """Bytes of prefill transient this prompt needs — the observable equivalent.
+
+    Measured 2026-12-10: 13.97 GiB of reserve for 213,270 tokens (the log line
+    `needs prefill headroom before throttling`). oMLX's own predictor prices one
+    chunk, not the prompt (`PREFILL_BYTES_PER_TOKEN` says why this is the form
+    the node's numbers support); 0 tokens is "size unknown" and reserves
+    nothing.
+    """
+    if prompt_tokens <= 0:
+        return 0
+    return int(prompt_tokens) * PREFILL_BYTES_PER_TOKEN
+
+
+def _engine_groups(host: HostRuntime,
+                   loaded: list[ModelInfo]) -> dict[str, list[ModelInfo]]:
+    """Loaded rows grouped by engine: one engine, counted once (GitHub #48).
+
+    oMLX lists every warm profile row (`X:agent`, `X:think-1m`, …) as its own
+    loaded model carrying the base engine's *full* estimated size and naming
+    the engine it belongs to in `source_model_id` (issue #195). Summing rows
+    forecast one whale five times: 565 GiB against a 242 GiB ceiling while the
+    node honestly reported 81.8 GiB used, so a 0.665 GiB embedding request
+    "would evict the pinned engine", every host answered `conflict`, and
+    nothing could cold-load anywhere until the node was reloaded by hand. The
+    forecast owes the reader the arithmetic the measured sum learned in #195.
+    """
+    groups: dict[str, list[ModelInfo]] = {}
+    for m in loaded:
+        groups.setdefault(m.source_model_id or m.id, []).append(m)
+    return groups
+
+
+def _engine_size(host: HostRuntime, rows: list[ModelInfo]) -> int:
+    """The bytes one engine group holds: the base row's resident size.
+
+    The base row is the one that points at no other engine; a profile row
+    carries the engine's own size, so either one answers the question.
+    """
+    base = next((r for r in rows if not r.source_model_id), rows[0])
+    return host.resident_size(base.id).bytes or 0
+
+
+def resident_engine_bytes(host: HostRuntime) -> int | None:
+    """Σ `resident_size()` over the loaded engines, or None without a forecast.
+
+    The sum `headroom = target − Σ resident_size` needs, with the same engine
+    grouping `residency_tier()` and `HostRuntime._forecast()` use. None when
+    the node does not report the inputs (`guard_enabled`, a ceiling, the
+    `residency` capability) — unknown is not zero.
+    """
+    if not host.has("residency") or not host.guard_enabled or not host.ceiling_bytes:
+        return None
+    loaded = [m for m in host.models.values() if m.loaded]
+    groups = _engine_groups(host, loaded)
+    return sum(_engine_size(host, rows) for rows in groups.values())
+
+
+def prefill_headroom(host: HostRuntime) -> int | None:
+    """`target − Σ resident_size(loaded engines)` in bytes, or None.
+
+    `target` is `hard_threshold × ceiling_bytes` — the admission line this
+    module already prices against (FA-18). oMLX's own prefill peak target is
+    `min(scheduler_ceiling × tier headroom, abort cap)` (`Scheduler.
+    _prefill_peak_target`), i.e. `0.97 × (ceiling − hot-cache reservation)` on
+    the `aggressive` tier; neither the tier's factor nor the hot-cache
+    reservation is published by any endpoint. On alpha the two lines sit
+    0.5 GB apart in 460 (0.95 × today's 519.24 GB ceiling = 459.36 against the
+    459.84 the log printed). The admission target is therefore the observable
+    equivalent, and it is the same line `residency_tier()` and `_forecast()`
+    use — one arithmetic, not a second one. The prompt's side is
+    `prefill_reserve()`.
+    """
+    resident = resident_engine_bytes(host)
+    if resident is None or not host.cfg.hard_threshold:
+        return None
+    return int(host.cfg.hard_threshold * host.ceiling_bytes) - resident
+
+
+def prefill_veto(host: HostRuntime, prompt_tokens: int) -> str | None:
+    """The sentence when this prompt's prefill has no room on `host`, else None.
+
+    Unknown is never a veto: a host that does not report the inputs (guard
+    off, no ceiling, no residency) answers None and the request proceeds.
+    """
+    if prompt_tokens <= 0:
+        return None
+    headroom = prefill_headroom(host)
+    if headroom is None:
+        return None
+    reserve = prefill_reserve(prompt_tokens)
+    if headroom >= reserve:
+        return None
+    return (f"prefill of {prompt_tokens} tokens needs {reserve / _GIB:.1f} GB, "
+            f"{host.cfg.name} has {headroom / _GIB:.1f} GB headroom")
+
+
+# --------------------------------------------------------------------------
 # Residency and eviction forecast (FA-12, FA-18)
 # --------------------------------------------------------------------------
 def residency_tier(host: HostRuntime, model: str, cfg: Config,
-                   registry: ThreadRegistry) -> Candidate:
+                   registry: ThreadRegistry,
+                   prompt_tokens: int = 0) -> Candidate:
     """Forecast what oMLX would do, using its own arithmetic — not the measured
     usage: `resident_size()` is what oMLX itself plans to hold resident (#319).
 
@@ -213,14 +344,61 @@ def residency_tier(host: HostRuntime, model: str, cfg: Config,
     measured-plus-new share of the ceiling, when the host declares
     `memory_pressure` and this request would cross it. It is an opinion for
     `choose()` to weigh within the tier, never a tier and never a refusal.
+
+    Since issue #327 the forecast also prices the **prefill**. oMLX's prefill
+    guard evicts a resident model when `current + predicted > target`, and it
+    never reads RIPPLE's lock; the 2026-12-10 incident took the locked DeepSeek
+    for 13.97 GB of reserve. `prompt_tokens` sizes that reserve
+    (`prefill_reserve`), and a host where `forecast + reserve > target` is
+    `conflict` with `prefill=True` — out, exactly as a host that would evict a
+    locked model is out. `prompt_tokens = 0` (the default) is "size unknown"
+    and changes nothing: every caller that predates #327 reads what it read
+    before.
     """
     info = host.models.get(model)
     resident = info is not None and info.loaded
+    loaded = [m for m in host.models.values() if m.loaded]
+    groups = _engine_groups(host, loaded)
+
+    def engine_size(rows: list[ModelInfo]) -> int:
+        return _engine_size(host, rows)
+
+    def prefill_short(cand: Candidate, forecast_bytes: int,
+                      target: float) -> Candidate:
+        """`cand` as the prefill veto, when this prompt's reserve does not fit.
+
+        `headroom` is `target − forecast`: the `target − Σ resident_size` the
+        issue names, with the new model's own bytes included when it is not
+        loaded yet. Only a host that would have taken the request without an
+        eviction is vetoed here — a cold load that already has to unload an
+        idle model is oMLX's own decision, priced by the tiers below, and its
+        eviction was the operator's bargain.
+        """
+        reserve = prefill_reserve(prompt_tokens)
+        if reserve <= 0 or not target:
+            return cand
+        if forecast_bytes + reserve <= target:
+            return cand
+        headroom = int(target - forecast_bytes)
+        return Candidate(
+            host=host, tier=TIER_CONFLICT, evicts=cand.evicts, prefill=True,
+            headroom_bytes=headroom, reserve_bytes=reserve,
+            note=(f"prefill {prompt_tokens} tokens needs {reserve / _GIB:.1f} GB, "
+                  f"headroom {headroom / _GIB:.1f} GB "
+                  f"(target {target / _GIB:.1f} GB, "
+                  f"loaded {forecast_bytes / _GIB:.1f} GB)"))
+
     if resident and host.cfg.prefer_resident:
-        return Candidate(host=host, tier=TIER_RESIDENT)
+        forecast = sum(engine_size(rows) for rows in groups.values())
+        target = host.cfg.hard_threshold * (host.ceiling_bytes or 0)
+        return prefill_short(Candidate(host=host, tier=TIER_RESIDENT),
+                             forecast, target)
     if resident:
-        return Candidate(host=host, tier=TIER_COLD_LOAD,
-                         note="resident_not_preferred")
+        forecast = sum(engine_size(rows) for rows in groups.values())
+        target = host.cfg.hard_threshold * (host.ceiling_bytes or 0)
+        return prefill_short(
+            Candidate(host=host, tier=TIER_COLD_LOAD,
+                      note="resident_not_preferred"), forecast, target)
 
     # Without residency/capacity signals there is no forecast — say so by
     # staying on the availability tier instead of pretending.
@@ -233,27 +411,7 @@ def residency_tier(host: HostRuntime, model: str, cfg: Config,
     if not host.ceiling_bytes:
         return Candidate(host=host, tier=TIER_COLD_LOAD, note="no_ceiling")
 
-    loaded = [m for m in host.models.values() if m.loaded]
     target = host.cfg.hard_threshold * host.ceiling_bytes
-
-    # One engine, counted once (GitHub #48). oMLX lists every warm profile row
-    # (`X:agent`, `X:think-1m`, …) as its own loaded model carrying the base
-    # engine's *full* estimated size and naming the engine it belongs to in
-    # `source_model_id` (issue #195). Summing rows forecast one whale five
-    # times: 565 GiB against a 242 GiB ceiling while the node honestly reported
-    # 81.8 GiB used, so a 0.665 GiB embedding request "would evict the pinned
-    # engine", every host answered `conflict`, and nothing could cold-load
-    # anywhere until the node was reloaded by hand. The forecast owes the reader
-    # the arithmetic the measured sum learned in #195.
-    groups: dict[str, list[ModelInfo]] = {}
-    for m in loaded:
-        groups.setdefault(m.source_model_id or m.id, []).append(m)
-
-    def engine_size(rows: list[ModelInfo]) -> int:
-        # The base row is the one that points at no other engine; a profile row
-        # carries the engine's own size, so either one answers the question.
-        base = next((r for r in rows if not r.source_model_id), rows[0])
-        return host.resident_size(base.id).bytes or 0
 
     forecast = sum(engine_size(rows) for rows in groups.values())
     # A profile of an engine that is already warm borrows its memory: those
@@ -295,7 +453,9 @@ def residency_tier(host: HostRuntime, model: str, cfg: Config,
         return cand
 
     if forecast <= target:
-        return mark(Candidate(host=host, tier=TIER_COLD_LOAD))
+        cand = prefill_short(Candidate(host=host, tier=TIER_COLD_LOAD),
+                             forecast, target)
+        return cand if cand.prefill else mark(cand)
 
     # Which engines would oMLX evict? LRU by the engine's last touch: an engine
     # unloads as a unit, so its warm profiles go with it and a group is only as
@@ -465,6 +625,55 @@ def _locked_decision(model: str, cands: list[Candidate]) -> Decision:
         error_message=(f"model {model!r} needs memory that is held by a locked model "
                        f"({detail}); no other host can take it without evicting one. "
                        f"Unlock it with {undo}"))
+
+
+def _prefill_decision(model: str, cands: list[Candidate],
+                      prompt_tokens: int) -> Decision:
+    """503 for a prompt whose prefill no host has room for (issue #327).
+
+    oMLX's prefill guard evicts a resident model when `current + predicted >
+    target`, and it never reads RIPPLE's lock — measured 2026-12-10: 13.97 GB
+    of reserve for 213,270 tokens took the locked DeepSeek. A host where
+    `target − Σ resident_size` is below `prefill_reserve(prompt_tokens)` is
+    therefore out, exactly as a host that would evict a locked model is out,
+    and this is the refusal when every candidate was out for that reason.
+
+    The message carries the numbers the operator can act on — the prompt size,
+    the reserve, each host's headroom and its loaded/target split — because
+    the fix is either a shorter prompt or memory on a node, and neither is
+    guessable from the token alone.
+    """
+    detail = "; ".join(
+        f"{c.host.cfg.name} has {(c.headroom_bytes or 0) / _GIB:.1f} GB headroom"
+        + (f" ({c.note})" if c.note else "")
+        for c in cands)
+    reserve = prefill_reserve(prompt_tokens)
+    return Decision(
+        host=None, reason="prefill_headroom", candidates=cands, error_status=503,
+        error_message=(f"model {model!r} with a {prompt_tokens}-token prompt needs "
+                       f"{reserve / _GIB:.1f} GB of prefill headroom that no host "
+                       f"has ({detail}); oMLX would evict a resident model for it. "
+                       f"Send a shorter prompt or free memory on a node."))
+
+
+def prefill_refusal(fleet: Fleet, cfg: Config, registry: ThreadRegistry,
+                    model: str, host: HostRuntime,
+                    prompt_tokens: int) -> Decision:
+    """The `prefill_headroom` refusal for a bound thread (issue #327).
+
+    The bound host is the one that was vetoed; `residency_tier()` with the
+    prompt gives the candidate the message needs (`headroom_bytes`,
+    `reserve_bytes`, the loaded/target split). If the forecast does not
+    reproduce the veto — the host is not the one `admit()` asked about, or the
+    model is not in its list — the numbers are built from `prefill_headroom()`
+    directly, so the refusal still names them.
+    """
+    cand = residency_tier(host, model, cfg, registry, prompt_tokens=prompt_tokens)
+    if not cand.prefill:
+        cand = Candidate(host=host, tier=TIER_CONFLICT, prefill=True,
+                         headroom_bytes=prefill_headroom(host),
+                         reserve_bytes=prefill_reserve(prompt_tokens))
+    return _prefill_decision(model, [cand], prompt_tokens)
 
 
 def _prefill_bias(cand: Candidate, considered: list[Candidate], cfg: Config,
@@ -664,7 +873,8 @@ def choose(fleet: Fleet, cfg: Config, registry: ThreadRegistry, model: str, *,
 
     cands: list[Candidate] = []
     for h in pool:
-        cand = residency_tier(h, model, cfg, registry)
+        cand = residency_tier(h, model, cfg, registry,
+                              prompt_tokens=prompt_tokens)
         if cand.tier < TIER_CONFLICT:
             # A one-shot request (`holds_slot=False`) reserves nothing: the slot
             # limit does not apply to it and nothing is dropped for it. Only
@@ -724,6 +934,13 @@ def choose(fleet: Fleet, cfg: Config, registry: ThreadRegistry, model: str, *,
         locked_hits = [c for c in cands if c.locked]
         if locked_hits:
             return _locked_decision(model, locked_hits)
+        # Issue #327: the prompt's own prefill is the obstacle. Same refusal as
+        # the lock — a host that would evict to find the transient is out —
+        # but the sentence names the numbers the operator can act on: how much
+        # headroom the host has, how much this prompt needs.
+        prefill_hits = [c for c in cands if c.prefill]
+        if prefill_hits:
+            return _prefill_decision(model, prefill_hits, prompt_tokens)
         # Every candidate is merely at its cap — nothing is in the way but the
         # budget itself. Name that budget the way `admit()` does (issue #193),
         # so one condition reads as one sentence whichever path answered it.
@@ -982,7 +1199,53 @@ class RebindPlan:
         return self.dst is not None and self.thread_key is not None
 
 
-def _curve_rate(curve: dict[float, float], k: int) -> tuple[float | None, str]:
+def _isotonic_totals(points: dict[int, float],
+                     weights: dict[float, float] | None = None
+                     ) -> list[tuple[int, float]]:
+    """Sample-weighted PAV on `T(k) = k · r(k)` — non-decreasing totals.
+
+    Pool adjacent violators (issue #330): walk the levels in ascending `k`,
+    keep each as its own block, and while the previous block's mean total is
+    above the current one's, pool them. Each block's value is the
+    **weighted** mean of its totals; `weights` are the sample counts behind
+    each level (the ring's bucket count / the store's `samples`). Without
+    weights every level counts once.
+
+    The old repair was a running maximum: one upward outlier at level 6
+    (`M5 r(6)=33.0`) lifted the floor for every higher level permanently. PAV
+    pools the outlier with its neighbours instead, and a level backed by a
+    handful of buckets cannot outvote one backed by hundreds.
+    """
+    blocks: list[list] = []          # [weight, weighted_total, [levels]]
+    for n in sorted(points):
+        weight = 1.0
+        if weights:
+            try:
+                candidate = float(weights.get(n, 1.0))
+            except (TypeError, ValueError):
+                candidate = 1.0
+            if math.isfinite(candidate) and candidate > 0.0:
+                weight = candidate
+        total = n * points[n]
+        blocks.append([weight, weight * total, [n]])
+        while (len(blocks) >= 2
+               and blocks[-2][1] / blocks[-2][0] > blocks[-1][1] / blocks[-1][0]):
+            last = blocks.pop()
+            prev = blocks[-1]
+            prev[0] += last[0]
+            prev[1] += last[1]
+            prev[2].extend(last[2])
+    out: list[tuple[int, float]] = []
+    for weight, weighted_total, levels in blocks:
+        fitted = weighted_total / weight
+        for n in levels:
+            out.append((n, fitted))
+    return out
+
+
+def _curve_rate(curve: dict[float, float], k: int, *,
+                weights: dict[float, float] | None = None
+                ) -> tuple[float | None, str]:
     """`rate_h(k)` for **any** k, and the provenance of the number (issue #218).
 
     The old lookup answered only at the levels it had measured and made every
@@ -999,10 +1262,12 @@ def _curve_rate(curve: dict[float, float], k: int) -> tuple[float | None, str]:
       the weights are read once and shared — so `T(k)` must be non-decreasing in
       `k`. Where a measurement says otherwise, the measurement is wrong (a
       contention spike, a thermal dip, a level measured under a different
-      prompt length). A running maximum over ascending `k` repairs it, and the
-      rates are recomputed as `T/k`. The operator's own M3 curve (DeepSeek) is
-      the fixture: 47.0, 33.7, 15.8, 13.3 at k = 1..4 are totals 47, 67.4, 47.4,
-      53.2 and repair to 47, 67.4, 67.4, 67.4 — rates 47, 33.7, 22.5, 16.9.
+      prompt length). Sample-weighted PAV repairs it (issue #330): adjacent
+      violating levels are pooled into one block whose total is their weighted
+      mean, and the rates are recomputed as `T/k`. The operator's own M3 curve
+      (DeepSeek) is the fixture: 47.0, 33.7, 15.8, 13.3 at k = 1..4 are totals
+      47, 67.4, 47.4, 53.2 and repair to 47, 56, 56, 56 — rates 47, 28, 18.7,
+      14. An outlier backed by few samples no longer drags every higher level.
 
     *b) Between measured levels* the total is interpolated linearly and the rate
       is `T/k`. Decode throughput between two measured stream counts is smooth;
@@ -1021,6 +1286,9 @@ def _curve_rate(curve: dict[float, float], k: int) -> tuple[float | None, str]:
     `saturated` or `clamped`. `(None, "empty")` only when the curve holds no
     usable point at all — a rate of zero or below, a level below 1 or a
     non-finite number is not a measurement.
+
+    `weights` (optional) maps a level to how many samples stand behind it;
+    without it each level has equal weight.
     """
     points: dict[int, float] = {}
     for level, rate in curve.items():
@@ -1035,12 +1303,8 @@ def _curve_rate(curve: dict[float, float], k: int) -> tuple[float | None, str]:
     if not points:
         return None, "empty"
 
-    # (a) Isotonic repair on the aggregate: the running maximum of `k·r(k)`.
-    totals: list[tuple[int, float]] = []
-    running = 0.0
-    for n in sorted(points):
-        running = max(running, n * points[n])
-        totals.append((n, running))
+    # (a) Isotonic repair on the aggregate: sample-weighted PAV of `k·r(k)`.
+    totals = _isotonic_totals(points, weights)
     rates = {n: total / n for n, total in totals}
 
     level = int(k)
@@ -1062,7 +1326,9 @@ def _curve_rate(curve: dict[float, float], k: int) -> tuple[float | None, str]:
 
 
 def _curve_rates(curve: dict[float, float],
-                 levels: tuple[int, ...]) -> tuple[dict[int, float] | None, int | None]:
+                 levels: tuple[int, ...],
+                 weights: dict[float, float] | None = None
+                 ) -> tuple[dict[int, float] | None, int | None]:
     """The curve's rates at these levels — always a number for a non-empty curve.
 
     A thin wrapper over `_curve_rate`, kept because two callers want a map.
@@ -1071,7 +1337,7 @@ def _curve_rates(curve: dict[float, float],
     """
     rates: dict[int, float] = {}
     for level in levels:
-        rate, _provenance = _curve_rate(curve, level)
+        rate, _provenance = _curve_rate(curve, level, weights=weights)
         if rate is None:
             return None, level
         rates[int(level)] = rate
@@ -1139,7 +1405,10 @@ def _pp_rate_at(curve: dict, tokens: int) -> tuple[float | None, str]:
 
 
 def _delta_total(src_curve: dict[float, float], dst_curve: dict[float, float],
-                 n: int, m: int) -> tuple[float | None, str | None]:
+                 n: int, m: int,
+                 src_weights: dict[float, float] | None = None,
+                 dst_weights: dict[float, float] | None = None
+                 ) -> tuple[float | None, str | None]:
     """`[(m+1)·rate_dst(m+1) + (n−1)·rate_src(n−1)] − [m·rate_dst(m) + n·rate_src(n)]`.
 
     Both sides are the fleet's **aggregate** decode rate before and after one
@@ -1150,17 +1419,20 @@ def _delta_total(src_curve: dict[float, float], dst_curve: dict[float, float],
     destination's before it arrives. Every rate is `_curve_rate`'s — measured,
     interpolated, saturated or clamped — so the only `None` left is an **empty**
     curve (`no_curve src` / `no_curve dst`): a curve with one point can price
-    every move, and that is the whole point of issue #218.
+    every move, and that is the whole point of issue #218. `src_weights` /
+    `dst_weights` are the sample counts behind each level for the PAV repair.
     """
     # A level at which **no** stream runs contributes `0 · rate` and needs no
     # point: `m = 0` is an idle destination, not a missing measurement, and the
     # same holds for `n = 1` (the host empties).
     src_levels = (n, n - 1) if n > 1 else (n,)
-    src_rates, _missing_src = _curve_rates(src_curve, src_levels)
+    src_rates, _missing_src = _curve_rates(src_curve, src_levels,
+                                           weights=src_weights)
     if src_rates is None:
         return None, "no_curve src"
     dst_levels = (m, m + 1) if m > 0 else (m + 1,)
-    dst_rates, _missing_dst = _curve_rates(dst_curve, dst_levels)
+    dst_rates, _missing_dst = _curve_rates(dst_curve, dst_levels,
+                                           weights=dst_weights)
     if dst_rates is None:
         return None, "no_curve dst"
     before = (m * dst_rates[m] if m > 0 else 0.0) + n * src_rates[n]
@@ -1305,6 +1577,7 @@ def plan_rebind(fleet: Fleet, cfg: Config, registry: ThreadRegistry, *,
             continue
 
         src_curve = src.curve(model=model)
+        src_weights = src.curve_weights(model=model)
         decay = cfg.placement.thread_decay_seconds
         n, _ = priced_streams(src.inflight,
                               registry.weighted_slots(src.cfg.name, model, decay))
@@ -1344,7 +1617,10 @@ def plan_rebind(fleet: Fleet, cfg: Config, registry: ThreadRegistry, *,
                 continue
             _, m = priced_streams(host.inflight,
                                   registry.weighted_slots(host.cfg.name, model, decay))
-            delta, why = _delta_total(src_curve, host.curve(model=model), n, m)
+            dst_curve = host.curve(model=model)
+            dst_weights = host.curve_weights(model=model)
+            delta, why = _delta_total(src_curve, dst_curve, n, m,
+                                      src_weights, dst_weights)
             if delta is None:
                 reason, detail = "no_curve", why
                 continue
@@ -1356,8 +1632,8 @@ def plan_rebind(fleet: Fleet, cfg: Config, registry: ThreadRegistry, *,
                 continue
             # What the move buys *this* thread's next answer: its own rate on
             # both machines, at the concurrency each would run.
-            src_rates, _ = _curve_rates(src_curve, (n,))
-            dst_rates, _ = _curve_rates(host.curve(model=model), (m + 1,))
+            src_rates, _ = _curve_rates(src_curve, (n,), weights=src_weights)
+            dst_rates, _ = _curve_rates(dst_curve, (m + 1,), weights=dst_weights)
             assert src_rates is not None and dst_rates is not None  # Δ was evaluable
             gain = rb.assumed_completion_tokens * (
                 1.0 / src_rates[n] - 1.0 / dst_rates[m + 1])
@@ -1430,7 +1706,7 @@ def cold_copy_elsewhere(fleet: Fleet, host: HostRuntime, model: str) -> str | No
 
 
 def admit(fleet: Fleet, host: HostRuntime, model: str,
-          is_utility: bool = False) -> tuple[bool, str | None]:
+          is_utility: bool = False, prompt_tokens: int = 0) -> tuple[bool, str | None]:
     """Admission for an already bound thread (§6.1): health and hard capacity.
     No rebinding — a veto here means 503 or fallback, never a move.
 
@@ -1446,6 +1722,12 @@ def admit(fleet: Fleet, host: HostRuntime, model: str,
     against `inflight_utility` / `max_inflight_utility`, chat against
     `inflight` / `max_inflight`. The reason names the budget that refused, so
     an operator can tell which ingest filled which cap.
+
+    `prompt_tokens` is this request's prompt (issue #327). A bound node whose
+    `target − Σ resident_size` is below the prompt's prefill reserve is
+    vetoed with `prefill_veto()`'s sentence: oMLX's prefill guard would evict a
+    resident model to find the transient, and RIPPLE's lock never reaches it.
+    0 — the default — is "size unknown" and leaves the gate exactly as before.
     """
     if not host.cfg.enabled:
         return False, "host disabled"
@@ -1465,6 +1747,12 @@ def admit(fleet: Fleet, host: HostRuntime, model: str,
         # this turn with what it holds (#250), and the node that can is one
         # `choose()` away.
         return False, cold
+    short = prefill_veto(host, prompt_tokens)
+    if short is not None:
+        # Issue #327: the prompt's prefill does not fit the node's headroom.
+        # `choose()` on the other hosts is what the caller falls back to; this
+        # is not "saturated", so the caller must not wait on it.
+        return False, short
     if _at_cap(host, is_utility):
         used, cap = _admission_load(host, is_utility)
         budget = "max_inflight_utility" if is_utility else "max_inflight"
@@ -1511,6 +1799,10 @@ class MigrateHost:
     pp_source: str | None = None
     tg_tps: float = 0.0            # what the node delivers now, for the log line
     curve: dict[float, float] = field(default_factory=dict)   # rate_h(n), this model
+    #: How many samples stand behind each level of `curve` (issue #330) — the
+    #: PAV repair in `_curve_rate` is sample-weighted with these. Empty means
+    #: equal weights, which is what a hand-built `MigrateHost` gets.
+    curve_weights: dict[float, float] = field(default_factory=dict)
     threads: int = 0               # `m`: effective streams of this model here,
                                    # the arriving request included (see fleet_view)
     on_host: int = 0               # every thread on the node, any model
@@ -1798,7 +2090,8 @@ def _price_move(*, src: MigrateHost, dst: MigrateHost, tokens: int, turns_left: 
     # idle destination is `m = 0`, not one phantom stream.
     n, _ = priced_streams(src.inflight, src.threads)
     _, m = priced_streams(dst.inflight, dst.threads)
-    delta, why = _delta_total(src.curve, dst.curve, n, m)
+    delta, why = _delta_total(src.curve, dst.curve, n, m,
+                              src.curve_weights, dst.curve_weights)
     if delta is None:
         return "no_curve", why, priced
     priced["delta_total"] = delta
@@ -1807,8 +2100,8 @@ def _price_move(*, src: MigrateHost, dst: MigrateHost, tokens: int, turns_left: 
         # would gain: batching is inside `Δtotal` and it says so.
         return "delta_non_positive", f"delta_total {delta:+.1f} tok/s", priced
 
-    src_rates, _ = _curve_rates(src.curve, (n,))
-    dst_rates, _ = _curve_rates(dst.curve, (m + 1,))
+    src_rates, _ = _curve_rates(src.curve, (n,), weights=src.curve_weights)
+    dst_rates, _ = _curve_rates(dst.curve, (m + 1,), weights=dst.curve_weights)
     assert src_rates is not None and dst_rates is not None   # Δtotal was evaluable
     gain = assumed_completion_tokens * (1.0 / src_rates[n] - 1.0 / dst_rates[m + 1])
     priced["gain_per_turn_s"] = round(gain, 3)
@@ -2024,6 +2317,7 @@ def fleet_view(fleet: Fleet, cfg: Config, registry: ThreadRegistry, model: str, 
                        else ("default" if rb.default_pp_tps else None)),
             tg_tps=float((host.metrics.get(model) or {}).get("tg_tps") or 0.0),
             curve=dict(host.curve(model=model)),
+            curve_weights=dict(host.curve_weights(model=model)),
             threads=effective_streams(inflight, weighted, arriving=1),
             on_host=registry.slots_on_host(host.cfg.name),
             capacity=int(host.cfg.max_threads or 0),

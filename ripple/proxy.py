@@ -48,7 +48,8 @@ from .host_stats import (COLD_PP_CACHE_RATIO, COLD_PP_MIN_TOKENS,
                          DEFAULT_PERIOD, PERIOD_RESET, PERIODS, HostStats,
                          cross_from_usage, is_cold_prompt, node_range,
                          state_from_activity)
-from .hosts import PHASE_PP, PHASE_TG, Fleet, HostRuntime, HostUnresolved
+from .hosts import (PHASE_PP, PHASE_TG, RATE_MAX_AGE_SECONDS, Fleet,
+                    HostRuntime, HostUnresolved)
 from .keys import KINDS, AdminRateLimiter, ClientKey, KeyStore, KeyStoreError
 from .keys_page import render_keys_page
 from .maintenance import Maintenance, load as load_maintenance, save as save_maintenance
@@ -57,7 +58,8 @@ from .model_policy import (LEVELS, ModelPolicy, load as load_policy,
 from .placement import (TIER_COLD_LOAD, TIER_EVICT_IDLE, MigrationDecision, MigrateFleet,
                         RebindPlan, ThreadState, _pp_rate_at, admit, choose,
                         cold_copy_elsewhere, decide_migration, fleet_view,
-                        plan_rebind, routing_level, threads_that_would_move)
+                        plan_rebind, prefill_refusal, prefill_veto, routing_level,
+                        threads_that_would_move)
 from .prefill_tour import (CALIBRATION_CONSEQUENCE, TOUR_DEADLINE_SECONDS,
                            TOUR_TOKENS, PrefillTour,
                            select_pairs as select_tour_pairs,
@@ -980,7 +982,7 @@ class Ripple:
         self.trusted_proxies: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = tuple(
             ipaddress.ip_network(entry, strict=False)
             for entry in cfg.proxy.trusted_proxies)
-        # Client keys (FA-23). Construction loads the file; a corrupt file fails
+        # Client keys (client authentication). Construction loads the file; a corrupt file fails
         # here, loudly, instead of on the first request.
         self.keys = KeyStore(cfg.auth.keys_file, admin_key=cfg.auth.admin_key)
         # Failed admin-key attempts per client address (issue #6). The admin key
@@ -2323,7 +2325,7 @@ class Ripple:
                 )
             except KeyStoreError as exc:
                 return JSONResponse({"error": {"message": str(exc)}}, status_code=400)
-            # The only moment the secret is ever returned (FA-23).
+            # The only moment the secret is ever returned (client authentication).
             return JSONResponse({"name": created.name, "key": created.key,
                                  "kind": created.kind, "models": created.models})
 
@@ -4168,11 +4170,14 @@ class Ripple:
     async def _sample_hosts(self) -> None:
         """One tick: every host's state, the fleet counters, the cross-check, a flush.
 
-        A host that does not answer contributes no *new* observation — the
-        interval is charged to the state it was last seen in, and a host that
-        never answered stays out of the ledger entirely. The tick is never turned
-        into `idle` for a node whose answer was missing, for the same reason a
-        request without usage is not split by estimate.
+        A host that does not answer contributes no *new* observation — it is
+        dropped from the observed states and charged nothing for that interval,
+        so its window grows only while it really answers (issue #330); a host
+        that never answered stays out of the ledger entirely. A host in an
+        operator-declared maintenance window is charged `maintenance_seconds`
+        instead of a state. The tick is never turned into `idle` for a node
+        whose answer was missing, for the same reason a request without usage
+        is not split by estimate.
 
         The fleet counters ride the same tick (issue #265): their deltas since
         the previous one land in the bucket of this instant, so they answer for
@@ -4183,7 +4188,17 @@ class Ripple:
             state = await self._activity_state(host)
             if state is not None:
                 states[host.cfg.name] = state
-        self.host_stats.sample(states)
+        now = time.time()
+        maintenance = {host.cfg.name for host in self.fleet.hosts
+                       if self.maintenance.is_out(host.cfg.name)}
+        self.host_stats.sample(states, now=now, maintenance=maintenance)
+        # Stream-seconds per (host, model) for the ledger (#146): the same
+        # tick, the same clock and the same left-Riemann rule as the states.
+        # Only hosts that answered are in `streams`; a missing answer charges
+        # nothing new.
+        streams = {host.cfg.name: host.stream_counts()
+                   for host in self.fleet.hosts if host.cfg.name in states}
+        self.host_stats.sample_streams(streams, now=now)
         # The fleet counters of `/stats` are process-lifetime numbers; the same
         # tick turns the difference since the last one into a bucket, so the
         # page can answer for the selected period (issue #265). Not from the
@@ -4503,7 +4518,8 @@ class Ripple:
                     log.info("promote thread=%s batch->interactive", thread.label)
             if thread is not None:
                 host = self.fleet.get(thread.host)
-                ok, why = (admit(self.fleet, host, model, is_utility=is_utility)
+                ok, why = (admit(self.fleet, host, model, is_utility=is_utility,
+                                 prompt_tokens=prompt_tokens)
                            if host else (False, "host gone"))
                 if ok:
                     # The size of *this* request is the price of moving the
@@ -4539,7 +4555,8 @@ class Ripple:
                             # and here must not receive a thread whose cache it
                             # would then throw away.
                             dst_ok, dst_why = admit(self.fleet, target, model,
-                                                    is_utility=is_utility)
+                                                    is_utility=is_utility,
+                                                    prompt_tokens=prompt_tokens)
                             if dst_ok:
                                 self._note_migration(thread, target.cfg.name,
                                                      migration, now=moment)
@@ -4572,7 +4589,8 @@ class Ripple:
                                 reason = migration.reason
                 elif (host is not None and host.in_pool and host.cfg.enabled
                       and host.model_available(model)
-                      and cold_copy_elsewhere(self.fleet, host, model) is None):
+                      and cold_copy_elsewhere(self.fleet, host, model) is None
+                      and prefill_veto(host, prompt_tokens) is None):
                     # The bound node is in the pool but saturated. Moving the
                     # thread would cost the prefix cache — wait instead
                     # (FA-9/§6.1). A degraded bound host is in the pool: refusing
@@ -4594,6 +4612,12 @@ class Ripple:
                     # would send a saturated thread into a cold-load rebind on
                     # the other node, so the question asked is "offered, and no
                     # other node holds a copy".
+                    #
+                    # The prefill clause is #327: a host whose headroom cannot
+                    # hold this prompt's prefill is not "saturated" either. The
+                    # thread goes to a host that holds the model with room, or
+                    # the `else` branch refuses with `prefill_headroom` — it
+                    # never waits on a prefill that would evict a locked model.
                     return self._error(None, model, t0, prompt_chars, thread.label,
                                        prompt_tokens=prompt_tokens,
                                        client=client, key=key_name,
@@ -4615,11 +4639,36 @@ class Ripple:
                             if host is not None and host.cfg.enabled
                             and host.in_pool and host.model_available(model)
                             else None)
+                    # Issue #327: the bound host was vetoed for this prompt's
+                    # prefill (the `elif` above no longer matches). The move is
+                    # only a move if the destination holds the model *with* room:
+                    # a cold load of 400 GB is not a fallback, and a refusal is
+                    # the honest answer then.
+                    bound_short = (host is not None and host.cfg.enabled
+                                   and host.in_pool
+                                   and host.model_available(model)
+                                   and gone is None
+                                   and prefill_veto(host, prompt_tokens) is not None)
                     decision = choose(self.fleet, self.cfg, self.registry, model,
                                       thread_key=thread.key,
                                       exclude=frozenset({thread.host}),
                                       prompt_tokens=prompt_tokens,
                                       is_utility=is_utility)
+                    if bound_short and (
+                            decision.host is None
+                            or not (decision.host.models.get(model)
+                                    and decision.host.models[model].loaded)):
+                        # `no_candidate` is the "nobody else" case, and a cold
+                        # destination is no destination: both answer with the
+                        # headroom numbers the operator can act on.
+                        refusal = prefill_refusal(self.fleet, self.cfg,
+                                                  self.registry, model, host,
+                                                  prompt_tokens)
+                        return self._error(refusal, model, t0, prompt_chars,
+                                           thread.label,
+                                           prompt_tokens=prompt_tokens,
+                                           client=client, key=key_name,
+                                           thread_source=_thread_source(thread, source))
                     if decision.host is None:
                         return self._error(decision, model, t0, prompt_chars,
                                            thread.label,
@@ -4985,7 +5034,8 @@ class Ripple:
         self._record_usage(host, model, _json_usage(content),
                            (time.perf_counter() - t0) * 1000.0, status=status,
                            thread=thread, key_name=key_name,
-                           prefill_only=is_utility)
+                           prefill_only=is_utility,
+                           prefill_seconds=prefill_seconds)
         log_request(model=model, host=host.cfg.name, reason=reason,
                     prompt_chars=prompt_chars, prompt_tokens=prompt_tokens,
                     duration_ms=duration_ms, status=status,
@@ -5036,7 +5086,7 @@ class Ripple:
             return False
         return any(ip in net for net in self.trusted_proxies)
 
-    # -- authentication (FA-23) --------------------------------------------
+    # -- authentication (client authentication) ------------------------------
     def _authenticate(self, request: Request) -> tuple[ClientKey | None, Response | None]:
         """401 unless a valid client key is presented. Returns the key for scoping."""
         if not self.cfg.auth.enabled:
@@ -5272,6 +5322,9 @@ class Ripple:
         first_ms: float | None = None
         deltas = 0
         usage: dict[str, Any] | None = None
+        # Issue #332: the tg integral at the first token — the mark the
+        # per-request curve sample measures its decode mean from.
+        decode_mark: tuple[float, float] | None = None
         buf = b""
         # Issue #18: the phase this request is in, ended where the slot ends.
         # The dispatch marked it as prefill; the first token turns it into
@@ -5317,6 +5370,7 @@ class Ripple:
                         # waiting and starts showing that tokens flow.
                         if phase == PHASE_PP:
                             host.note_first_token(model)
+                            decode_mark = host.decode_mark(model)
                             phase = PHASE_TG
                     yield event + b"\n\n"
             if buf:
@@ -5354,7 +5408,7 @@ class Ripple:
                 self._record_usage(host, model, usage, duration_ms,
                                    first_token_ms=first_ms, delta_tokens=deltas,
                                    status=status, thread=thread, key_name=key_name,
-                                   prefill_only=is_utility)
+                                   prefill_only=is_utility, decode_mark=decode_mark)
                 # Die Lasttabelle je Modell (#240) zählt auch das, was gestreamt
                 # beantwortet wurde — der Normalfall. `usage` ist der Chunk, den
                 # oMLX auf `stream_options.include_usage` schickt.
@@ -5490,12 +5544,30 @@ class Ripple:
                       first_token_ms: float | None = None,
                       delta_tokens: int = 0, status: int = 200,
                       thread: Any = None, key_name: str | None = None,
-                      prefill_only: bool = False) -> None:
+                      prefill_only: bool = False,
+                      decode_mark: tuple[float, float] | None = None,
+                      prefill_seconds: float | None = None) -> None:
         # A utility call (embedding, rerank) is prefill and nothing else, and
         # some backends do not report a prefill time at all. Measured here,
         # where the proxy knows both ends of the request — see
         # `_prefill_from_clock`.
         usage = self._prefill_from_clock(usage, duration_ms, prefill_only)
+        # Issue #332: the timing that turns a completion into a per-request
+        # curve sample. `mark` is the tg integral at the first token (streamed);
+        # otherwise the decode interval is `usage.generation_duration`, else the
+        # prefill deadline (`duration_seconds` + `prefill_seconds`).
+        duration_seconds = max(0.0, float(duration_ms)) / 1000.0
+        timing: dict[str, Any] = {
+            "mark": decode_mark,
+            "decode_seconds": None,
+            "duration_seconds": duration_seconds,
+            "prefill_seconds": prefill_seconds,
+        }
+        if isinstance(usage, dict):
+            generated = usage.get("generation_duration")
+            if (isinstance(generated, (int, float)) and not isinstance(generated, bool)
+                    and generated > 0.02):
+                timing["decode_seconds"] = float(generated)
         # The server's own five measurements first (issue #98): cached_tokens and
         # the two rates are read before anything below can return early, and they
         # are read for every answered request — including one that held no thread,
@@ -5520,14 +5592,14 @@ class Ripple:
         if isinstance(usage, dict):
             exact = usage.get("generation_tokens_per_second")
             if isinstance(exact, (int, float)) and exact > 0:
-                host.record_rate(model, float(exact))
+                host.record_rate(model, float(exact), **timing)
                 return
             value = usage.get("completion_tokens")
             if isinstance(value, int) and value > 0:
                 tokens = value
             generated = usage.get("generation_duration")
             if tokens and isinstance(generated, (int, float)) and generated > 0.02:
-                host.record_rate(model, tokens / float(generated))
+                host.record_rate(model, tokens / float(generated), **timing)
                 return
         if not isinstance(tokens, int) or tokens <= 0:
             tokens = delta_tokens
@@ -5552,7 +5624,8 @@ class Ripple:
                       f"{first_token_ms:.0f}ms" if first_token_ms is not None else "none",
                       seconds)
             if seconds > 0.02:
-                host.record_tps(model, tokens, seconds)
+                timing["decode_seconds"] = seconds
+                host.record_tps(model, tokens, seconds, **timing)
 
     def _supervise_load(self, host: HostRuntime, model: str) -> None:
         """Suspend a host's probes for the cold load this request is causing.
@@ -5890,6 +5963,111 @@ class Ripple:
             loadable_anywhere = False
         return resident, eligible, loadable_anywhere
 
+    def _split_view(self, model: str, n_active: int,
+                    model_share: dict[str, float], hosts: list[dict[str, Any]],
+                    load_keys: dict[str, Any], now: float) -> dict[str, Any]:
+        """`/healthz → threads.split`: one honest split line for one model (issue #331).
+
+        Step 1 of #146, **without** the equal-time fixed point: the second
+        opinion (comment 5110) showed that the binding policy is not a 60:40
+        slogan but the per-model `tg` target share — live 55.8 : 44.2 for
+        DeepSeek-1214 — and that the fixed point mixes bound threads with
+        in-flight streams, ignores the time to first token and rests on curves
+        that are not trustworthy today (#330). So this block shows only numbers
+        that exist, each with its source, and `null` — never `0` — where one is
+        absent.
+
+        Per host of the fleet (every key is present in every table below):
+
+        * `target.share` — `Config.target_share(host, "tg", model)`, the share
+          placement actually uses for this model; `target.source` says who wrote
+          the rate: `estimated` / `calibration` / `operator` from
+          `threads.load_keys.source` (the model's own rate first, then the node's,
+          exactly the precedence `Config.load_key_rate` applies), or `weight`
+          when this host has no rate and the number *is* the weight quotient;
+        * `weight_share` — `weight / total_weight` over the enabled hosts, the
+          static wish beside the measured target;
+        * `actual_share` — `threads.model_share[model]`: the bound slots this
+          model holds on the host, as a share of its own slots;
+        * `work` — `completion_tokens` and `generation_seconds` from the 24 h
+          ledger (`HostStats.snapshot(period="24h")`), `null` for a host the
+          ledger has no row for. No rate is derived from these sums here: a
+          minute with `requests_without_usage > 0` or `generation_seconds <= 0`
+          must not enter one, and the live rate below is the honest per-thread
+          number instead;
+        * `tg_tps` — `hosts[].metrics[<model>].tg_tps`, the EMA of completed
+          requests, gated at `RATE_MAX_AGE_SECONDS` (60 s) and `null` when it is
+          stale or absent; `tg_age_s` is the age of that stamp (`null` when the
+          metric never carried one);
+        * `warm_ttft_s` — `threads.warm_pp[model][host].ttft_s`, the median
+          `prompt_eval_duration` of the minutes whose prompt came from the prefix
+          cache, `null` when the pair has no warm minute.
+
+        Deliberately absent: an equal-time ratio, `weight: auto`, and any
+        availability claim from `sampled_seconds` (that waits for #330).
+        """
+        work_rows = {row.get("name"): row for row in
+                     (self.host_stats.snapshot(period="24h").get("hosts") or [])}
+        warm = self.host_stats.warm_report(now=now).get(model) or {}
+        # The same report the payload carries under `threads.load_keys`, so the
+        # source a page reads here is the source it can check there.
+        source = load_keys.get("source") or {}
+        model_src = (source.get(model) or {}).get("tg") or {}
+        node_src = (source.get("*") or {}).get("tg") or {}
+        # `load_key_rates` is the set `target_share` splits: a host outside it
+        # (no rate, or `weight: 0`) keeps its weight quotient.
+        rates = self.cfg.load_key_rates("tg", model)
+        metrics = {row.get("name"): (row.get("metrics") or {}) for row in hosts}
+        total_weight = self.cfg.total_weight
+        target: dict[str, dict[str, Any]] = {}
+        weight_share: dict[str, float] = {}
+        actual_share: dict[str, float] = {}
+        work: dict[str, dict[str, Any]] = {}
+        tg_tps: dict[str, float | None] = {}
+        tg_age_s: dict[str, float | None] = {}
+        warm_ttft_s: dict[str, float | None] = {}
+        for h in self.fleet.hosts:
+            name = h.cfg.name
+            if rates is not None and name in rates:
+                src = model_src.get(name) or node_src.get(name) or "weight"
+            else:
+                src = "weight"
+            target[name] = {
+                "share": round(self.cfg.target_share(h.cfg, "tg", model), 4),
+                "source": src,
+            }
+            weight_share[name] = (round(h.cfg.weight / total_weight, 4)
+                                  if h.cfg.enabled else 0.0)
+            actual_share[name] = model_share.get(name, 0.0)
+            row = work_rows.get(name)
+            work[name] = (
+                {"generation_seconds": row.get("generation_seconds"),
+                 "completion_tokens": row.get("completion_tokens")}
+                if row is not None else
+                {"generation_seconds": None, "completion_tokens": None})
+            entry = (metrics.get(name) or {}).get(model) or {}
+            rate = entry.get("tg_tps")
+            stamp = entry.get("measured_at")
+            age = None if stamp is None else round(now - float(stamp), 1)
+            tg_age_s[name] = age
+            tg_tps[name] = (round(float(rate), 1)
+                            if rate is not None
+                            and (age is None or age <= RATE_MAX_AGE_SECONDS)
+                            else None)
+            pair = warm.get(name) or {}
+            warm_ttft_s[name] = pair.get("ttft_s")
+        return {
+            "model": model,
+            "n_active": n_active,
+            "target": target,
+            "weight_share": weight_share,
+            "actual_share": actual_share,
+            "work": work,
+            "tg_tps": tg_tps,
+            "tg_age_s": tg_age_s,
+            "warm_ttft_s": warm_ttft_s,
+        }
+
     def healthz(self, window_s: float | None = None,
                 period: str | None = None) -> dict[str, Any]:
         """The whole payload; `period` is the span `load` answers for (#259).
@@ -6145,17 +6323,35 @@ class Ripple:
         # the first build of this key). The decay is the balancer's way of
         # deciding where *new* work goes; the page reports where the slots are.
         model_share: dict[str, dict[str, float]] = {}
+        # The raw slot count per model beside the share: the dominant model —
+        # the one holding the most bound threads — is the subject of the split
+        # line below (issue #331), and a rounded share cannot say that.
+        model_slots: dict[str, int] = {}
         for h in self.fleet.hosts:
             for model in {t.model for t in self.registry.bound_on_host(h.cfg.name)}:
                 slots = self.registry.slots(h.cfg.name, model)
                 if slots:
                     model_share.setdefault(model, {})[h.cfg.name] = float(slots)
+                    model_slots[model] = model_slots.get(model, 0) + slots
         for model, per_host in model_share.items():
             total = sum(per_host.values())
             model_share[model] = {name: (round(v / total, 4) if total else 0.0)
                                   for name, v in sorted(per_host.items())}
+        # Most bound threads wins; a tie is broken by the model id so the line
+        # cannot flicker between two equally busy models from one poll to the
+        # next. No thread at all → no split line (it would be 0 / 0).
+        dominant = (sorted(model_slots.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
+                    if model_slots else None)
 
         caps = self.fleet.capabilities
+        # One report, two readers: `threads.load_keys` below and the source of
+        # the split line's target share — the page must be able to check one
+        # against the other.
+        load_keys = self._load_key_report()
+        now = time.time()
+        split = (self._split_view(dominant, model_slots[dominant],
+                                  model_share.get(dominant, {}), hosts, load_keys, now)
+                 if dominant is not None else None)
         return {
             "ok": True,
             "version": __version__,
@@ -6237,7 +6433,7 @@ class Ripple:
                 # when both columns are the weights. A single unmeasured node
                 # does not clear it — that node keeps its weight share
                 # (`Config._split_share`).
-                "load_keys": self._load_key_report(),
+                "load_keys": load_keys,
                 # The warm half of the prefill (issue #288): the median
                 # `prompt_eval_duration` of the minutes whose prompt came from
                 # the prefix cache, per (model, node) — `{model: {host:
@@ -6247,6 +6443,16 @@ class Ripple:
                 # 41 000 tok/s. Read from the ledger's own minute grid
                 # (`HostStats.warm_report`), so nothing here is recomputed.
                 "warm_pp": self.host_stats.warm_report(),
+                # The honest split line of the dominant model (issue #331):
+                # `{model, n_active, target: {host: {share, source}},
+                # weight_share, actual_share, work, tg_tps, tg_age_s,
+                # warm_ttft_s}`, or `None` while no thread is bound. The target
+                # is the per-model `tg` share the placement binds to — never a
+                # 60:40 slogan — and the equal-time fixed point of #146 is
+                # deliberately absent: it mixed bound threads with in-flight
+                # streams and rested on curves that are not trustworthy yet
+                # (#330). Everything else is measured, `null` where absent.
+                "split": split,
                 "registry": self._thread_rows(limit=20),
             },
             "placement": {
