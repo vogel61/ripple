@@ -174,14 +174,14 @@ function clone(n) {
 const elements = new Map();
 let templates = 0;   // `apply()` only parses a template once it has decided to patch
 
-/* ── die Shell (#56) ─────────────────────────────────────────────────────── */
-/* Die Tab-Leiste steht in `ripple/dashboard.py`, nicht in `dashboard.js`. Damit
- * `paintTabs()` gegen die Knöpfe und Panels läuft, die der Browser bekommt,
- * liefert der Aufrufer die Shell mit (`fixture.shell`); sie wird hier mit
- * demselben Parser gelesen wie die Render-Ausgabe. Eine Kopie der Leiste im
- * Stub wäre genau die zweite Wahrheit, die dieser Test vermeiden soll. */
-const shellIndex = {};   // CSS-Selektor → [Knoten]
-const shellIds = {};     // id → Knoten aus der Shell (die Felder des Knoten-Tabs)
+/* ── the shell (#56) ─────────────────────────────────────────────────────── */
+/* The tab bar lives in `ripple/dashboard.py`, not in `dashboard.js`. So that
+ * `paintTabs()` runs against the buttons and panels the browser gets, the
+ * caller passes the shell in (`fixture.shell`); it is read here with the same
+ * parser as the render output. A copy of the bar in the stub would be exactly
+ * the second truth this test is meant to avoid. */
+const shellIndex = {};   // CSS selector → [nodes]
+const shellIds = {};     // id → node from the shell (the fields of the node tab)
 function indexShell(nodes) {
   const push = (sel, n) => { (shellIndex[sel] = shellIndex[sel] || []).push(n); };
   const walk = n => {
@@ -198,8 +198,8 @@ function indexShell(nodes) {
   (nodes || []).forEach(walk);
 }
 
-/* Eine id im Baum suchen — `getElementById` im Browser findet auch, was die
-   Seite selbst gerendert hat (die Felder der Knoten-Vorschau, #71). */
+/* Find an id in the tree — `getElementById` in the browser also finds what the
+   page itself rendered (the fields of the node preview, #71). */
 function byId(root, id) {
   if (!root || root.nodeType !== 1) return null;
   if (root.getAttribute && root.getAttribute('id') === id) return root;
@@ -258,10 +258,10 @@ const document = {
 
 if (fixture.shell) indexShell(parseHTML(fixture.shell));
 
-/* Der URL-Hash ist der Zustand der Tabs (#56): er wird gelesen, geschrieben und
-   vom Test von Hand verstellt (Reload, Zurück-Knopf, unbekannter Hash). Jeder
-   andere Zugriff auf `location` zählt als Navigation und wirft. */
-/* `location.hash` trägt das `#` (so wie im Browser): `#models`, nicht `models`. */
+/* The URL hash is the tabs' state (#56): it is read, written and changed by
+   hand in the test (reload, back button, unknown hash). Every other access to
+   `location` counts as navigation and throws. */
+/* `location.hash` carries the `#` (as in the browser): `#models`, not `models`. */
 let hashValue = String(fixture.hash || '');
 const hashWrites = [];
 let locationReads = 0;
@@ -282,9 +282,9 @@ const location = new Proxy({}, {
   },
 });
 
-/* `history.replaceState` schreibt den Hash, ohne einen Verlaufseintrag
-   anzulegen — das ist der Weg, den die Seite nimmt, und hier der einzige, den
-   sie nehmen darf. */
+/* `history.replaceState` writes the hash without adding a history entry —
+   that is the path the page takes, and here the only one it is allowed
+   to take. */
 const history = {
   replaceState(_state, _title, url) {
     if (url === undefined || url === null) return;
@@ -373,12 +373,12 @@ const consoleStub = {
   error: (...a) => { i18nMisses.push(a.join(' ')); },
 };
 
-/* Die Handler, die die Seite an `window` hängt: `hashchange` ist der Weg vom
-   Zurück-Knopf in die Seite und wird unten von Hand ausgelöst. */
+/* The handlers the page hangs on `window`: `hashchange` is the path from the
+   back button into the page and is triggered by hand below. */
 const winHandlers = {};
-/* Was die Seite vor einer Rückfrage gefragt hat (#270): `window.confirm` ist
-   keine Anzeige, die man im Markup nachlesen könnte — der Text ist nur hier zu
-   fassen, im Moment des Aufrufs. */
+/* What the page asked before a confirmation (#270): `window.confirm` is not a
+   display one could read in the markup — the text can only be caught here, at
+   the moment of the call. */
 const confirmMessages = [];
 const windowStub = {
   /* The node tab asks before it writes (#71). A fixture that wants the
@@ -433,7 +433,7 @@ function rendered() {
   const idle = JSON.parse(JSON.stringify(fixture.healthz));
   idle.threads = {active: 0, target_share: {}, actual_share: {}, registry: []};
   idle.models.forEach(m => m.hosts.forEach(x => { x.threads = 0; }));
-  /* Requests but no slot: the case the design's "kein Ist-Anteil" rule is for. */
+  /* Requests but no slot: the case the design's "no actual share" rule is for. */
   const idleStats = JSON.parse(JSON.stringify(fixture.stats));
   const noMeasured = JSON.parse(JSON.stringify(fixture.healthz));
   noMeasured.hosts.forEach(h => { h.used_bytes_measured = null; });
@@ -445,14 +445,24 @@ function rendered() {
     dist_empty: api.renderDist(idle, idleStats),
     threads: api.renderThreads(fixture.healthz),
     load: api.renderLoad(fixture.healthz),
-    /* Der Leerlauf-Umschalter (#39): derselbe Block mit ausgeblendetem Leerlauf,
-       danach wieder zurück, damit die anderen Teile unberührt bleiben. */
+    /* The idle toggle (#39): the same block with idle hidden, then back again
+       so the other parts stay untouched. */
     load_idle_hidden: (api.loadSetHideIdle(true), api.renderLoad(fixture.healthz)),
     log: api.renderLog(fixture.stats),
     params: api.renderParams(fixture.config),
     fleet_unmeasured: api.renderFleet(noMeasured),
   };
   api.loadSetHideIdle(false);    // back to the default view for the other parts
+  /* #343: the period bar lives in the shell now (the tick paints it), and the
+     "hide models without traffic" toggle folds idle blocks into one line.
+     Both measured through the same exported functions the page calls. */
+  parts.periodBar = api.renderPeriodBar(fixture.healthz);
+  api.distSetHideIdle(true, true);
+  parts.periodBar_on = api.renderPeriodBar(fixture.healthz);
+  parts.dist_idle_hidden = api.renderDist(fixture.healthz, fixture.stats);
+  api.distOpenIdle();
+  parts.dist_idle_open = api.renderDist(fixture.healthz, fixture.stats);
+  api.distSetHideIdle(false, true);
 
   /* The migration banner (#210): `fixture.migration` names the states to
      render, and each is the same payload with another `migration` object. The
@@ -602,10 +612,10 @@ function rendered() {
   api.setDim(true);
   parts.models_expanded = document.getElementById('models').__html;
 
-  /* Die Modelltabelle in beiden Sprachen (#293): die breiteste Zeile der
-     Preis-Zelle entscheidet, ob die Spalte ihre 186 px trägt, und sie ist in
-     `de` eine andere als in `en`. Gerendert mit demselben Payload, danach
-     steht die Sprache wieder wie vorher. */
+  /* The model table in both languages (#293): the widest row of the price
+     cell decides whether the column keeps its 186 px, and it differs between
+     `de` and `en`. Rendered with the same payload, and afterwards the
+     language is back to what it was. */
   const modelsLang = api.lang;
   parts.models_langs = {};
   for (const code of ['en', 'de']) {
@@ -648,10 +658,10 @@ function rendered() {
                                                         the fixture stay put */
 
   /* ── Tabs (#56) ────────────────────────────────────────────────────────────
-   * Der Hash ist die Wahrheit, nicht ein gespeicherter Zustand: gemessen wird
-   * gegen die Knöpfe und Panels aus der mitgelieferten Shell (`fixture.shell`).
-   * Ein Tick darf den Tab nicht verlieren (der 2-s-Patch ersetzt Knoten), ein
-   * Sprachwechsel auch nicht (die Wörter wechseln, der Tab bleibt). */
+   * The hash is the truth, not a stored state: measured against the buttons
+   * and panels from the supplied shell (`fixture.shell`). A tick must not lose
+   * the tab (the 2 s patch replaces nodes), nor must a language switch (the
+   * words change, the tab stays). */
   const tabSnapshot = () => ({
     active: api.activeTab,
     hash: hashValue,
@@ -675,30 +685,30 @@ function rendered() {
   api.setTab('models');
   tabs.after_models = tabSnapshot();
 
-  /* Ein Tick mit denselben Daten: der Tab bleibt, die Leiste auch. */
+  /* A tick with the same data: the tab stays, and so does the bar. */
   await api.tick();
   await new Promise(r => setTimeout(r, 20));
   tabs.after_tick = tabSnapshot();
 
-  /* Der Weg vom Hash in die Seite — das ist der Reload, der Zurück-Knopf und
-     die von Hand getippte Adresse. */
+  /* The path from the hash into the page — that is the reload, the back button
+     and the address typed by hand. */
   hashValue = '#history';
   api.applyHash();
   tabs.from_hash = tabSnapshot();
 
-  /* Ein Hash, den es nicht gibt: `Flotte`, und der Hash bleibt stehen, statt
-     überschrieben zu werden. */
+  /* A hash that does not exist: `Flotte`, and the hash stays as it is instead
+     of being overwritten. */
   hashValue = '#gibtsnicht';
   api.applyHash();
   tabs.unknown_hash = tabSnapshot();
 
-  /* Der Hash ändert sich ohne Reload — Zurück-Knopf, Lesezeichen, getippte
-     Adresse. Der `hashchange`-Handler der Seite muss den Tab nachziehen. */
+  /* The hash changes without a reload — back button, bookmark, typed
+     address. The page's `hashchange` handler must follow with the tab. */
   hashValue = '#ops';
   (winHandlers['hashchange'] || []).forEach(fn => fn({type: 'hashchange'}));
   tabs.after_hashchange = tabSnapshot();
 
-  /* Sprachwechsel auf `Modelle`: die Wörter wechseln, der Tab nicht. */
+  /* Language switch on `Modelle`: the words change, the tab does not. */
   hashValue = '#models';
   api.applyHash();
   const tabLang = api.lang;
@@ -706,11 +716,11 @@ function rendered() {
   tabs.after_lang = tabSnapshot();
   api.chooseLang(tabLang);
 
-  /* Zurück auf `Flotte`, damit die folgenden Messungen den Ausgangszustand
-     sehen. */
+  /* Back to `Flotte`, so the following measurements see the starting
+     state. */
   api.setTab('fleet');
   tabs.reset = tabSnapshot();
-  /* Jeder Tab, aus der reinen Sicht: genau einer ist gewählt und sichtbar. */
+  /* Every tab, from the pure view: exactly one is selected and visible. */
   tabs.view_of = {};
   for (const id of api.TABS) tabs.view_of[id] = api.tabView(id);
 
@@ -801,22 +811,22 @@ function rendered() {
   };
   api.chooseLang(baseLang);
 
-  /* ── Knoten (#71) ──────────────────────────────────────────────────────────
-   * Der Tab wird über die echten Funktionen gefahren: Adresse in das Shell-Feld,
-   * `nodePreview()` (fetch auf /admin/nodes?dry_run=true), dann ein Tick, der die
-   * Karte ändert — gemessen wird, ob das getippte Gewicht denselben Knoten und
-   * seinen Wert behält. Danach die Suche, der Drain-Dialog und seine drei
-   * Ausgänge (entfernt, Frist abgelaufen, Knoten aus config.yaml).
+  /* ── Nodes (#71) ───────────────────────────────────────────────────────────
+   * The tab is driven through the real functions: address into the shell field,
+   * `nodePreview()` (fetch to /admin/nodes?dry_run=true), then a tick that
+   * changes the card — measured is whether the typed weight keeps the same node
+   * and its value. Then the search, the drain dialog and its three exits
+   * (removed, deadline expired, node from config.yaml).
    *
-   * Warum das die eigentliche Frage des Issues ist: `apply()` ersetzt Knoten,
-   * und ein Feld, das dabei neu entsteht, verliert Text und Cursor. Die drei
-   * Adressfelder stehen deshalb in der Shell, die vier Felder der Vorschau in
-   * `nodeState` — hier wird beides gemessen, nicht behauptet. */
+   * Why this is the issue's actual question: `apply()` replaces nodes, and a
+   * field that is newly created in the process loses text and cursor. The three
+   * address fields are therefore in the shell, the four preview fields in
+   * `nodeState` — here both are measured, not claimed. */
   adminKey = 'test-admin-key';
   const nodes = {};
 
-  /* Zwei Knoten mit Herkunft: einer aus der Datei, einer aus dem Overlay, und
-     auf dem zweiten läuft Arbeit — die Zahlen des Drain-Dialogs. */
+  /* Two nodes with a source: one from the file, one from the overlay, and
+     work is running on the second — the drain dialog's numbers. */
   const nv = JSON.parse(JSON.stringify(fixture.healthz));
   nv.hosts[0].source = 'config';
   nv.hosts[1].source = 'overlay';
@@ -831,7 +841,7 @@ function rendered() {
   nodes.list = api.renderNodeList(fixture.healthz);
   nodes.empty_list = api.renderNodeList({hosts: []});
 
-  /* 7.1 Vorschau: die Adresse steht im Shell-Feld, ein Aufruf, keine Schrift. */
+  /* 7.1 Preview: the address is in the shell field, one call, no text. */
   document.getElementById('nodeAddress').value = 'http://192.0.2.40:8000';
   let mark = calls.length;
   await api.nodePreview();
@@ -840,9 +850,9 @@ function rendered() {
   nodes.preview_html = document.getElementById('nodePreview').__html;
   nodes.draft = JSON.parse(JSON.stringify(api.nodeState.draft));
 
-  /* Das getippte Gewicht: erst in den Zustand (wie der input-Handler), dann ein
-     Tick, der die Karte wirklich ändert — der Knopf geht während des Sendens
-     aus. `sync()` läuft also, und das Feld muss trotzdem dasselbe bleiben. */
+  /* The typed weight: first into the state (like the input handler), then a
+     tick that really changes the card — the button is disabled while sending.
+     `sync()` therefore runs, and the field must still stay the same. */
   const weight = byId(document.getElementById('nodePreview'), 'nodeWeight');
   nodes.weight_default = weight ? weight.value : null;
   if (weight) weight.value = '2.5';
@@ -857,7 +867,7 @@ function rendered() {
   nodes.field_value_attribute = weightAfter ? weightAfter.getAttribute('value') : null;
   nodes.card_changed = document.getElementById('nodePreview').__html !== nodes.preview_html;
 
-  /* Ein fokussiertes Feld wird gar nicht erst gepatcht (#71). */
+  /* A focused field is not patched at all (#71). */
   document.activeElement = weightAfter;
   const htmlBeforeFocus = document.getElementById('nodePreview').__html;
   api.nodeState.draft.name = 'B-umbenannt';
@@ -867,15 +877,15 @@ function rendered() {
   api.paintNodes(fixture.healthz, fixture.config);
   nodes.focus_released_html = document.getElementById('nodePreview').__html;
 
-  /* Der Name wurde „getippt": der Wert steht am Feld, der Handler zieht ihn in
-     den Zustand — genau der Weg, den `nodeReadDraft()` beim Klick liest. */
+  /* The name was "typed": the value is on the field, the handler pulls it into
+     the state — exactly the path `nodeReadDraft()` reads on the click. */
   const nameEl = byId(document.getElementById('nodePreview'), 'nodeName');
   if (nameEl) nameEl.value = 'B-umbenannt';
   api.nodeInputChanged(nameEl);
   nodes.draft_name = api.nodeState.draft.name;
 
-  /* Die zwei Sonderfälle der Vorschau, als reine Renderfunktion: ein
-     widersprochener Standort und eine unlesbare Modellliste. */
+  /* The preview's two special cases, as a pure render function: a contradicted
+     location and an unreadable model list. */
   const keepPreview = api.nodeState.preview;
   api.nodeState.preview = fixture.node_preview_mismatch;
   nodes.preview_mismatch = api.renderNodePreview(fixture.config);
@@ -883,7 +893,7 @@ function rendered() {
   nodes.preview_partial = api.renderNodePreview(fixture.config);
   api.nodeState.preview = keepPreview;
 
-  /* Die Bestätigung: was in den Feldern steht, geht so hinaus. */
+  /* The confirmation: what is in the fields goes out like that. */
   mark = calls.length;
   await api.nodeAdd();
   nodes.add_calls = calls.slice(mark).map(c => c.method + ' ' + c.path);
@@ -892,7 +902,7 @@ function rendered() {
   nodes.add_msg = api.renderNodeMsg();
   nodes.preview_after_add = document.getElementById('nodePreview').__html;
 
-  /* Ohne Rückfrage kein Schreiben: derselbe Klick, `confirm` sagt nein. */
+  /* No writing without a confirmation: the same click, `confirm` says no. */
   const markNoConfirm = calls.length;
   fixture.confirm = false;
   await api.nodePreview();
@@ -902,7 +912,7 @@ function rendered() {
     .filter(p => p.indexOf('POST admin/nodes') === 0 && p.indexOf('dry_run') === -1);
   fixture.confirm = true;
 
-  /* 7.2 Suche: ein Fund mit Vorschau, ein Fund, der schon in der Flotte ist. */
+  /* 7.2 Search: one find with a preview, one find that is already in the fleet. */
   document.getElementById('nodeCidr').value = '127.0.0.1/32';
   mark = calls.length;
   await api.nodeScan();
@@ -913,17 +923,17 @@ function rendered() {
   nodes.found_empty = (api.nodeState.found = {cidr: '127.0.0.1/32', count: 0, found: []},
                        api.renderNodeFound());
 
-  /* 7.3 Der Drain-Dialog: was in Flug ist und wie lange gewartet wird. */
+  /* 7.3 The drain dialog: what is in flight and how long it waits. */
   api.nodeAskRemove(nv.hosts[1].name);
   nodes.drain = api.renderNodeDrain();
   nodes.drain_html = document.getElementById('nodeDrain').__html;
 
-  /* Die Frist läuft ab: 409, nichts entfernt, der Dialog bleibt stehen. */
+  /* The deadline expires: 409, nothing removed, the dialog stays open. */
   await api.nodeDrainConfirm();
   nodes.drain_timeout_msg = api.renderNodeMsg();
   nodes.drain_after_timeout = api.renderNodeDrain();
 
-  /* Zweiter Versuch mit Antwort: entfernt, der Dialog schließt. */
+  /* Second attempt with an answer: removed, the dialog closes. */
   fixture.responses['DELETE admin/nodes/' + nv.hosts[1].name] =
     {status: 200, body: {removed: true, node: nv.hosts[1].name, waited_seconds: 1.25,
                          threads_released: 2, inflight: 0}};
@@ -931,30 +941,30 @@ function rendered() {
   nodes.drain_removed_msg = api.renderNodeMsg();
   nodes.drain_closed = api.renderNodeDrain() === '';
 
-  /* Ein Knoten aus config.yaml: der Dialog darf ihn nicht entfernen. */
+  /* A node from config.yaml: the dialog must not remove it. */
   api.nodeAskRemove(nv.hosts[0].name);
   await api.nodeDrainConfirm();
   nodes.config_msg = api.renderNodeMsg();
   nodes.config_dialog_closed = api.renderNodeDrain() === '';
 
-  /* Ohne Schlüssel ist der Knopf aus und sagt warum — mit einer Vorschau im
-     Kasten, denn ohne Vorschau gibt es keinen Knopf zu begründen. */
+  /* Without a key the button is off and says why — with a preview in the
+     box, because without a preview there is no button to justify. */
   adminKey = null;
   nodes.list_without_key = api.renderNodeList(fixture.healthz);
   api.nodeState.preview = keepPreview;
   nodes.preview_without_key = api.renderNodePreview(fixture.config);
   api.nodeState.preview = null;
 
-  /* ── 6.5: Herkunft, Feld, Zurücksetzen (#78) ───────────────────────────────
-   * Gemessen wird, was die Seite baut und schickt: der Pfad in der URL, der
-   * Rumpf der PATCH-Anfrage, die zweite Anfrage nach der Rückfrage — und der
-   * Text, der nach einer Ablehnung neben dem Feld steht. */
+  /* ── 6.5: source, field, reset (#78) ──────────────────────────────────────
+   * Measured is what the page builds and sends: the path in the URL, the body
+   * of the PATCH request, the second request after the confirmation — and the
+   * text that stands next to the field after a refusal. */
   const params = {};
   if (fixture.config_live) {
-    /* Derselbe Payload in den fünf Sprachen, an denen sich die Spaltenbreiten
-       entscheiden (Griechisch, Polnisch, Tschechisch, Deutsch, Englisch). Das
-       Rendern tauscht die Sprache der Seite — deshalb steht es hier, nach den
-       Messungen an einem Tick, und stellt die Sprache am Ende zurück. */
+    /* The same payload in the five languages that decide the column widths
+       (Greek, Polish, Czech, German, English). Rendering switches the page's
+       language — which is why it stands here, after the measurements on a
+       tick, and restores the language at the end. */
     const paramsLang = api.lang;
     parts.params_live = {};
     for (const code of ['en', 'de', 'pl', 'cs', 'el']) {
@@ -972,8 +982,8 @@ function rendered() {
     await api.tick();
     params.block = document.getElementById('params').__html;
 
-    /* Ein gültiger Wert: eine PATCH mit `confirm: false`, danach liest der
-       bestehende Takt `/config` neu — kein zweiter Auffrischweg. */
+    /* A valid value: a PATCH with `confirm: false`, afterwards the existing
+       tick re-reads `/config` — no second refresh path. */
     let mark = calls.length;
     params.saved = await api.paramsSubmit('affinity.ttl_seconds', 900);
     params.save_calls = calls.slice(mark)
@@ -983,13 +993,13 @@ function rendered() {
     await api.tick();
     params.after_save = document.getElementById('params').__html;
 
-    /* Der Wert, den der Lader ablehnt: seine Meldung steht neben dem Feld. */
+    /* The value the loader rejects: its message stands next to the field. */
     mark = calls.length;
     params.refused = await api.paramsSubmit('affinity.ttl_seconds', -5);
     params.refused_html = document.getElementById('params').__html;
 
-    /* Das Gewicht: 409, die Zahl der Threads, die umziehen würden — und erst
-       die zweite Anfrage trägt `confirm: true`. */
+    /* The weight: 409, the number of threads that would move — and only the
+       second request carries `confirm: true`. */
     const weightKey = 'PATCH admin/config/hosts.alpha.weight';
     const weightQueue = JSON.parse(JSON.stringify(fixture.responses[weightKey]));
     params.question = api.paramsWeightQuestion(3, 2.5);
@@ -1008,29 +1018,29 @@ function rendered() {
     params.confirmed_calls = calls.slice(mark)
       .filter(c => c.method === 'PATCH').map(c => c.path + ' ' + JSON.stringify(c.body));
 
-    /* Zurücksetzen: eine DELETE ohne Rumpf. */
+    /* Reset: a DELETE without a body. */
     mark = calls.length;
     params.reset = await api.paramsReset('affinity.ttl_seconds');
     params.reset_calls = calls.slice(mark)
       .filter(c => c.method === 'DELETE').map(c => c.method + ' ' + c.path);
 
-    /* Ohne Schlüssel: die Felder sind aus und der Satz der anderen
-       Betreiberblöcke steht über der Tabelle. */
+    /* Without a key: the fields are off and the sentence of the other
+       operator blocks stands above the table. */
     adminKey = null;
     params.no_key = api.renderParams(live);
 
-    /* Ein älterer Server: kein `editable`, kein `overrides`. */
+    /* An older server: no `editable`, no `overrides`. */
     params.legacy = api.renderParams(legacyCfg);
     adminKey = 'test-admin-key';
   }
 
-  /* ── Der Admin-Chip im Masthead (#130) ─────────────────────────────────────
-   * Der Zustand des Tabs war bisher unsichtbar. Gemessen wird hier der ganze
-   * Weg: der Klick öffnet das eine Feld, Escape schliesst ohne zu schreiben,
-   * ein 401 schreibt nichts und sagt es, ein 200 schreibt den Schlüssel und
-   * malt die Betreiberblöcke neu, Abmelden nimmt beides zurück. `adminDuring`
-   * belegt, dass der Chip während der Anfrage `checking` sagt — die Anzeige
-   * folgt dem Server, nicht dem Klick. */
+  /* ── The admin chip in the masthead (#130) ─────────────────────────────────
+   * The tab's state was invisible until now. Measured here is the whole path:
+   * the click opens the one field, Escape closes without writing, a 401
+   * writes nothing and says so, a 200 writes the key and repaints the
+   * operator blocks, signing out takes both back. `adminDuring` records that
+   * the chip says `checking` during the request — the display follows the
+   * server, not the click. */
   const admin = {};
   adminKey = null;
   api.adminSignOut();
@@ -1053,23 +1063,23 @@ function rendered() {
     msg: msgEl.textContent,
   });
 
-  /* Der Ausgangszustand: read-only, kein Feld, kein Abmelden. */
+  /* The initial state: read-only, no field, no signing out. */
   api.adminPaint();
   admin.readonly = chipState();
 
-  /* Ein Klick öffnet genau ein Feld — und sagt es (`aria-expanded`). */
+  /* A click opens exactly one field — and says so (`aria-expanded`). */
   api.adminToggle();
   admin.opened = chipState();
 
-  /* Escape: zu, ohne zu schreiben. Was getippt war, steht nicht mehr im DOM. */
+  /* Escape: closed, without writing. What was typed is no longer in the DOM. */
   fieldEl.value = 'typed-but-abandoned';
   api.adminOpen(false);
   admin.escaped = chipState();
   admin.escaped_field = fieldEl.value;
   admin.escaped_storage = adminKey;
 
-  /* 401: der Chip bleibt read-only, das Feld bleibt offen, der Satz steht da,
-     und der falsche Schlüssel landet NICHT im Speicher. */
+  /* 401: the chip stays read-only, the field stays open, the sentence is
+     there, and the wrong key does NOT land in storage. */
   api.adminOpen(true);
   fieldEl.value = 'wrong-key';
   fixture.responses['GET admin/models'] = {status: 401,
@@ -1082,8 +1092,8 @@ function rendered() {
   admin.rejected_header = (calls.slice(adminMark)
     .filter(c => c.path === 'admin/models')[0] || {}).headers;
 
-  /* 200: erst jetzt in `sessionStorage`, der Chip wird `admin`, das Feld
-     schliesst, Abmelden erscheint. */
+  /* 200: only now in `sessionStorage`, the chip becomes `admin`, the field
+     closes, signing out appears. */
   fixture.responses['GET admin/models'] = {status: 200, body: {locks: [], models: []}};
   api.adminOpen(true);
   fieldEl.value = 'right-key';
@@ -1095,15 +1105,15 @@ function rendered() {
   admin.accepted_header = (calls.slice(adminMark)
     .filter(c => c.path === 'admin/models')[0] || {}).headers;
   admin.during = adminDuring.slice();
-  /* Die Betreiberblöcke sind mit dem Schlüssel neu gezeichnet: die Felder von
-     6.5 sind jetzt bedienbar (ohne Schlüssel tragen sie `disabled`). */
+  /* The operator blocks are redrawn with the key: the fields from 6.5 are
+     now usable (without a key they carry `disabled`). */
   admin.params_with_key = document.getElementById('params').__html;
   admin.lock_with_key = (admin.params_with_key.match(/class="pedit"/g) || []).length;
   admin.disabled_with_key = (admin.params_with_key.match(/ disabled/g) || []).length;
 
-  /* Ein Sprachwechsel: dasselbe Wort aus dem anderen Katalog, nicht aus dem
-     Skript. Deutsch und Englisch teilen `read-only`/`admin` — der Tooltip und
-     das türkische Wort zeigen, dass es wirklich aus dem Katalog kommt. */
+  /* A language switch: the same word from the other catalog, not from the
+     script. German and English share `read-only`/`admin` — the tooltip and
+     the Turkish word show that it really comes from the catalog. */
   const adminLang = api.lang;
   api.chooseLang(adminLang === 'de' ? 'en' : 'de');
   admin.admin_other_lang = chipState();
@@ -1111,23 +1121,23 @@ function rendered() {
   api.chooseLang('tr');
   admin.readonly_turkish = chipState();
   api.chooseLang(adminLang);
-  /* Der Chip ist wieder `admin`, damit der Abmeldeweg unten denselben Zustand
-     vorfindet wie im Betrieb. */
+  /* The chip is `admin` again, so the sign-out path below finds the same
+     state as in production. */
   adminKey = 'right-key';
   api.adminBooted(true);
 
-  /* Abmelden: Speicher leer, Chip read-only, Abmelden verschwindet, und die
-     Felder sind wieder aus. */
+  /* Sign out: storage empty, chip read-only, signing out disappears, and the
+     fields are off again. */
   admin.signout_return = api.adminSignOut();
   admin.signed_out = chipState();
   admin.signed_out_storage = adminKey;
   admin.params_without_key = document.getElementById('params').__html;
   admin.disabled_without_key = (admin.params_without_key.match(/ disabled/g) || []).length;
 
-  /* Ein Schlüssel, der schon im Tab lag (von `/keys`): der Start prüft ihn mit
-     demselben GET /admin/models, das die Machbarkeit der Schlösser liest —
-     genau ein Request für beides. Was nicht mit 200 antwortet, wird gelöscht
-     statt angezeigt. */
+  /* A key that was already in the tab (from `/keys`): boot checks it with the
+     same GET /admin/models that reads the locks' feasibility — exactly one
+     request for both. Whatever does not answer with 200 is deleted instead of
+     displayed. */
   adminKey = 'stale-key';
   fixture.responses['GET admin/models'] = {status: 401,
     body: {error: {message: 'invalid admin key'}}};
@@ -1141,22 +1151,22 @@ function rendered() {
   admin.boot_good_chip = chipState().state;
   admin.boot_good_storage = adminKey;
 
-  /* Kein Klartext im DOM: der Schlüssel steht in keinem gerenderten Container. */
+  /* No plaintext in the DOM: the key is in no rendered container. */
   const adminHtml = Object.values(rendered()).join('') + chipEl.outerHTML +
                     document.getElementById('adminMode').outerHTML;
   admin.key_in_dom = ['right-key', 'good-key', 'wrong-key'].filter(k => adminHtml.indexOf(k) !== -1);
   admin.location_reads = locationReads;
 
-  /* Zurück auf den Ausgangszustand, damit die Reihenfolge der Messungen
-     darunter/darüber nichts verschiebt. */
+  /* Back to the initial state, so the order of the measurements below/above
+     does not shift anything. */
   api.adminSignOut();
 
-  /* Die Rückfrage vor dem Reset (#270): derselbe Klick zweimal — einmal
-     abgelehnt, einmal bestätigt. Gemessen wird der Satz, den `window.confirm`
-     zu sehen bekam, und was die Seite danach schickte. Ein „nein" darf nichts
-     schreiben: kein Request, kein neues Markup, kein Spinner. Die Messung
-     steht am Ende, weil ein bestätigter Reset den Block zweimal neu zeichnet
-     und der Tick darunter „nichts geschrieben" messen muss. */
+  /* The confirmation before the reset (#270): the same click twice — once
+     declined, once confirmed. Measured is the sentence `window.confirm` got
+     to see, and what the page sent afterwards. A "no" must write nothing: no
+     request, no new markup, no spinner. The measurement stands at the end
+     because a confirmed reset redraws the block twice and the tick below must
+     measure "nothing written". */
   const reset = {};
   const confirmDefault = fixture.confirm;
   adminKey = 'test-admin-key';
@@ -1182,8 +1192,8 @@ function rendered() {
     .filter(c => c.method === 'POST' && c.path === 'admin/stats/reset').length;
   fixture.confirm = confirmDefault;
 
-  /* Derselbe Satz für ein leeres Ledger: die Zahlen stehen auf null, also
-     nennt die Rückfrage keinen Verlust, sondern den Beginn des Fensters. */
+  /* The same sentence for an empty ledger: the numbers are at zero, so the
+     confirmation names no loss but the beginning of the window. */
   reset.empty_message = api.loadResetAsk({
     since: fixture.healthz.load.since, window_seconds: fixture.healthz.load.window_seconds,
     total: {requests: 0, prompt_tokens: 0, completion_tokens: 0},
@@ -1193,8 +1203,8 @@ function rendered() {
     total: {},
   }) === reset.empty_message;
 
-  /* Der deutsche Satz (#270): derselbe Bau, nur der Katalog wechselt — die
-     Rückfrage ist ein Satz aus dem Katalog, kein zweiter im Skript. */
+  /* The German sentence (#270): the same construction, only the catalog
+     changes — the confirmation is a sentence from the catalog, not a second in the script. */
   const resetLang = api.lang;
   api.chooseLang('de');
   reset.message_de = api.loadResetAsk(fixture.healthz.load);
@@ -1204,10 +1214,10 @@ function rendered() {
   });
   api.chooseLang(resetLang);
 
-  /* Ohne Schlüssel wird nicht gefragt: die Reihenfolge ist Schlüssel, Rückfrage,
-     Aufruf — ein Knopf, der ohne Schlüssel ohnehin nichts darf, stellt keine
-     Frage, die er nicht beantworten kann. Die Ablehnung schreibt ihren Satz in
-     den Block; das ist die letzte Messung, weil sie den Zustand setzt. */
+  /* Without a key there is no question: the order is key, confirmation, call
+     — a button that may do nothing without a key anyway does not ask a
+     question it cannot answer. The refusal writes its sentence into the block;
+     that is the last measurement because it sets the state. */
   adminKey = null;
   const noKeyMark = calls.length, noKeyAsk = confirmMessages.length;
   await api.loadReset();

@@ -52,8 +52,9 @@ missing. Both are meant to be runnable without reading the source.
 ## Commits and language
 
 * Code, comments, commit messages, issues and pull requests: **English**.
-  `docs/dashboard-design.md` and the other `docs/dashboard-*.md` are German — the
-  operator judges the page in German.
+  A document whose name carries a language marker (`docs/install-de.md`,
+  `docs/manual-en.md`) is in that language, and so are the UI catalogs
+  (`ripple/static/i18n/<lang>.json`); everything else in `docs/` is English.
 * One commit, one concern. No `WIP`, no `--no-verify`.
 * Say what you measured. A number in a commit message or a document must come
   from an output you can quote; if you did not measure it, write that.

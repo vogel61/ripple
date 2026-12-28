@@ -727,17 +727,17 @@ async def test_healthz_says_who_wrote_each_rate_and_how_thin_the_sample_is(
     assert keys["estimator"]["last_write_at"] is not None
 
 
-# --- Fähigkeit statt Warteschlange (13.12.2026) ----------------------------
+# --- capacity instead of queue (13.12.2026) --------------------------------
 #
-# `prefill_seconds` für eine Einbettung ist die Laufzeit des Requests: das
-# Backend meldet für `/v1/embeddings` keine Zeiten, der Proxy nimmt die Uhr —
-# und die Uhr enthält oMLX' eigene Warteschlange. Gemessen mit vier Clients:
-# 3.830 tok/s aus der Laufzeit, 11.475 aus der Uhr der Minute, 11.324 allein
-# gemessen. Deshalb zählt bei reinen Prefill-Minuten (Prompt-Token, keine
-# Completion-Token) der größere der beiden Werte.
+# `prefill_seconds` for an embedding is the request's runtime: the backend
+# reports no timings for `/v1/embeddings`, the proxy takes the clock — and
+# the clock includes oMLX's own queue. Measured with four clients:
+# 3.830 tok/s from the runtime, 11.475 from the minute's clock, 11.324
+# measured alone. Therefore for pure prefill minutes (prompt tokens, no
+# completion tokens) the larger of the two values counts.
 #
-# Die Phasenzähler taugen dafür nicht: oMLX meldet Einbettungsarbeit als
-# `decode`, `prefill` bleibt in jeder Einbettungs-Minute 0,0.
+# The phase counters are no good for this: oMLX reports embedding work as
+# `decode`, `prefill` stays at 0.0 in every embedding minute.
 
 from types import SimpleNamespace  # noqa: E402
 
@@ -748,24 +748,24 @@ def _minute(tokens, seconds, completion=0):
 
 
 def test_a_queued_embedding_minute_reports_throughput_not_queue():
-    """660.000 Token in einer Minute, vier Requests gleichzeitig, 250 s
-    Laufzeitensumme: die Fähigkeit ist 11.000, nicht 2.640."""
+    """660.000 tokens in one minute, four requests at once, 250 s total
+    runtime: the capacity is 11.000, not 2.640."""
     rates = minute_rates([_minute(660_000, 250.0)], tokens="prompt_tokens",
                          seconds="prefill_seconds", min_tokens=256)
     assert rates == [11_000.0]
 
 
 def test_an_idle_embedding_minute_keeps_the_request_rate():
-    """Ein Request, 6 s Arbeit in der Minute: die Laufzeit ist die Wahrheit,
-    der Durchsatz der Minute wäre 40-mal zu klein."""
+    """One request, 6 s of work in the minute: the runtime is the truth,
+    the minute's throughput would be 40 times too small."""
     rates = minute_rates([_minute(66_000, 6.0)], tokens="prompt_tokens",
                          seconds="prefill_seconds", min_tokens=256)
     assert rates == [11_000.0]
 
 
 def test_a_chat_minute_keeps_the_backend_timings():
-    """Ein Chat meldet seine Prefill-Zeit selbst; sie enthält keine Warteschlange
-    und wird nicht gegen die Uhr der Minute getauscht."""
+    """A chat reports its prefill time itself; it contains no queue
+    and is not swapped for the minute's clock."""
     rates = minute_rates([_minute(4_000, 1.0, completion=500)],
                          tokens="prompt_tokens", seconds="prefill_seconds",
                          min_tokens=256)
@@ -777,14 +777,14 @@ def test_a_minute_below_the_token_floor_is_no_sample():
                         seconds="prefill_seconds", min_tokens=256) == []
 
 
-# --- eine kranke Minute ist kein Kapazitätswechsel --------------------------
+# --- one sick minute is not a capacity change ------------------------------
 def test_one_sick_window_does_not_reallocate_the_cluster(tmp_path):
-    """beta lieferte 279,9 statt 11.651 tok/s — ein Aussetzer, kein Wechsel.
+    """beta delivered 279,9 instead of 11.651 tok/s — a glitch, not a change.
 
-    Ohne Bremse wären daraus 97,6 % : 2,4 % geworden: der Knoten bekäme fast
-    keine Anfragen mehr, also auch keine neuen Stichproben, und käme aus dieser
-    Ecke nicht heraus. Höchstens Halbieren je Lauf, und der gemessene Wert
-    bleibt sichtbar.
+    Without a brake this would have become 97,6 % : 2,4 %: the node would get
+    almost no requests any more, hence no new samples, and would not get out of
+    this corner. At most halving per run, and the measured value
+    stays visible.
     """
     cfg = _cfg(tmp_path, _two_hosts())
     stats = _stats("alpha", "beta")
@@ -800,21 +800,21 @@ def test_one_sick_window_does_not_reallocate_the_cluster(tmp_path):
     report = LoadKeyEstimator(sick, cfg).run(apply=_apply(cfg, calls), now=NOW + 300)
 
     entry = report["entries"][EMB]["beta"]["pp"]
-    assert entry["rate"] == pytest.approx(4_000.0)      # halbiert, nicht /40
-    assert entry["measured"] == pytest.approx(200.0)    # was wirklich gemessen wurde
+    assert entry["rate"] == pytest.approx(4_000.0)      # halved, not /40
+    assert entry["measured"] == pytest.approx(200.0)    # what was actually measured
     assert report["limited"] == 1
     assert cfg.target_share(cfg.host("beta"), "pp", EMB) == pytest.approx(
         4_000.0 / 14_000.0, rel=1e-6)
 
 
-# --- ein Cache-Treffer ist keine Kapazität (issue #285) ---------------------
+# --- a cache hit is not capacity (issue #285) -------------------------------
 #
-# oMLX meldet `prompt_tokens` vollständig, `prompt_eval_duration` aber nur für
-# den ungecachten Rest. Eine Minute mit Prefix-Treffern teilt also den ganzen
-# Prompt durch einen Bruchteil seiner Prefill-Zeit: der echte Ledger-Eintrag
-# vom 14.12.2026 (514 111 Token, 1,52 s) las 338 000 tok/s, der Knoten schafft
-# 3 900. Nur eine kalte Minute misst die Maschine — dieselbe Regel, die
-# `proxy.cold_pp_tps` schon für den Rebind-Preis benutzt (`host_stats.
+# oMLX reports `prompt_tokens` in full, but `prompt_eval_duration` only for
+# the uncached rest. A minute with prefix hits therefore divides the whole
+# prompt by a fraction of its prefill time: the real ledger entry
+# of 14.12.2026 (514 111 tokens, 1,52 s) read 338 000 tok/s, the node does
+# 3 900. Only a cold minute measures the machine — the same rule that
+# `proxy.cold_pp_tps` already uses for the rebind price (`host_stats.
 # is_cold_prompt`).
 
 
@@ -865,7 +865,7 @@ def test_a_cold_minute_is_the_sample(tmp_path):
 
 
 def test_a_chat_minute_without_cached_tokens_is_no_sample(tmp_path):
-    """Ein Chat-Ledger-Eintrag ohne `cached_tokens` ist keine kalte Stichprobe (#289).
+    """A chat ledger entry without `cached_tokens` is not a cold sample (#289).
 
     The row is what `~/.ripple/host_stats.json` holds for every chat minute
     written before #285: prompt tokens, completion tokens, prefill seconds, no
@@ -890,7 +890,7 @@ def test_a_chat_minute_without_cached_tokens_is_no_sample(tmp_path):
 
 
 def test_a_pure_prefill_minute_without_cached_tokens_is_a_sample(tmp_path):
-    """Eine reine Prefill-Minute ohne `cached_tokens` misst die Maschine (#298).
+    """A pure prefill minute without `cached_tokens` measures the machine (#298).
 
     An embedding or rerank endpoint reports no cache counters at all: its
     minute row has prompt tokens and prefill seconds, no `cached_tokens` and no
@@ -934,8 +934,8 @@ def test_a_pure_prefill_row_without_the_field_is_cold_and_a_chat_row_is_not():
 
 
 def test_a_stated_zero_cached_tokens_is_the_sample(tmp_path):
-    """`cached_tokens: 0` ist eine Aussage: der Knoten hat den Prompt selbst
-    gerechnet, also misst diese Minute die Maschine (#289).
+    """`cached_tokens: 0` is a statement: the node computed the prompt itself,
+    so this minute measures the machine (#289).
 
     The counterpart of the test above, and the reason the rule is `"cached_tokens"
     in row` and not `row.get("cached_tokens")`: a stated zero is a measurement, an
@@ -955,7 +955,7 @@ def test_a_stated_zero_cached_tokens_is_the_sample(tmp_path):
 
 
 def test_old_minutes_do_not_price_the_new_cold_ones(tmp_path):
-    """Der Live-Ledger nach dem Neustart: 117 alte Minuten, zwei neue kalte.
+    """The live ledger after the restart: 117 old minutes, two new cold ones.
 
     Measured right after #285 on the real ledger: M5 had 117 usable minutes, all
     of them without `cached_tokens`, and a p90 of 260 489 tok/s. The two new cold

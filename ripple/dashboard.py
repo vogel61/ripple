@@ -118,6 +118,10 @@ SHELL = """<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title data-i18n="app.title"></title>
+<!-- The favicon (issue #342): SVG for Chrome, Firefox and Safari 26+, the ICO as the
+     fallback for older Safari and for anything that asks for /favicon.ico directly. -->
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/static/favicon.ico" sizes="32x32">
 <link rel="stylesheet" href="/static/dashboard.css">
 </head>
 <body>
@@ -269,31 +273,46 @@ SHELL = """<!DOCTYPE html>
          Blocks; vorher stand jedes Modell unter dem vorigen im selben Block,
          und der Vergleich, um den es hier geht, lag zwei Bildschirmhälften
          auseinander. -->
-    <section>
+    <!-- #343/#344: der Zeitraum-Umschalter regiert §2 **und** 2.1 und klebt
+         deshalb am Kopf des gemeinsamen Wrappers (`position:sticky`), nicht in
+         einer der beiden Sektionen: so bleibt er über beide sichtbar und
+         verschwindet mit dem Ende von 2.1. Seit #344 ist der Wrapper die
+         §2-Sektion selbst und die Leiste steht **unter** deren Überschrift,
+         nicht mehr davor — als erstes Kind las sie sich wie ein Fuß von §1.
+         Der Sticky-Kasten endet weiterhin erst nach 2.1, weil 2.1 jetzt eine
+         verschachtelte Sektion darin ist. In §1 taucht die Leiste nicht auf.
+         Der Container ist leer im Shell-Markup; `dashboard.js` füllt ihn aus
+         `/healthz → load.period` (ein Server ohne die Angabe bekommt keine
+         Leiste). -->
+    <section class="dist-period-wrap">
       <div class="block-head">
         <h2><span class="idx">2</span><span data-i18n="sec.dist"></span></h2>
-        <p class="hint" data-i18n="sec.dist.hint"></p>
+        <p class="hint"><span data-i18n="sec.dist.hint"></span> ·
+          <span class="now-legend now both" data-i18n="sec.dist.now_legend"></span></p>
       </div>
+      <div id="periodBar" class="period-bar"></div>
       <div class="panel" id="dist"></div>
-    </section>
 
-    <!-- 2.1 die Last-Sektion mit ihren drei Tabellen (issue #33, Umbenennung
-         #240): was die Maschinen getan haben, seit
-         RIPPLE läuft — Leerlauf, Laden, Prefill, Decode als exklusive
-         Sekunden, daneben die Arbeit (Anfragen, Tokens) und darunter die
-         eigene Zählung der Maschinen als Gegenprobe. Die Zahlen kommen aus
-         /healthz → load; das Zurücksetzen ist die einzige Aktion und braucht
-         den Admin-Schlüssel.
-         Seit #73 steht sie in einer eigenen Zeile über die volle Breite: in
-         der schmalen Spalte (≈ 1/3 der Seite) passten sieben Zahlenspalten
-         nicht (#37), und als zweites Kind des alten Zweispalten-Rasters ließ
-         sie unter der kürzeren Nachbarspalte eine Lücke — die „Zahnlücke". -->
-    <section>
-      <div class="block-head">
-        <h2><span class="idx">2.1</span><span data-i18n="sec.load"></span></h2>
-        <p class="hint" data-i18n="sec.load.hint"></p>
-      </div>
-      <div class="panel table-wrap" id="load"></div>
+      <!-- 2.1 die Last-Sektion mit ihren drei Tabellen (issue #33, Umbenennung
+           #240): was die Maschinen getan haben, seit
+           RIPPLE läuft — Leerlauf, Laden, Prefill, Decode als exklusive
+           Sekunden, daneben die Arbeit (Anfragen, Tokens) und darunter die
+           eigene Zählung der Maschinen als Gegenprobe. Die Zahlen kommen aus
+           /healthz → load; das Zurücksetzen ist die einzige Aktion und braucht
+           den Admin-Schlüssel.
+           Seit #73 steht sie in einer eigenen Zeile über die volle Breite: in
+           der schmalen Spalte (≈ 1/3 der Seite) passten sieben Zahlenspalten
+           nicht (#37), und als zweites Kind des alten Zweispalten-Rasters ließ
+           sie unter der kürzeren Nachbarspalte eine Lücke — die „Zahnlücke".
+           Seit #344 ist sie als 2.1 eine Sektion innerhalb der §2-Sektion,
+           damit der Sticky-Wrapper beide Blöcke umschließt. -->
+      <section>
+        <div class="block-head">
+          <h2><span class="idx">2.1</span><span data-i18n="sec.load"></span></h2>
+          <p class="hint" id="loadHint" data-i18n="sec.load.hint"></p>
+        </div>
+        <div class="panel table-wrap" id="load"></div>
+      </section>
     </section>
   </section>
 
@@ -302,7 +321,8 @@ SHELL = """<!DOCTYPE html>
     <section>
       <div class="block-head">
         <h2><span class="idx">3</span><span data-i18n="sec.models"></span></h2>
-        <p class="hint" data-i18n="sec.models.hint"></p>
+        <p class="hint"><span data-i18n="sec.models.hint"></span> ·
+          <span class="now-legend now both" data-i18n="sec.dist.now_legend"></span></p>
       </div>
       <div class="panel table-wrap" id="models"></div>
     </section>
@@ -516,23 +536,23 @@ SHELL = """<!DOCTYPE html>
 
 
 def _asset_version() -> str:
-    """Der mtime von CSS und JS als Query — die zwei Dateien ändern sich oft.
+    """The mtime of CSS and JS as a query — the two files change often.
 
-    Ohne ihn entscheidet der Browser-Heuristik-Cache, ob er überhaupt fragt:
-    `StaticFiles` schickt `ETag` und `Last-Modified`, aber kein `Cache-Control`,
-    und ein normales Neuladen holt die Datei dann nicht zwingend neu. Am
-    21.11.2026 stand nach einem Fix weiter die alte Summenfarbe auf dem Schirm,
-    obwohl der Server die neue Datei längst auslieferte (per md5 verglichen) —
-    der Betreiber hätte den Cache von Hand leeren müssen. Mit `?v=<mtime>` ist
-    jede Änderung eine neue URL, und das ist die einzige Sorte Cache, die ein
-    Browser nicht ignorieren kann.
+    Without it the browser's heuristic cache decides whether it asks at all:
+    `StaticFiles` sends `ETag` and `Last-Modified`, but no `Cache-Control`,
+    and a normal reload then does not necessarily fetch the file again. On
+    21.11.2026, after a fix, the old summary colour was still on screen
+    although the server had long been serving the new file (compared by md5) —
+    the operator would have had to clear the cache by hand. With `?v=<mtime>`
+    every change is a new URL, and that is the only kind of cache a browser
+    cannot ignore.
     """
     static = Path(__file__).with_name("static")
     stamps = []
     for name in ("dashboard.css", "dashboard.js"):
         try:
             stamps.append(str(int((static / name).stat().st_mtime)))
-        except OSError:                      # eine fehlende Datei ist kein Fehler
+        except OSError:                      # a missing file is not an error
             stamps.append("0")
     return "-".join(stamps)
 
@@ -544,8 +564,8 @@ def render_dashboard() -> str:
     (`data-i18n`, `data-i18n-html`, `data-i18n-aria`) and `dashboard.js` fills
     them from `ripple/static/i18n/<lang>.json` at boot (issue #17).
 
-    Die zwei statischen Dateien tragen den mtime als Query (`_asset_version()`),
-    damit ein Fix ohne hartes Neuladen ankommt.
+    The two static files carry the mtime as a query (`_asset_version()`),
+    so a fix arrives without a hard reload.
     """
     v = _asset_version()
     return SHELL.replace('href="/static/dashboard.css"',

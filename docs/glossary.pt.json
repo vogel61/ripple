@@ -156,7 +156,7 @@
     },
     "Requests in the window": {
       "term": "Pedidos na janela",
-      "body": "A coluna `requests` por modelo do bloco Distribuição — não a célula `Requests since start` ao lado, que é outro contador: essa soma `by_host[].requests` desde que o processo começou e só um reinício a limpa. Esta coluna: os envios que a RIPPLE mandou por nó e modelo dentro da janela de **900 segundos** que a série também serve (`hosts[].requests_by_model`, `requests_window_seconds`), não desde o arranque — um modelo que serviu um pedido há uma hora mostra 0. Conta o que a RIPPLE enviou, por isso uma repetição é um segundo envio e conta outra vez, mesmo para o mesmo nó; um pedido repetido no outro nó aparece sob ambos. O seu fim é sempre agora, por isso o número desce à medida que o tráfego envelhece, e não é o `RQ` do registo, que conta respostas desde o último reinício."
+      "body": "A coluna `requests` do bloco Distribuição: os `requests` do registo para o período selecionado — por nó e modelo de `load.hosts[].models[<model>].requests`, e por nó para a linha da frota de `load.hosts[].requests`. É o mesmo contador que o `RQ` do registo para esse período, não um segundo: o seletor de período no início do §2 escolhe o intervalo, e o sub-rótulo da coluna nomeia-o. Um modelo que só serviu um pedido fora do período mostra 0. Conta o que a RIPPLE enviou, por isso uma repetição é um segundo envio e conta outra vez, mesmo para o mesmo nó; um pedido repetido no outro nó aparece sob ambos. A célula `Requests since start` que costumava estar ao lado já não está — a coluna segue agora o período."
     },
     "Segment": {
       "term": "Segmento",

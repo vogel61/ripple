@@ -548,11 +548,15 @@ than typed twice.
 
 **A fix reaches the page on a plain reload.** The stylesheet and the script are
 linked as `/static/dashboard.css?v=<mtime>` and `/static/dashboard.js?v=<mtime>`
-— the mtime of each file, not a release number. Without it the browser's
-heuristic cache decides whether to ask at all: `StaticFiles` sends `ETag` and
-`Last-Modified` but no `Cache-Control`, so a normal reload can show yesterday's
-CSS while the server already serves today's. With the mtime in the URL every
-edit is a new URL, and a reload is enough.
+— the mtime of each file, not a release number. With the mtime in the URL every
+edit is a new URL, and a reload is enough. Since #345 the server also sends
+`Cache-Control: no-cache` on `/static` (`_RevalidatingStaticFiles` in
+`ripple/proxy.py`): before that `StaticFiles` sent `ETag` and `Last-Modified`
+but no `Cache-Control`, so a normal reload could show yesterday's CSS while the
+server already served today's, and the i18n catalog — fetched without a version
+query (`/static/i18n/de.json`) — could stay stale after a deploy and make the
+page print raw ids. `no-cache` means revalidate before use, and the `ETag` makes
+that a cheap `304`.
 
 Six tabs, in the order the page numbers them:
 
@@ -725,14 +729,39 @@ says `no samples yet` in the area, so the card does not change height.
 
 **Distribution** answers the question the weights are for: per model, one block
 with one row per node, showing the target share, the actual share, the difference,
-and the model's measured throughput — its rate **now**, from the newest 5 s
-bucket, which is what the column header says — and its rate per request from the
-same bucket
-— the two numbers the card no longer carries, next to the name of the model they
-belong to. Below 820 px the two rate columns do not fit the block — eight tracks in
-400 px would leave the bar invisible — so each row carries both numbers in a line of
-its own under the node name, with the labels of the columns they replace. Not in a
-tooltip: on a phone there is no hover, and the hidden cells cannot be tapped at all.
+and the model's rates. Since #343 the **period selector sits at the head of this
+block**, since #344 under the §2 heading rather than above it, and sticks under
+the tab bar from here to the end of the load block — one choice, one span, for
+this block and 2.1 together; 2.1 has no selector of its own any more, its
+captions keep naming the span. One rate column per block is **now** — the
+newest 5 s bucket — and the header says so: the word `now` stays in the head,
+and the column carries a neutral grey band over header and cells so a live value
+is told from a period value at a glance. The band means momentary values, and
+the legend says so in the §2 block head beside the hint — a small chip that
+itself carries the band (`grey background = momentary values`,
+`sec.dist.now_legend`), and since #349 the same chip sits in the §3 (Models)
+block head beside its hint, because that table draws the band too. The columns beside it are the selected
+period: `⌀ tok/s`, the decode rate of one request over the span (completion
+tokens over the seconds the node spent generating, a dash below 30 s of
+generation), and the requests column, from the same ledger the load block reads
+(`load.hosts[].models`) rather than from the 900 s window. In the model blocks
+the per-request rate of the newest bucket is no longer a column of its own: it
+sits in the tooltip of the `tok/s` cell (`÷ n`). The fleet row keeps both live
+numbers — `tok/s now` and `per request ÷ n` — and gains `⌀ tok/s` over the
+period; its requests column follows the period as well. The actual share, the
+target and the difference are now-values as well (target share, share of bound
+slots) and carry the same neutral now band since #344 — header and cells, outer
+edges only; the period columns are `⌀ tok/s` and requests alone. The grey
+comparison band with the bracket from #277 is gone since #344: next to the
+neutral now band its grey read as a second `now`, and the three headers carry
+the group. On a wide container the fleet row also gets wider numeric columns:
+at 900 px of block width and more the seven numeric columns take 72–112 px
+instead of 58–95 px, which leaves the bar 583 px at 1440 px instead of 735 px;
+the model blocks keep their narrower tiers. Below 568 px of block width the two
+rate columns do not fit — six tracks already take 320 px — so each row carries
+both numbers in a line of its own under the node name, with the labels of the
+columns they replace. Not in a tooltip: on a phone there is no hover, and the
+hidden cells cannot be tapped at all.
 The actual share is **that model's own**: its slots against its own,
 not the fleet's, so a model that runs on one node only reads 100 % there and 0 %
 on the other. For a decode-keyed chat model the target is that model's decode
@@ -747,8 +776,9 @@ slot calculation. The actual share is measured in one of three keys, and the col
 header says which one is in force. A model that holds conversation slots is
 measured in **thread share**. A model that holds none — an embedding or a
 reranker by design, or a chat model with no bound thread in the window — is
-measured in **request share**: its requests in the same 900 s window
-(`hosts[].requests_by_model`), because 0 of 0 slots is not a measurement.
+measured in **request share**: its requests in the selected period
+(`load.hosts[].models[].requests`; the 900 s window `hosts[].requests_by_model` on
+a server that names no period), because 0 of 0 slots is not a measurement.
 The third key is **work share**, for an embedding or a reranker: the tokens the
 nodes themselves reported for that model in the same 900 s window
 (`hosts[].work_by_model`), which the note under the block names in tokens
@@ -759,8 +789,9 @@ to the request key, and the block says so. For a decode-keyed chat model the
 target share stays the decode share in all three cases; for a utility model,
 which has no decode share, it stays the weight's quotient — so the difference
 still means what it says: the target asks for 60/40 (or the measured decode
-ratio), the traffic may run 75/25. The note underneath gives each node's request
-count and its share of all requests.
+ratio), the traffic may run 75/25. The note underneath names the currency the bar
+and the difference are measured in — thread slots, requests or tokens — and says
+why when a block has no share to show.
 
 **`dashboard.utility_share`** in `config.yaml` decides which of those keys the
 block speaks: `requests` (the default) or `work`. It is the page's own switch —
@@ -771,7 +802,7 @@ process does not start, because a silently ignored switch would leave you
 reading a number in a currency you did not choose.
 
 **What earns a row.** A model is listed when it holds a thread, or served a
-request in the 900 s window, or is loaded and routable on at least one node —
+request in the selected period, or is loaded and routable on at least one node —
 `loaded && dispatch` on that node's entry. The third case is why a resident
 model keeps its block while it is idle: 0 slots, 0 requests, `—` for the actual
 share and the difference, and `no warm thread` where the bar would be. A
@@ -780,16 +811,36 @@ instead, so its bar and its difference are real numbers. Entries oMLX keeps for
 itself (`dispatch: false`) and models that are not loaded get no row at all. A
 node row inside a block follows the same rule from the other side: it appears
 when the node would dispatch the model, or held a thread or a request there.
+At 30 days this brings back a model that has been idle for weeks — one period,
+one row set, here and in the model table of 2.1.
 
-![The load block: period selector, the three tables and the fleet row](images/manual-load.png)
+**Hide models without traffic.** The same bar carries a toggle — `hide models
+without traffic`, off by default and remembered in the browser. On, a model block
+folds into one line at the foot of the block, `+2 models without traffic in the
+period`, when it served no request in the selected period, holds no bound thread
+and is not loading; clicking that line expands them again for this view. A model
+that holds a slot is never folded, and the fleet row never is. Off is the default
+on purpose: a resident model called every fifty minutes would blink out after
+fifteen minutes (#107). A server that names no period has no bar and no toggle.
+
+![The load block: the three tables and the fleet row](images/manual-load.png)
 
 **Load per host** is the ledger: five *exclusive* states per node — idle,
 loading, prefill, mixed, decode — drawn as one bar whose width is the sampled
 time, plus the work behind it (requests, prompt and completion tokens in
-millions). A period selector above the block chooses the span for **all three**
-tables: `15 min`, `24 h`, `7 days`, `30 days` or `since reset` — the default,
-and the ledger's own span. The choice is remembered in the browser and sent to
-the service as `?period=`, so the three tables and both total rows always answer
+millions). The bar's percentages divide by `sampled_seconds`, the time the node
+was actually observed; the five states cover about 99.9 % of it, the rest is
+lost ticks (0.1–2.5 %). **Hide idle** takes the idle state out of the sum: the
+percentages then divide by the sum of the states shown, so the bars always add
+up to 100 % (until #344 they divided by `sampled_seconds − idle` and summed to
+97.5–99.7 %). The hint above the bar names the selected period since #344
+(`… sampled every 10 s · period: 7 days`); a server without `load.period` keeps
+the plain hint. The period selector stands under the §2 heading at the head of
+the Distribution block and sticks there for this block too: its five spans —
+`15 min`, `24 h`, `7 days`, `30 days` or `since reset`, the default and the
+ledger's own span — answer for all three tables here and for the period columns
+above. The choice is remembered in the browser and sent to the service as
+`?period=`, so the tables, both total rows and the distribution always answer
 for the same span. Under the bar stands the nodes' own count from their SQLite
 database — a second book beside the ledger, never added to it, and comparable
 only when the block answers for **7 days** or **30 days** *and* the ledger's own
@@ -844,11 +895,17 @@ descending, with three columns:
   (`load.models[]`), summed over the nodes.
 - `Tokens` — prompt **plus** completion tokens of the same model, in `Mtok`. The
   ledger counts the split per model; the table keeps one column because its
-  question is which model carries the load, and the tooltip names both halves.
+  question is which model carries the load. The header names the sum (`PTK+CTK`)
+  and the cell's tooltip carries both halves with their numbers
+  (`PTK 4.671,59 + CTK 30,13 = 4.701,72 Mtok`) — the same two halves the two
+  tables above show as `PTK` and `CTK`.
 - `Σ tok/s` — the model's **capacity**: the sum of the per-node `tok/s now` of
   the hosts that offer it — `hosts[].series[].total` in the current 5 s bucket,
-  the same number the distribution block prints, i.e. n · per-thread. It
-  answers what the fleet delivers for this model in parallel, not one stream
+  the same number the distribution block prints, i.e. n · per-thread. Since
+  #345 the column carries the same neutral now band over header and cells — it
+  is the sum in the current 5 s bucket, a momentary value like `tok/s now` in
+  the distribution. It answers what the fleet delivers for this model in
+  parallel, not one stream
   per node added up: a host without a sample in that bucket is unknown, not 0,
   and does not enter the sum; a node with n = 0 contributes 0.0; a model no host
   has measured shows a dash — never `0`. The total row shows a dash as well,
@@ -1129,17 +1186,23 @@ not a node the model is served from.
 | **Model** | The model id, spanning its rows. A padlock sits above it (§5.2.1) and a level glyph stands before it — the padlock says whether RIPPLE may take the memory away, the glyph says how many nodes hold the model. A **type chip** on the model row says what the model is — `llm`, `embedding`, `reranker` — in the node's own word. There is no chip when no node labelled it; the value is `""`, not a guess at `llm`. |
 | **Node** | The node and the model policy field (`in service` / `disabled` / `hidden` / `not approved`, §6.2) — one control, four target states, and the only control in the row. A sentence in the cell says what this node does with the model right now — `serving here` while a request is running, `resident here` while the weights sit in memory, `listed but not loaded` (the first request pays a load), `not loadable: …` with the reason, `not approved` when neither a rule nor the seed names the model for this node, `paused` when you disabled it, `hidden` when you hid it. Those are different sentences on purpose: one names the memory, one names RIPPLE's missing approval, two name your own decision. |
 | **Loaded** | A filled dot when the model is resident on that node. It blinks orange during prefill and green while tokens stream, so you can see what a node is doing *now* without reading the log. |
-| **tok/s** | The rate oMLX reports for *this model on this node*, smoothed by RIPPLE — and a dash until the first request has measured one. The calibrated capacity from `config.yaml` is a property of the *machine*, not of the model, so it lives in the tooltip (labelled as such) and never in the cell. A falling number under parallel load is normal; "not measured yet" and "measured zero" are different facts and look different. This is the one column that changes second by second, which is why it stands right after *Loaded* and is the only column set in bold. |
-| **PP** | The prefill price and the warm latency of this (model, node) pair, two lines under the header `PP` and sub-label `price · warm TTFT`. The price is `PP {v} tok/s · calibrated` (the prefill tour's cold measurement), `PP cold {v} tok/s · measured` (the estimator's p90 over cold minutes), `PP {v} tok/s · set` (a value from the operator or `config.yaml`), or `—`; its tooltip names the source, and names the measured prefill size curve when one exists. The second line is the warm time to first token (`TTFT warm {v} s`, the median `prompt_eval_duration` over minutes whose prompt came mostly from the prefix cache), or `TTFT warm —` when no warm minute exists; `/healthz → threads.warm_pp` carries it. |
 | **Req** | Requests in flight for *this model on this node*, not for the node as a whole. |
 | **Threads** | Conversation slots this model holds on this node. A utility model (`embedding` or `reranker`) holds none, so the cell is `—`, not `0`: `0` would read as "no thread right now", `—` says the model has no conversation slot by design. |
+| **tok/s** | The rate oMLX reports for *this model on this node*, smoothed by RIPPLE — and a dash until the first request has measured one. The calibrated capacity from `config.yaml` is a property of the *machine*, not of the model, so it lives in the tooltip (labelled as such) and never in the cell. A falling number under parallel load is normal; "not measured yet" and "measured zero" are different facts and look different. This is the one column that changes second by second, which is why it stands right behind the three momentary columns — `Loaded`, `Req`, `Threads` — and is the only column set in bold. |
+| **PP** | The prefill price and the warm latency of this (model, node) pair, two lines under the header `PP` and sub-label `price · warm TTFT`. The price is `PP {v} tok/s · calibrated` (the prefill tour's cold measurement), `PP cold {v} tok/s · measured` (the estimator's p90 over cold minutes), `PP {v} tok/s · set` (a value from the operator or `config.yaml`), or `—`; its tooltip names the source, and names the measured prefill size curve when one exists. The second line is the warm time to first token (`TTFT warm {v} s`, the median `prompt_eval_duration` over minutes whose prompt came mostly from the prefix cache), or `TTFT warm —` when no warm minute exists; `/healthz → threads.warm_pp` carries it. |
 | **Size** | `estimated / measured` in GB, per node — the same two bases as the memory bar. When the node publishes a planned resident size that differs from the full checkpoint estimate (`resident_size`, see the glossary), a second line adds it with its source: `230.1 GB with SSD offload` for `offload` or `79.5 GB resident` for `runtime`. A `?` beside the estimate marks `size_uncertain`: offload is active but oMLX publishes no byte figure, so the shown estimate is the full checkpoint and the forecast uses that full estimate. |
 | **Context** | The model's context window in tokens. |
 
-The live numbers come first — `Loaded`, `tok/s`, `PP` and `Req` change with
-traffic — and the thread count and the two static sizes last: read left to right,
-a row says what is running, how fast, at what prefill price and warm latency, how
-many requests, how many conversations, and how big.
+`Loaded`, `Req` and `Threads` are momentary state and stand next to each other in
+one neutral grey band (since #343) — header and cells, outer edges only. A row
+of an unloaded model — `dim`, or `off` for a disabled one — carries no band
+(since #345): `now` is not defined there, and the header and the rows of loaded
+models keep it. `tok/s`
+follows them but stays outside the band: `tg_tps` is an average over the life of
+the process, not a value of the moment. Then come the prefill price and warm
+latency, and last the two static sizes and the context: read left to right, a row
+says what is loaded and running now, how fast, at what prefill price and warm
+latency, and how big.
 
 **The glyph before the name: seven levels.** The glyph is not a status of the node, it is a count across the fleet: how many nodes
 hold these weights, and whether RIPPLE would give one up. `resident n/m` in its tooltip
@@ -1372,6 +1435,9 @@ next tick. The two states that take a model out of `/v1/models` (`hidden` and
 which is why the page asks before it sets one. Without the admin key the field is
 visible and inert — the sentence above the table says why, the same rule as the
 padlock (§5.2.1). A builtin gets no field: it is in no list and has no state.
+Its node rows carry no policy level either (#346) — both read the same builtin
+sentence and neither is dimmed, because the operator has no field to change and
+the level means nothing for a builtin.
 The sentence in the cell names the state that is in force, and the tooltip names
 the field it read: `policy` and `policy_source`.
 
@@ -1392,8 +1458,13 @@ keys truncate. One line per thread:
 - the **client key** the thread arrived with, or `no key` when the caller had
   none (loopback, or authentication switched off);
 - the **model** — in green while a request is running on this thread;
-- the **host** it is bound to, its **turn count**, and either `working` or how
-  long it has been idle;
+- the **host** it is bound to, its **turn count**, the **context size** of its
+  last prompt (`ctx 70.3k`), and either `working` or how long it has been idle.
+  The context figure is the one the migration decision prices the prefill with
+  (`prompt_tokens / pp_tps`): the whole request — system prompt, history, tool
+  schema — estimated at 4 characters per token. The tooltip spells the number
+  out and adds the node's own count (`usage.last.prompt_tokens`) when there is
+  one (#347);
 - the **remaining time** until the slot is released — 30 minutes by default,
   counted down every second;
 - a **delete** button that gives the slot back immediately instead of waiting for
@@ -2198,30 +2269,18 @@ distributed model is refused with `cluster: <model> runs as a deployment over 2
 machines; RIPPLE cannot load it`, because activation is oMLX's and a request is
 not a way to start a deployment.
 
-### 6.8 The split line — what the fleet is actually splitting by
+### 6.8 The split line — removed in #344
 
-The fleet block of the dashboard carries one line for the **dominant model** —
-the one holding the most bound threads (`/healthz → threads.split.model`,
-`n_active`) — with the numbers of the split per node, all read from
-`threads.split` and none of them recomputed on the page. Four are shares: the
-**active target share** (`target.share`, `Config.target_share(host, "tg",
-model)`, the per-model decode share placement binds to — not a 60:40 slogan)
-with its **source** (`target.source` from `threads.load_keys.source`: the
-model's own rate first, then the node's, marked `estimated`, `calibration` or
-`operator`, and `weight` when this host has no rate and the number is the
-weight quotient), the **static weight share** (`weight / total_weight` over the
-enabled hosts), the **actual share** of bound slots for this model
-(`threads.model_share`), and the **24 h work** per node
-(`completion_tokens`, `generation_seconds` from `host_stats.snapshot("24h")`).
-Two are live: the per-thread decode rate (`hosts[].metrics[<model>].tg_tps`,
-the EMA of completed requests, `null` once its `measured_at` is older than
-60 s — the age is `tg_age_s`) and the **warm TTFT**
-(`threads.warm_pp.<model>.<host>.ttft_s`, the median of the minutes whose
-prompt came from the prefix cache). A number that is absent is `null` and
-renders `—`, never `0`; no rate is derived from the 24 h sums. There is
-deliberately **no equal-time ratio**: it would mix bound threads with
-in-flight streams, ignore the time to first token, and rest on curves that are
-not trustworthy today (#330).
+Until #344 the fleet block of the dashboard carried one line for the **dominant
+model** — the one holding the most bound threads — with the numbers of the
+split per node, all read from `threads.split` and none of them recomputed on
+the page: the active target share with its source, the static weight share, the
+actual share of bound slots, the 24 h work, the live per-thread decode rate and
+the warm TTFT. The line duplicated the `Ziel`, `Ist` and `Abweichung` columns
+and the period columns beside it, and carried hard-wired 24 h numbers; it is
+gone from the page since #344. The server still serves `threads.split` (tested,
+no consumer on the page), and the page draws no line even when a payload
+carries it.
 
 ## 7. Using RIPPLE as a client
 
@@ -3314,17 +3373,16 @@ actually observed: a tick the node did not answer adds to the window and to no
 state, so the five states add up to `sampled_seconds` and not to
 `window_seconds`.
 
-**Requests in the window.** The per-model `requests` column of the
-Distribution block — not the `Requests since start` cell beside it, which is a
-different counter: that one sums `by_host[].requests` since the process began
-and only a restart clears it. This column: the dispatches RIPPLE sent per node
-and model inside the **900-second** window the series also serves
-(`hosts[].requests_by_model`, `requests_window_seconds`), not since the start
-— a model that served one request an hour ago shows 0. It counts what RIPPLE
-sent, so a retry is a second dispatch and counts again, even to the same node;
-one request retried on the other node appears under both. Its end is always
-now, so the number falls as traffic ages out, and it is not the ledger's `RQ`,
-which counts answers since the last reset.
+**Requests in the window.** The `requests` column of the Distribution block:
+the ledger's `requests` for the selected period — per node and model from
+`load.hosts[].models[<model>].requests`, and per node for the fleet row from
+`load.hosts[].requests`. It is the same counter as the ledger's `RQ` for that
+period, not a second one: the period selector at the head of §2 chooses the
+span, and the column's sub-label names it. A model that served a request only
+outside the period shows 0. It counts what RIPPLE sent, so a retry is a second
+dispatch and counts again, even to the same node; one request retried on the
+other node appears under both. The `Requests since start` cell that used to
+stand beside it is gone — the column follows the period now.
 
 **Segment.** One stretch of a node's load bar: the width of a single state in
 that row, drawn as its share of the row's sampled window, with its duration

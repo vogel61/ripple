@@ -125,13 +125,13 @@ def _payloads() -> str:
 
 
 def test_the_pictures_name_the_version_and_the_date_they_were_taken_from():
-    """Der Fuß jeder Aufnahme nennt Version und Baudatum — beides muss stimmen.
+    """The footer of every shot names version and build date — both must be right.
 
-    Hier stand die Version fest verdrahtet auf "0.1.0", und der README-Hero-Shot
-    trug sie noch, als 0.2.0 längst veröffentlicht war (Betreiberhinweis
-    21.11.2026). Die Nummer kommt jetzt aus dem Paket, das Datum aus dem Commit;
-    dieser Test hält beides fest, damit die nächste Versionserhöhung nicht wieder
-    an einer Bildunterschrift vorbeigeht.
+    Here the version stood hardcoded at "0.1.0", and the README hero shot
+    still carried it when 0.2.0 had long been released (operator note
+    21.11.2026). The number now comes from the package, the date from the
+    commit; this test pins both so the next version bump does not pass a
+    picture caption by again.
     """
     from datetime import datetime, timezone
 
@@ -142,11 +142,11 @@ def test_the_pictures_name_the_version_and_the_date_they_were_taken_from():
         "the picture's footer says %r, the package is %r"
         % (payload["version"], __version__))
     assert payload["build"] == {"commit": "abc1234", "date": "2026-11-21", "dirty": False}
-    # Ohne Datum fällt es auf heute zurück, nicht auf ein festes Jahr.
+    # Without a date it falls back to today, not to a fixed year.
     assert fleet.healthz(commit="abc1234")["build"]["date"] == datetime.now(timezone.utc).date().isoformat()
-    # Positionsargumente in der Reihenfolge der Signatur: hier standen `dirty` und
-    # `date` vertauscht, und weil ein Datumsstring wahr ist, trug der Fuß der
-    # Aufnahme ein „-dirty“, das nie einer war (gefunden 21.11.2026 am Bild).
+    # Positional arguments in signature order: `dirty` and `date` once stood
+    # swapped here, and because a date string is truthy, the shot's footer
+    # carried a "-dirty" that never was one (found 21.11.2026 in the picture).
     positional = fleet.healthz(None, "abc1234", True, "2026-11-21")
     assert positional["build"] == {"commit": "abc1234", "date": "2026-11-21", "dirty": True}
 
@@ -302,6 +302,48 @@ def test_the_load_block_answers_one_period_and_its_rows_add_up():
     # without an id are neither, so the two can never exceed the requests.
     assert fleet_row["thread_hits"] + fleet_row["threads_new"] <= fleet_row["requests"]
     assert fleet_row["threads_evicted"] <= fleet_row["threads_new"]
+
+
+def test_the_host_model_rows_split_the_host_and_add_up_to_the_model_table():
+    """#343: `load.hosts[].models` is the same ledger seen per (node, model).
+
+    The §2 model blocks read the per-(host, model) work for the period and the
+    model table reads `load.models[]`; both come from the one `load` block, so
+    both sums have to hold on the picture's payload: Σ over the models of a
+    host is the host row (requests, completion_tokens and generation_seconds
+    are the issue's contract — the split keeps every WORK field), and Σ over
+    the hosts of a model is that model's row in `load.models[]`. A typed
+    per-host table would show a node whose parts do not add up to its own row.
+    """
+    health = fleet.healthz(1_763_000_000.0)
+    load = health["load"]
+    # When the per-(node, model) counters began: an epoch float, not a date
+    # string, and in the picture the process start (this ledger has no reset).
+    assert isinstance(load["models_since"], float)
+    assert load["models_since"] == load["started_at"]
+    assert load["models_since"] <= load["data_since"]
+    by_name = {row["name"]: row for row in load["models"]}
+    for host in load["hosts"]:
+        assert isinstance(host["models"], dict) and host["models"], host["name"]
+        for mid, row in host["models"].items():
+            assert set(row) == set(WORK), \
+                "a host model row is not a ledger row without `name`: %s" % sorted(row)
+        for key in WORK:
+            parts = sum(row[key] for row in host["models"].values())
+            assert parts == pytest.approx(host[key], abs=1e-3), \
+                "%s: the models do not add up to the host row in %s" % (host["name"], key)
+        # The split is the node card's own request split.
+        card = next(h for h in health["hosts"] if h["name"] == host["name"])
+        assert {mid: row["requests"] for mid, row in host["models"].items()} == \
+            card["requests_by_model"]
+    for mid, row in by_name.items():
+        served = [host["models"][mid] for host in load["hosts"] if mid in host["models"]]
+        assert served, "%s has a model row and no host serves it" % mid
+        for key in WORK:
+            assert sum(part[key] for part in served) == pytest.approx(row[key], abs=1e-3), \
+                "%s: the hosts do not add up to the model row in %s" % (mid, key)
+    # No host serves a model the model table does not carry, and vice versa.
+    assert {mid for host in load["hosts"] for mid in host["models"]} == set(by_name)
 
 
 def test_the_refusals_are_inside_the_errors():

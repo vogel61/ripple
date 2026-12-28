@@ -561,7 +561,7 @@ Three consequences:
 An empty `engine_type` is "the node did not say", so a node whose model list could
 not be read reports nothing as a builtin (`ripple/hosts.py:1507`). The page draws
 it as an inert padlock with its own tooltip; the visual rules are in
-`docs/dashboard-design.md`, *Das Schloss in der Modellzeile*.
+`docs/dashboard-design.md`, *The padlock in the model row*.
 
 ### Endpoints and reporting
 

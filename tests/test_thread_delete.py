@@ -234,6 +234,22 @@ async def test_healthz_carries_the_active_count_of_each_thread(
     assert "active" not in (await harness.stats())["threads"][0]
 
 
+async def test_healthz_carries_the_context_size_of_each_thread(
+        stub_factory, ripple_factory, tmp_path):
+    """`threads.registry[].prompt_tokens` is the size of the last prompt — the
+    number the migration decision prices the prefill with (`last_prompt_tokens
+    / pp_tps`, issue #347). `/stats → threads` keeps the shape it had."""
+    stub = stub_factory(models=[stub_model_loaded("m1")])
+    harness = await ripple_factory(keyed_config(
+        [host_config("A", stub.url, node_id=stub.state.node_id)],
+        str(tmp_path / "keys.yaml")))
+    row = await _live_thread(harness)
+    thread = harness.ripple.registry.threads[LONG_KEY]
+    assert thread.last_prompt_tokens > 0
+    assert row["prompt_tokens"] == thread.last_prompt_tokens
+    assert "prompt_tokens" not in (await harness.stats())["threads"][0]
+
+
 def test_the_counter_is_in_the_stats_payload():
     """One field, exported like its neighbours: `threads_deleted`."""
     stats = Stats()

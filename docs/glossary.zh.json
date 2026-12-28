@@ -156,7 +156,7 @@
     },
     "Requests in the window": {
       "term": "窗口内的请求",
-      "body": "分布块里按模型的 `requests` 列——不是旁边那个 `Requests since start` 单元格，那是另一个计数器：它把 `by_host[].requests` 自进程开始加总，只有重启才清零。这一列：RIPPLE 在序列也服务的那个 **900 秒**窗口内按节点和模型发出的派发（`hosts[].requests_by_model`、`requests_window_seconds`），不是自开始以来——一小时前服务过一个请求的模型显示 0。它数的是 RIPPLE 发出的，所以一次重试是第二次派发并再次计数，即使发往同一节点；一个在另一个节点上重试过的请求会同时出现在两者下面。它的终点永远是此刻，所以数字随流量老去而下降，而它不是账本的 `RQ`，后者数自上次重置以来的回答。"
+      "body": "分布块的 `requests` 列：账本在所选周期的 `requests`——按节点和模型取自 `load.hosts[].models[<model>].requests`，机群行则按节点取自 `load.hosts[].requests`。它与账本在同一周期的 `RQ` 是同一个计数器，不是第二个：§2 开头的周期选择器选定跨度，列的子标签道出它。只在周期之外服务过一个请求的模型显示 0。它数的是 RIPPLE 发出的，所以一次重试是第二次派发并再次计数，即使发往同一节点；一个在另一个节点上重试过的请求会同时出现在两者下面。曾经立在它旁边的 `Requests since start` 单元格已经不在了——这一列现在跟随周期。"
     },
     "Segment": {
       "term": "分段",

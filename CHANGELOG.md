@@ -3,6 +3,175 @@
 All notable changes to this project. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.10.0] - 2026-12-28
+
+### Added
+
+- **The period selector governs §2 — now and period columns, the hide-idle toggle (#145).**
+  The period bar moves to the head of §2 and drives §2 and 2.1 (2.1 loses its own bar; §1 stays
+  outside). Every block keeps one `now` column (tok/s from the newest 5 s bucket) beside columns
+  that follow the selected period: the fleet block gains `⌀ tok/s` and its `Anfragen` follows
+  the period; the model blocks read `now` and `⌀ tok/s` per (host, model) with the same 30 s
+  generation floor as 2.1. `now` is tinted in header and cells, and the word stays in the
+  header. Server: `load.hosts[].models` carries `requests`, `prompt_tokens`,
+  `completion_tokens` and `generation_seconds` per (host, model) from `models_m` / `models_h`;
+  the new persisted `HostCounters.models_cum` (`load.models_since`, zeroed by
+  `POST /admin/stats/reset`, seeded from the bucket maps on an old file) answers `seit Reset`.
+  The hide-idle toggle (`dist.hide_idle`, `dist.idle_line`, off by default) folds models
+  without traffic, the fleet grid folds below 568 px, five new ids in all 16 catalogs, and the
+  glossary's `requests` entry follows the period in 15 languages.
+
+- **The feedback round after the period selector (#146).** The bar now sits under the §2
+  heading and stays sticky through 2.1. At a container width of 900 px and above the fleet block
+  gets wider columns — 96 / 72 / 84 / 96 / 96 / 84 / 104 / 112 px, 744 px in all, 583 px left
+  for the bar at 1440 px — so the headers stop wrapping over three lines. The split line under
+  the fleet block goes away with its `dist.split*` ids (the server keeps serving
+  `threads.split`), the grey `.dc-band` comparison band goes too, and the doubled row
+  separators are gone (`.dist-row .now` now reaches the three cells of `.dc-group` through
+  `display: contents`). With idle hidden the bars sum to 100 %: the denominator is the sum of
+  the shown states, not `sampled − idle` (measured before: 99.62 / 98.93 % over 24 h, 99.46 /
+  97.54 % over 7 d). Ziel / Ist / Abweichung carry the neutral `now` band, and the 2.1 hint
+  names the period (`sec.load.hint_period`, `paintLoadHint`).
+
+- **A thread's context size in its row (#149).** `_thread_rows()` writes `prompt_tokens`
+  per row from `Thread.last_prompt_tokens` — the size of the last prompt, the value the
+  migration decision prices the prefill with — on `/healthz` only (`snapshot()` and
+  `/stats → threads` keep their shape; a shared label takes the larger value, as `active`
+  does). The thread row shows `Kontext 70,3k` (en `ctx 70.3k`) after the turns and before
+  idle/working; a 0 reads `—`, not `0`. The tooltip names the source, the estimate (whole
+  request, 4 characters per token) and, when the node reported one, `usage.last.prompt_tokens`.
+  Four new ids (`threads.ctx`, `threads.ctx_tip`, `threads.ctx_reported`, `tip.th_ctx`) in all
+  16 catalogs; the design doc and manual §5.3 name the row.
+
+- **The grey-band legend also in the Models block head (#151).** §3 carried only
+  `sec.models.hint` while the Models table is the other place that draws the grey `now` band
+  (`geladen`, `running`, `threads`). The hint is now a `<p class="hint">` with the hint span,
+  the same `·` separator and the same `sec.dist.now_legend` chip as §2 (`.now-legend.now.both`)
+  — one id, one look, one sentence, in `ripple/dashboard.py`. A test pins it, the design doc
+  and the manual name it, and the mockup was regenerated in the same run.
+
+- **A favicon for the three pages (#144).** Three concentric rings — the name — in the
+  wordmark's sage `#9BBA7D` on the dark plate `#0b0d11`: `ripple/static/favicon.svg` on a
+  32-unit grid (plate `rx 7.5`, centre dot `r 2.4`, rings `r 6.8` stroke `2.8` and `r 11.6`
+  stroke `2.4`) and `ripple/static/favicon.ico` at 16, 32 and 48 px for Safari before 26 and
+  anything that asks for `/favicon.ico` directly. Both `<link rel="icon">` tags sit in the
+  heads of `/`, `/keys` and `/glossary`; `GET /favicon.ico` serves the file instead of a JSON
+  404; `tools/make_favicon.py` holds the geometry, `tests/test_favicon.py` the acceptance, and
+  nothing is fetched from the network (FA-22).
+
+### Changed
+
+- **English in code, tests and docs — the German comments are gone (#150).** The
+  repository goes public on GitHub, so the rule is English in code comments, docstrings and
+  `docs/*.md`; language-marked files (`install-de.md`, `manual-en.md`) and the i18n catalogs
+  are the exceptions. Translated: `docs/dashboard-design.md` (1901 of 2533 lines German),
+  `ripple/static/dashboard.js` (1607 of 2371), `dashboard.css` (915 of 1087),
+  `tests/test_dashboard.py` (419 of 4182), `tests/dashboard_dom_stub.js`,
+  `tools/mockup_fleet.py`, the comments in `ripple/{dashboard,estimator,proxy,registry}.py` and
+  the smaller files in the table. Only comment text changed — no code, no behaviour, no line
+  added or dropped where a `file:line` reference points at it. `AGENTS.md` and `CONTRIBUTING.md`
+  drop the German exception for `dashboard-design.md`; the mockup, the pictures and the PDF
+  were rebuilt.
+
+- **The English placeholder ids translated into the 14 catalogs (#152).** The grey-band
+  legend `sec.dist.now_legend` first, then the rest of the placeholder ids: `reason.*` (11),
+  `tip.*` (11), `params.*` (5), `models.host_builtin`, `models.size_resident_*`,
+  `threads.ctx_tip` / `threads.ctx_reported` / `tip.th_ctx`, `fleet.hw_cache`, `fleet.rates`,
+  `dist.fleet_no_rate` — 37 ids in all, 29–33 per catalog, 432 lines. Values only: the ids
+  exist in every catalog, nothing is inserted or reordered, formatting stays byte-identical
+  (`json.dumps(..., ensure_ascii=False, indent=2) + "\n"`), backticked code and `{placeholders}`
+  stay verbatim, and ids legitimately the same in a language stay. The placeholder assertions
+  in `tests/test_i18n.py` became translation assertions (`!= en`).
+
+### Fixed
+
+- **`prefill_bias` reads the model's prefill rate, not the node's (#143).** The term never
+  fired: `_prefill_bias()` read the node-level `host.cfg.pp_tps`, and since the rates live per
+  (host, model) no node-level rate is set — `rates` was `[]` and every candidate got 0.0. It
+  now takes the `model` from `choose()` and reads the same chain `proxy._pp_price` uses: the
+  `pp_curve` interpolated at `prompt_tokens` (`_pp_rate_at`), else
+  `cfg.load_key_rate(host.cfg, "pp", model)` — the model scalar, the node rate as fallback. The
+  guards stay: never positive, 0.0 below `min_prompt_tokens` (4096), 0.0 with fewer than two
+  known rates, cap `max_slots` (3.0), `slot_seconds` 60 s. With the measured rates (M5
+  3,626.95 against M3 942.44 tok/s) a 64k prompt costs 68 s of cold prefill on M3 against
+  17.6 s on M5 — 0.84 slots that now count. `tests/test_prefill_bias.py` covers the model-level
+  rate and keeps the node fallback.
+
+- **The now band fixes — a dark empty §2 cell, no band on unloaded models, Σ tok/s banded, one
+  legend line (#147).** `#dist` drew its background in `var(--line)`, so the empty cell
+  beside a lone block stood as a large grey field; the grid background is now `var(--surface)`
+  and the 1 px hairline is a `box-shadow: 0 0 0 1px var(--line)` on each block. Rows of models
+  that are not loaded (`tr.dim`, `tr.off`) carry no band in `#models`; the `Σ tok/s` column of
+  2.1 is a now value and is banded (`.load-models th.now, .load-models td.now`). The legend
+  sentence `grey background = momentary values` (`sec.dist.now_legend`, all 16 catalogs) sits
+  in the §2 block head. `/static` is served with `Cache-Control: no-cache`
+  (`_RevalidatingStaticFiles`), so a stale catalog revalidates on its ETag instead of printing
+  raw ids after a deploy.
+
+- **A builtin reads the same on every node (#148).** MarkItDown appeared twice and
+  differed: `hidden` on alpha (a stored rule) against `unlisted` on beta, dimmed — and
+  neither level means anything for an oMLX builtin, which has no policy field in the GUI and is
+  routed to by nothing. `hostTip(x, m)` now returns `models.host_builtin` (source
+  `/healthz → models[].builtin`) for a builtin on every host instead of `models.host_hidden` /
+  `models.host_unlisted`, and the `off` class is not set for a builtin row
+  (`x.policy === 'unlisted' && !m.builtin`), so both rows look the same. One new catalog id in
+  all 16 catalogs; the design doc and the manual name it.
+
+- **The Tokens cell names the PTK+CTK split (#137).** The model table's `Tokens` column is
+  prompt plus completion, and its sum row differs from the two tables above by exactly the CTK
+  column — nothing on the page said so. The cell tooltip of every model row and of the sum row
+  now begins `PTK <prompt> + CTK <completion> = <total> Mtok` (measured:
+  `PTK 4.671,59 + CTK 30,13 = 4.701,72 Mtok`; row: `tokens = prompt_tokens +
+  completion_tokens`, `prompt = tokens − completion`; sum row from `load.models_total`), and a
+  row whose tokens are not counted keeps `—` and the plain tooltip. The column header carries
+  the sub-label `PTK+CTK · Mtok` instead of `Mtok`; its tooltip still names
+  `/healthz → load.models[].prompt_tokens + completion_tokens`. No new i18n id — the line is
+  assembled from `load.prompt_tokens` and `load.completion_tokens`. Manual §5.1 and the design
+  doc say the tooltip carries the two halves.
+
+- **The distribution raster follows the block, not the viewport (#138).** A viewport media
+  query chose the raster while `#dist` put two blocks side by side from 941 px on: on an
+  unfolded Galaxy Z Fold (1138 px) each block was 528 px, the eight-track raster needs 590 px
+  plus the bar, and `THREAD-ANTEIL` fell to a 0-px column 578 px tall. `#dist > .dist-block` is
+  now a query container (`container: distblock/inline-size`): under 690 px inner width the
+  six-track compact raster takes over (52 / 1fr / 56 / 58 / 58 / 96, both `drate` columns
+  hidden, `.drate-line` visible), under 400 px the five-track one without `Anfragen` (44 / 1fr
+  / 50 / 50 / 80, `.dreq` on header and value). Every measured width from 390 to 1440 px now
+  fits without a 0-px column.
+
+- **The model column keeps its width — static columns step out first (#139).** The model
+  table has eight fixed columns (946 px) and one `auto` for the name: at 1138 px the name read
+  `DeepSeek-V4..` (111 px), below 1026 px the table scrolled sideways with the column stuck at
+  80 px. The column set is now width-dependent: Größe leaves at ≤1257 px (`min-width: 904 px`),
+  Kontext at ≤1134 px (`802 px`), PP Preis · warme TTFT at ≤1032 px (`616 px`), REQ at ≤814 px
+  (`520 px`); hidden by CSS only through `nth-last-child` / `nth-child(5)` / `td.dpp`, which
+  the model cell's `rowspan` cannot shift. `table-layout: auto` keeps a hidden column from
+  holding its 122 px as an empty track; the name wraps to two lines (`-webkit-line-clamp: 2`).
+  Measured after: 233 px at 1138, 407 at 1024, 247 at 832, 183 at 768.
+
+- **The history reason column holds its longest chip (#140).** `delta_non_positive` is
+  124 px wide and the reason cell gave the chip 116 − 2×10 = 96 px, so it ran 17.6 px into the
+  prompt cell at every width above 820 px. `.log col.c-reason` is 144 px now (124 + 2×10 px
+  padding); the `auto` model column gives the 28 px and still has ≥ 230 px at 1138. The pinned
+  column-width dict in `tests/test_dashboard.py` and the design doc's table follow.
+
+- **The history narrow column set applies from 1130 px, not 820 (#141).** Seven of the
+  eight log columns are fixed (822 px after the reason column grew), and the narrow widths
+  (78 / 104 / 92 / 84 / 62 / 112 / 90 = 622 px) sat in the 820 query — so between 821 and 900
+  px the model column got 0–29 px (0 px at 860, 832 and 821, the table scrolling 11–50 px). The
+  seven widths, the `letter-spacing: 0` of the headers and the wrap rules moved into
+  `@media (max-width: 1130px)`; the 820 block keeps its font, padding and wrap rules. Measured
+  after: the model column is 229 px at 900, 150 px at 821, no sideways scroll.
+
+- **The fleet range row wraps on a phone instead of scrolling (#142).** The range row
+  (`Zeitraum 15 min · 24 h · 7 Tage · 30 Tage · seit Reset`) is 383 px wide and did not wrap:
+  at 412 px it scrolled 5 px, at 390 px 27 px (`seit Reset` cut), at 360 px 57 px. At
+  `max-width: 820px` the row and the tool group now wrap (`#load .load-legendrow
+  {flex-wrap: wrap}`, `#load .load-tools {flex-wrap: wrap; flex: 0 1 auto; min-width: 0}`):
+  measured at 390 px the row is 356/356, two lines, 51 px tall, and the panel no longer
+  scrolls. Above 480 px the row stays on one line.
+
+
 ## [0.9.0] - 2026-12-23
 
 ### Added
@@ -71,9 +240,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
   `background_health_checks: false`, `forward_client_headers_to_llm_api: true`), measured with
   LiteLLM 1.115.0: a chat with `X-Session-Id` answers in 0.12 s, a 503 passes through in
   0.08 s, and LiteLLM's defaults cost 4.2–5.0 s and three RIPPLE requests per client call.
-  `docs/comparisons/litellm.md` §9 links to it. The competitive comparisons were refreshed to
-  2026-12-21, `docs/comparisons/baseline.md` was re-inventoried at 0.8.0 and its flagged
-  sentences corrected.
+  `docs/comparisons/litellm.md` §9 links to it.
 
 ### Fixed
 
@@ -81,6 +248,19 @@ Versions follow [Semantic Versioning](https://semver.org/).
   charged only the cumulative counter; a 1 h or 24 h window lost every error that never reached
   a node. It is now charged to the cumulative counter and the two bucket maps at the same
   instant (`requests` stays untouched: the node never saw it), exactly as `reset` does.
+
+### Docs
+
+- **The competitive comparisons were refreshed to 2026-12-21.** All four comparison documents —
+  `docs/comparisons/litellm.md`, `landscape.md`, `commercial.md`, `olla-evaluation.md` — plus the
+  field overview were re-read against their primary sources: 79 statements that had gone stale in
+  the month since the November analysis were corrected, and four contradictions between the
+  documents were fixed. Each document keeps its base date and now carries a `Refreshed:` line.
+  `docs/comparisons/baseline.md`, the reference column the other three compare against, was
+  re-inventoried at 0.9.0: every `file:line` reference re-verified against this tree, the 0.9.0
+  capabilities added (prefill headroom, `stream_seconds`, `maintenance_seconds`, the split line,
+  the per-request samples, the LiteLLM recipe), NZ-9 quoted.
+
 
 ## [0.8.0] - 2026-12-21
 

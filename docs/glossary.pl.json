@@ -156,7 +156,7 @@
     },
     "Requests in the window": {
       "term": "Żądania w oknie",
-      "body": "Kolumna `requests` na model w bloku Rozkładu — nie komórka `Requests since start` obok, która jest innym licznikiem: tamta sumuje `by_host[].requests` od początku procesu i tylko restart ją zeruje. Ta kolumna: wysyłki, które RIPPLE skierował na węzeł i model w oknie **900 sekund**, które obsługuje też seria (`hosts[].requests_by_model`, `requests_window_seconds`), a nie od startu — model, który godzinę temu obsłużył jedno żądanie, pokazuje 0. Liczy to, co RIPPLE wysłał, więc ponowna próba to druga wysyłka i liczy się znowu, nawet na ten sam węzeł; jedno żądanie powtórzone na innym węźle pojawia się pod oboma. Jego koniec jest zawsze teraz, więc liczba spada, gdy ruch się starzeje, i to nie `RQ` rejestru, które liczy odpowiedzi od ostatniego zerowania."
+      "body": "Kolumna `requests` bloku Rozkładu: `requests` rejestru za wybrany okres — po węźle i modelu z `load.hosts[].models[<model>].requests` oraz po węźle dla wiersza floty z `load.hosts[].requests`. To ten sam licznik co `RQ` rejestru za ten okres, nie drugi: wybór okresu na początku §2 wybiera zakres, a podetykieta kolumny go nazywa. Model, który obsłużył żądanie tylko poza okresem, pokazuje 0. Liczy to, co RIPPLE wysłał, więc ponowna próba to druga wysyłka i liczy się znowu, nawet na ten sam węzeł; jedno żądanie powtórzone na innym węźle pojawia się pod oboma. Komórki `Requests since start`, która wcześniej stała obok, już nie ma — kolumna podąża teraz za okresem."
     },
     "Segment": {
       "term": "Segment",

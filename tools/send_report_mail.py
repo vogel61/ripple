@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sendet den Olla-Testbericht an den Betreiber und verifiziert die Zustellung per IMAP."""
+"""Sends the Olla test report to the operator and verifies delivery via IMAP."""
 import email, imaplib, os, re, smtplib, ssl, sys, time
 from email.message import EmailMessage
 from email.header import decode_header

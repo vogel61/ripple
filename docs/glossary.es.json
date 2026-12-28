@@ -156,7 +156,7 @@
     },
     "Requests in the window": {
       "term": "Solicitudes en la ventana",
-      "body": "La columna `requests` por modelo del bloque Distribución — no la celda `Requests since start` de al lado, que es otro contador: esa suma `by_host[].requests` desde que empezó el proceso y solo un reinicio la borra. Esta columna: los envíos que RIPPLE mandó por nodo y modelo dentro de la ventana de **900 segundos** que también sirve la serie (`hosts[].requests_by_model`, `requests_window_seconds`), no desde el arranque — un modelo que sirvió una solicitud hace una hora muestra 0. Cuenta lo que RIPPLE envió, así que un reintento es un segundo envío y cuenta otra vez, incluso al mismo nodo; una solicitud reintentada en el otro nodo aparece bajo ambos. Su final es siempre ahora, así que el número baja a medida que el tráfico envejece, y no es el `RQ` del registro, que cuenta respuestas desde el último reinicio de los contadores."
+      "body": "La columna `requests` del bloque Distribución: las `requests` del registro para el periodo seleccionado — por nodo y modelo desde `load.hosts[].models[<model>].requests`, y por nodo para la fila de la flota desde `load.hosts[].requests`. Es el mismo contador que el `RQ` del registro para ese periodo, no uno segundo: el selector de periodo al principio de §2 elige el tramo, y la sub-etiqueta de la columna lo nombra. Un modelo que solo sirvió una solicitud fuera del periodo muestra 0. Cuenta lo que RIPPLE envió, así que un reintento es un segundo envío y cuenta otra vez, incluso al mismo nodo; una solicitud reintentada en el otro nodo aparece bajo ambos. La celda `Requests since start` que solía estar al lado ya no está — la columna sigue ahora al periodo."
     },
     "Segment": {
       "term": "Segmento",

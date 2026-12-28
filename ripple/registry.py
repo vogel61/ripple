@@ -939,12 +939,12 @@ class ThreadRegistry:
             {"key": t.label, "model": t.model, "host": t.host, "source": t.source,
              "kind": t.kind, "key_name": t.key_name, "turns": t.turns,
              "ttl_seconds": self.ttl_of(t),
-             # `last_seen` bewegt sich beim Start und am Ende einer Anfrage, nicht
-             # waehrend sie laeuft. Eine laufende Anfrage ist nicht Leerlauf, also
-             # steht hier 0 — sonst zaehlt die Seite einer arbeitenden Bindung
-             # Minuten Stillstand an und die Restzeit schrumpft mit ihr. `active`
-             # selbst steht nur im /healthz-Payload (`_thread_rows`), damit
-             # `/stats → threads` seine Form behaelt (issue #35).
+             # `last_seen` moves at the start and at the end of a request, not
+             # while it runs. A running request is not idle, so
+             # it is 0 here — otherwise the page counts minutes of standstill
+             # for a working binding and its remaining time shrinks with it. `active`
+             # itself is only in the /healthz payload (`_thread_rows`), so that
+             # `/stats → threads` keeps its shape (issue #35).
              "idle_seconds": 0.0 if t.active else round(now - t.last_seen, 1)}
             for t in sorted(self.threads.values(), key=lambda x: x.last_seen, reverse=True)
         ]

@@ -156,7 +156,7 @@
     },
     "Requests in the window": {
       "term": "Požadavky v okně",
-      "body": "Sloupec `requests` na model v bloku Distribuce — ne buňka `Requests since start` vedle, což je jiný čítač: ta sčítá `by_host[].requests` od začátku procesu a vynuluje ji jen restart. Tento sloupec: doručení, která RIPPLE poslal na uzel a model uvnitř **900sekundového** okna, které obsluhuje i řada (`hosts[].requests_by_model`, `requests_window_seconds`), ne od začátku — model, který před hodinou obsloužil jeden požadavek, ukazuje 0. Počítá, co RIPPLE poslal, takže opakování je druhé doručení a počítá se znovu, i na stejný uzel; jeden požadavek opakovaný na jiném uzlu se objeví u obou. Jeho konec je vždy teď, takže číslo klesá, jak provoz stárne, a není to `RQ` knihy, které počítá odpovědi od posledního resetu."
+      "body": "Sloupec `requests` bloku Distribuce: `requests` knihy pro zvolené období — po uzlech a modelech z `load.hosts[].models[<model>].requests` a po uzlech pro řádek flotily z `load.hosts[].requests`. Je to stejný čítač jako `RQ` knihy pro toto období, ne druhý: výběr období v záhlaví §2 volí rozpětí a podpopisek sloupce ho pojmenovává. Model, který obsloužil požadavek jen mimo období, ukazuje 0. Počítá, co RIPPLE poslal, takže opakování je druhé doručení a počítá se znovu, i na stejný uzel; jeden požadavek opakovaný na jiném uzlu se objeví u obou. Buňka `Requests since start`, která dřív stála vedle, je pryč — sloupec teď sleduje období."
     },
     "Segment": {
       "term": "Segment",

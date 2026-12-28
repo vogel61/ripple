@@ -233,13 +233,41 @@ def _healthz() -> dict:
                  "prefill_seconds": 1234.5, "generation_seconds": 4567.8,
                  "client_seconds": 6000.5, "requests_without_usage": 3,
                  "idle": 3000.0, "loading": 240.0, "prefill": 1200.0,
-                 "decode": 2500.0, "mixed": 200.0, "sampled_seconds": 7140.0},
+                 "decode": 2500.0, "mixed": 200.0, "sampled_seconds": 7140.0,
+                 # #343: the ledger per (host, model) of the selected period,
+                 # the same shape as the host row. The base fixture keeps the
+                 # requests of `requests_by_model` so the old numbers stay.
+                 "models": {
+                     DEEPSEEK: {"requests": 127, "errors": 1,
+                                "prompt_tokens": 1_000_000,
+                                "completion_tokens": 45_678,
+                                "prefill_seconds": 1234.5,
+                                "generation_seconds": 4567.8,
+                                "client_seconds": 6000.5,
+                                "requests_without_usage": 0},
+                 }},
                 {"name": "beta", "requests": 103, "errors": 0,
                  "prompt_tokens": 234_567, "completion_tokens": 12_345,
                  "prefill_seconds": 4567.8, "generation_seconds": 1234.5,
                  "client_seconds": 7000.2, "requests_without_usage": 0,
                  "idle": 6000.0, "loading": 0.0, "prefill": 500.0,
-                 "decode": 600.0, "mixed": 40.0, "sampled_seconds": 7140.0},
+                 "decode": 600.0, "mixed": 40.0, "sampled_seconds": 7140.0,
+                 "models": {
+                     DEEPSEEK: {"requests": 24, "errors": 0,
+                                "prompt_tokens": 200_000,
+                                "completion_tokens": 12_345,
+                                "prefill_seconds": 4567.8,
+                                "generation_seconds": 1234.5,
+                                "client_seconds": 7000.2,
+                                "requests_without_usage": 0},
+                     "Qwen3.5-9B-oQ4e-mtp": {"requests": 56, "errors": 0,
+                                             "prompt_tokens": 34_567,
+                                             "completion_tokens": 0,
+                                             "prefill_seconds": 0.0,
+                                             "generation_seconds": 0.0,
+                                             "client_seconds": 0.0,
+                                             "requests_without_usage": 0},
+                 }},
             ],
             "total": {"requests": 413, "errors": 2, "prompt_tokens": 1_469_134,
                       "completion_tokens": 58_023, "prefill_seconds": 5802.3,
@@ -308,10 +336,10 @@ def _healthz() -> dict:
             "fleet": {"requests": 413, "errors": 2, "http_503": 1,
                       "http_507": 1, "thread_hits": 351, "threads_new": 59,
                       "threads_evicted": 4, "threads_rebind": 7},
-            # Die Gegenprobe (#268): der Knoten kennt nur `today`, `7d` und
-            # `30d`. Der Block steht hier auf `reset` — dafür hat der Knoten
-            # keine Spanne, also sagt `reason` das, statt eine Zahl zu liefern,
-            # die wie der Zähler des Blocks aussieht.
+            # The counter-check (#268): the node only knows `today`, `7d` and
+            # `30d`. The block is set to `reset` here — the node has no range
+            # for that, so `reason` says so instead of returning a number that
+            # looks like the block's counter.
             "cross": {
                 "period": "reset",
                 "range": None,
@@ -349,13 +377,13 @@ def _healthz() -> dict:
             "target": {"alpha": 0.6, "beta": 0.4},
             "target_share": {"alpha": 0.6, "beta": 0.4},
             "actual_share": {"alpha": 1.0, "beta": 0.0},
-            # Der effektive Prefill-Preis je (Modell, Knoten) samt Herkunft
-            # (#288). Drei Zustände in einem Payload, weil genau das die Zelle
-            # unterscheiden muss: zwei kalibrierte Paare (die Tour, #291), ein
-            # geschätztes (der Estimator, p90 über 188 kalte Minuten — der
-            # 3 677-tok/s-Wert des Issues), und Paare ohne jeden Preis
-            # (MarkItDown, Qwen3.5-9B) — die tragen keinen Eintrag, weder in
-            # `models` noch in `source`.
+            # The effective prefill price per (model, node) including its origin
+            # (#288). Three states in one payload, because that is exactly what
+            # the cell must tell apart: two calibrated pairs (the tour, #291), one
+            # estimated (the estimator, p90 over 188 cold minutes — the
+            # 3 677-tok/s value from the issue), and pairs without any price
+            # (MarkItDown, Qwen3.5-9B) — they carry no entry, neither in
+            # `models` nor in `source`.
             "load_keys": {
                 "pp": {"calibrated": False, "rates": None},
                 "tg": {"calibrated": False, "rates": None},
@@ -374,12 +402,12 @@ def _healthz() -> dict:
                                                         "source": "estimated"}}},
                 },
             },
-            # Die warme Hälfte (#288): Median von prompt_eval_duration über die
-            # Minuten, deren Prompt überwiegend aus dem Prefix-Cache kam. Die
-            # Summen `cached`/`prompt` gehören zu denselben Minuten — sie sind
-            # die Zahl im Tooltip, keine zweite Auswahl. Qwen3.5-9B fehlt
-            # absichtlich: für das Paar gibt es keine warme Minute, und dann
-            # steht dort ein Strich mit Grund, keine erfundene Null.
+            # The warm half (#288): median of prompt_eval_duration over the
+            # minutes whose prompt mostly came from the prefix cache. The
+            # sums `cached`/`prompt` belong to the same minutes — they are
+            # the number in the tooltip, not a second selection. Qwen3.5-9B is
+            # missing on purpose: there is no warm minute for the pair, and then
+            # there is a dash with a reason, not an invented zero.
             "warm_pp": {
                 DEEPSEEK: {
                     "alpha": {"ttft_s": 0.803, "minutes": 71,
@@ -447,13 +475,13 @@ def _healthz() -> dict:
                                       "measured_at": 1_763_000_000.0}}),
         ],
         "models": [
-            # Die Stufe je Modell (#243): `level`, `resident` und `eligible` sind
-            # die drei Felder, die `/healthz` seit Schritt 1 trägt — abgeleitet
-            # über die ganze Flotte, nicht je Zeile. Die Zahlen hier sind die,
-            # die der Server zu diesen Zeilen liefern würde: DeepSeek liegt auf
-            # beiden Knoten (`redundant`, kein Lock), GLM kann nur M5 tragen
-            # (`cold`), und MarkItDown sowie das 9B sind `dispatch: false` auf
-            # jedem Knoten — `eligible: 0`, also keine Stufe und keine Glyphe.
+            # The tier per model (#243): `level`, `resident` and `eligible` are
+            # the three fields that `/healthz` has carried since step 1 — derived
+            # over the whole fleet, not per row. The numbers here are the ones
+            # the server would deliver for these rows: DeepSeek sits on
+            # both nodes (`redundant`, no lock), GLM can only run on M5
+            # (`cold`), and MarkItDown as well as the 9B are `dispatch: false` on
+            # every node — `eligible: 0`, so no tier and no glyph.
             {"id": DEEPSEEK, "lock": False, "lock_reason": None,
              "level": "redundant", "resident": 2, "eligible": 2, "hosts": [
                 {"host": "beta", "available": True, "loaded": True,
@@ -540,8 +568,8 @@ def _config() -> dict:
     return {
         "source": "config.yaml", "listen": "0.0.0.0:8010", "log_level": "INFO",
         "log_file": "/tmp/ripple.log",
-        # Der Satz zu jeder Zeile kommt seit #139 mit dem Schema (#144 zeigt ihn
-        # aus dem Katalog, dies ist der Rückfall).
+        # The sentence for each row has come with the schema since #139 (#144 shows it
+        # from the catalog, this is the fallback).
         "help": dict(FIELD_HELP),
         "placement": {"binding_strategy": "thread", "balance_abs_threshold": 1,
                       "balance_rel_threshold": 0.25, "thread_decay_seconds": 900,
@@ -995,8 +1023,8 @@ def _card(fleet: str, name: str) -> str:
 
 # -- the shell --------------------------------------------------------------
 def test_the_shell_links_the_two_static_assets(page):
-    """Beide Dateien tragen `?v=<mtime>` — ohne das holt ein normales Neuladen
-    die geänderte Datei nicht zwingend (siehe `_asset_version()`)."""
+    """Both files carry `?v=<mtime>` — without it a normal reload does not
+    reliably fetch the changed file (see `_asset_version()`)."""
     css_link = re.search(r'<link rel="stylesheet" href="/static/dashboard\.css\?v=([^"]+)">', page)
     js_src = re.search(r'<script src="/static/dashboard\.js\?v=([^"]+)">', page)
     assert css_link and js_src, page[-300:]
@@ -1296,38 +1324,38 @@ def test_the_bar_is_driven_by_the_page_and_not_by_a_stored_choice(js):
     assert "ripple_tab" not in js
 
 
-# ── Admin-Modus im Masthead (issue #130) ────────────────────────────────────
-# Der Admin-Zustand war eine unsichtbare Tatsache in `sessionStorage`: nur die
-# Betreiberblöcke wussten davon, die Seite sagte es nirgends. Der Chip im Kopf
-# sagt ihn jetzt — aber erst nach einem 200 von `GET /admin/models`. Die
-# Reihenfolge ist der Punkt: `checking` ist die Anzeige *während* der Anfrage,
-# und ein 401 schreibt nichts. Gemessen wird der Weg durch die echten
-# Funktionen (`tests/dashboard_dom_stub.js`), nicht am Bild: die drei Zustände,
-# was nach 200 und nach 401 im Speicher steht, der Abmeldeweg, der Schlüssel im
-# Header statt in der URL, und das Markup, das ids statt Wörter trägt.
+# ── Admin mode in the masthead (issue #130) ─────────────────────────────────
+# The admin state was an invisible fact in `sessionStorage`: only the
+# operator blocks knew about it, the page said it nowhere. The chip in the head
+# says it now — but only after a 200 from `GET /admin/models`. The
+# order is the point: `checking` is the display *during* the request,
+# and a 401 writes nothing. The path is measured through the real
+# functions (`tests/dashboard_dom_stub.js`), not on the image: the three states,
+# what is in storage after 200 and after 401, the sign-out path, the key in the
+# header instead of in the URL, and the markup that carries ids instead of words.
 
 ADMIN_IDS = ("admin.readonly", "admin.admin", "admin.enter", "admin.checking",
              "admin.tip", "admin.tip_admin", "admin.rejected", "admin.signout")
 
 
 def test_the_masthead_carries_a_chip_with_three_states(rendered):
-    """`readonly`, `checking`, `admin` — und der Unterschied ist nicht nur Farbe.
+    """`readonly`, `checking`, `admin` — and the difference is not just colour.
 
-    Der Chip ist die Antwort auf „ist dieser Tab Admin?\", die es vor #130 nicht
-    gab. Alle drei Zustände werden gemessen: der Ausgangszustand, der Zustand
-    *während* der Anfrage (aus dem Stub, weil er nur dort existiert) und der
-    Zustand danach.
+    The chip is the answer to "is this tab admin?", which did not exist before
+    #130. All three states are measured: the initial state, the state
+    *during* the request (from the stub, because it only exists there) and the
+    state afterwards.
     """
     admin = rendered["admin"]
     assert admin["readonly"]["state"] == "readonly"
     assert admin["readonly"]["attr"] == "readonly"
     assert admin["readonly"]["word"] == "read-only"
-    assert admin["readonly"]["ask_open"] is False      # kein Feld ohne Klick
-    assert admin["readonly"]["out_visible"] is False   # nichts abzumelden
-    # `checking` steht da, solange der Server antwortet — zweimal, für den
-    # abgelehnten und den angenommenen Schlüssel.
+    assert admin["readonly"]["ask_open"] is False      # no field without a click
+    assert admin["readonly"]["out_visible"] is False   # nothing to sign out
+    # `checking` is shown while the server answers — twice, for the
+    # rejected and the accepted key.
     assert admin["during"] == ["checking", "checking"]
-    # `admin` nach dem 200: geschlossener Bügel, Abmelden sichtbar, Feld zu.
+    # `admin` after the 200: closed padlock, sign-out visible, field shut.
     assert admin["accepted"]["state"] == "admin"
     assert admin["accepted"]["attr"] == "admin"
     assert admin["accepted"]["word"] == "admin"
@@ -1336,35 +1364,35 @@ def test_the_masthead_carries_a_chip_with_three_states(rendered):
 
 
 def test_the_chip_opens_one_password_field_and_escape_closes_it(rendered, page):
-    """Ein Klick, ein Feld. Escape schliesst ohne zu schreiben — weder in den
-    Speicher noch zurück ins DOM (ein getippter Schlüssel bleibt nicht stehen)."""
+    """One click, one field. Escape closes without writing — neither to
+    storage nor back to the DOM (a typed key does not stay)."""
     admin = rendered["admin"]
     assert admin["opened"]["ask_open"] is True
-    assert admin["opened"]["expanded"] == "true"       # `aria-expanded` sagt es
+    assert admin["opened"]["expanded"] == "true"       # `aria-expanded` says so
     assert admin["escaped"]["ask_open"] is False
     assert admin["escaped"]["expanded"] == "false"
     assert admin["escaped_field"] == ""
     assert admin["escaped_storage"] is None
-    # Das Passwortfeld des Chips, ohne Autovervollständigung. Seit #161 gibt es
-    # ein zweites auf der Seite (`nodeApiKey`, der Schlüssel des Knotens selbst)
-    # — zwei maskierte Felder, beide ohne Autovervollständigung, und der Chip
-    # bleibt der einzige im Kopf.
+    # The chip's password field, without autocomplete. Since #161 there is
+    # a second one on the page (`nodeApiKey`, the node's own key)
+    # — two masked fields, both without autocomplete, and the chip
+    # stays the only one in the head.
     assert page.count('type="password"') == 2
     assert 'id="adminKey" type="password" autocomplete="off"' in page
     assert 'id="nodeApiKey" type="password" autocomplete="off"' in page
-    # Kein Formular im Chip: Enter schickt, ohne die Seite zu verlassen. (Das
-    # Knoten-Formular hat sein eigenes `onsubmit="return false"`; hier geht es
-    # nur um den Kopf.)
+    # No form in the chip: Enter submits without leaving the page. (The
+    # node form has its own `onsubmit="return false"`; here it is
+    # only about the head.)
     block = page[page.index('id="adminMode"'):page.index('id="langSel"')]
     assert "<form" not in block and "onsubmit" not in block
 
 
 def test_a_valid_key_is_stored_only_after_a_200(rendered, en):
-    """Die Verifikation kommt vor der Anzeige: erst das 200, dann der Speicher.
+    """Verification comes before display: first the 200, then storage.
 
-    Der Schlüssel geht als Bearer-Header hinaus und in keinen anderen Kanal —
-    nicht in die URL, nicht ins Markup. Danach sind die keyed-Blöcke ohne Reload
-    neu gezeichnet, also bedienbar.
+    The key goes out as a bearer header and into no other channel —
+    not into the URL, not into the markup. Afterwards the keyed blocks are
+    redrawn without a reload, so they are operable.
     """
     admin = rendered["admin"]
     assert admin["accepted_return"] is True
@@ -1372,22 +1400,22 @@ def test_a_valid_key_is_stored_only_after_a_200(rendered, en):
     assert admin["accepted_storage"] == "right-key"
     auth = admin["accepted_header"]["Authorization"]
     assert auth.split()[0].lower() == "bearer" and auth.endswith(" right-key")
-    # Die Felder von 6.5 sind mit dem Schlüssel an, ohne Schlüssel aus.
+    # The fields of 6.5 are on with the key, off without the key.
     assert admin["lock_with_key"] > 0
     assert admin["disabled_with_key"] == 0
-    # Kein Klartext im DOM und keine Navigation.
+    # No plaintext in the DOM and no navigation.
     assert admin["key_in_dom"] == []
     assert admin["location_reads"] == 0
 
 
 def test_the_key_is_written_in_one_place_and_only_after_the_check(js):
-    """Der einzige Schreibweg liegt hinter der Prüfung.
+    """The only write path sits behind the check.
 
-    Ein `setItem` im ganzen Skript, und es steht hinter dem `GET /admin/models`
-    desselben Blocks: die Reihenfolge ist damit nicht nur eine Zusage der
-    Beschreibung, sondern eine Eigenschaft des Quelltexts. Der Name im
-    `sessionStorage` steht als Konstante neben dem Lesen — zwei Schreibweisen
-    desselben Schlüssels wären der Fehler, den sie verhindert.
+    One `setItem` in the whole script, and it sits behind the `GET /admin/models`
+    of the same block: the order is thus not just a promise of the
+    description, but a property of the source. The name in
+    `sessionStorage` sits as a constant next to the read — two spellings
+    of the same key would be the bug it prevents.
     """
     assert js.count("sessionStorage.setItem(") == 1
     assert "const ADMIN_STORE = 'ripple_admin'" in js
@@ -1397,10 +1425,10 @@ def test_the_key_is_written_in_one_place_and_only_after_the_check(js):
 
 
 def test_a_rejected_key_is_not_stored_and_the_field_says_so(rendered, en):
-    """401: der Chip bleibt `readonly`, das Feld bleibt offen, der Satz steht da.
+    """401: the chip stays `readonly`, the field stays open, the sentence is there.
 
-    Der falsche Schlüssel landet nicht in `sessionStorage` — das ist die eine
-    Zusage, die den ganzen Chip trägt.
+    The wrong key does not land in `sessionStorage` — that is the one
+    promise the whole chip rests on.
     """
     admin = rendered["admin"]
     assert admin["rejected_return"] is False
@@ -1413,16 +1441,16 @@ def test_a_rejected_key_is_not_stored_and_the_field_says_so(rendered, en):
 
 
 def test_signing_out_clears_the_key_and_makes_the_panels_inert(rendered):
-    """Abmelden nimmt beides zurück: den Speicher und die Anzeige. Ein Schlüssel,
-    der schon im Tab lag (von `/keys`), wird beim Start geprüft — was nicht mit
-    200 antwortet, wird gelöscht statt behauptet."""
+    """Signing out takes both back: storage and display. A key
+    that already sat in the tab (from `/keys`) is checked at boot — whatever does not
+    answer with 200 is deleted instead of claimed."""
     admin = rendered["admin"]
     assert admin["signout_return"] == "readonly"
     assert admin["signed_out_storage"] is None
     assert admin["signed_out"]["state"] == "readonly"
     assert admin["signed_out"]["out_visible"] is False
     assert admin["disabled_without_key"] > 0
-    # Der Boot: ein toter Schlüssel fliegt raus, ein gültiger wird `admin`.
+    # Boot: a dead key is thrown out, a valid one becomes `admin`.
     assert admin["boot_stale_chip"] == "readonly"
     assert admin["boot_stale_storage"] is None
     assert admin["boot_good_chip"] == "admin"
@@ -1430,8 +1458,8 @@ def test_signing_out_clears_the_key_and_makes_the_panels_inert(rendered):
 
 
 def test_the_chip_speaks_the_catalogs_words(rendered, en):
-    """Kein Wort im Skript: die drei Zustände und beide Tooltips kommen aus dem
-    Katalog, und ein Sprachwechsel tauscht sie ohne Reload."""
+    """No word in the script: the three states and both tooltips come from the
+    catalog, and a language switch swaps them without a reload."""
     de = _de()
     admin = rendered["admin"]
     assert admin["readonly"]["word_id"] == "admin.readonly"
@@ -1440,15 +1468,15 @@ def test_the_chip_speaks_the_catalogs_words(rendered, en):
     assert admin["accepted"]["tip"] in (en["admin.tip_admin"], de["admin.tip_admin"])
     assert admin["admin_other_lang"]["tip"] != admin["accepted"]["tip"]
     assert admin["readonly_turkish"]["word"] == "salt okunur"
-    # Die Quelle steht im Tooltip: sessionStorage, nur dieser Tab.
+    # The source is in the tooltip: sessionStorage, this tab only.
     for cat in (en, de):
         assert "sessionStorage" in cat["admin.tip"]
         assert "sessionStorage" in cat["admin.tip_admin"]
 
 
 def test_the_chip_markup_carries_ids_instead_of_words(page, css, en):
-    """Die Shell trägt ids, die Kataloge die Wörter — und die zwei Bügel sind
-    zwei Formen, nicht zwei Farben (das hält in Graustufen)."""
+    """The shell carries ids, the catalogs the words — and the two padlocks are
+    two shapes, not two colours (that holds in greyscale)."""
     for msg_id in ADMIN_IDS:
         assert msg_id in en, msg_id
     assert 'data-i18n="admin.readonly"' in page
@@ -1456,12 +1484,12 @@ def test_the_chip_markup_carries_ids_instead_of_words(page, css, en):
     assert 'data-i18n="admin.signout"' in page
     assert en["admin.signout"] not in page
     assert en["admin.readonly"] not in page
-    # Drei Zustände, drei Regeln; der offene Bügel sitzt anders als der zu.
+    # Three states, three rules; the open padlock sits differently from the closed one.
     assert '.adminchip[data-state="admin"]' in css
     assert '.adminchip[data-state="checking"]' in css
     assert '.adminchip[data-state="readonly"] .lock::before{left:4px}' in css
     assert "--accent" in _rule(css, '.adminchip[data-state="admin"]')
-    # Kein localStorage: der Schlüssel gehört diesem Tab, nicht dem Browser.
+    # No localStorage: the key belongs to this tab, not to the browser.
     assert "localStorage" not in _rule(css, ".adminmode")
 
 
@@ -1538,8 +1566,12 @@ def test_the_distribution_blocks_stand_side_by_side(css):
     assert "auto-fit" in grid and "minmax(470px,1fr)" in grid
     assert "width:100%" in grid
     assert "max-content" not in grid          # that was the 38 px
-    # the hairline between blocks is the gap, so it also works in a second row
-    assert "gap:1px" in grid and "background:var(--line)" in grid
+    # the hairline between blocks is the gap, drawn by the blocks themselves
+    # (#345): the container is the dark panel surface, so an empty cell no
+    # longer shows a grey field; the 1 px shadow fills the 1 px gap
+    assert "gap:1px" in grid and "background:var(--surface)" in grid
+    assert "background:var(--line)" not in grid
+    assert "#dist > .dist-block,#dist > .dist-fleet{box-shadow:0 0 0 1px var(--line)}" in css
     # one block keeps the narrow cap; the empty notice keeps the row
     assert "max-width:660px" in _rule(
         css, "#dist > .dist-block:only-child:not(.dist-solo)")
@@ -1582,9 +1614,12 @@ def test_the_comparison_is_one_group_and_the_context_steps_back(two_models, css)
     75 : 25 slots.
 
     The triple is one element (`.dc-group`, `display:contents` — the grid keeps
-    its eight tracks), the band and its bracket carry no text and no new
-    catalog id; the context heads and values take the dimmed step. The
-    assertions are markup and CSS, not pixels: a headless test has no layout.
+    its eight tracks) and the context heads and values take the dimmed step.
+    #344 removed the grey comparison band and its bracket (#277) — next to the
+    neutral now band they read as a second "now" — and gave the triple itself
+    the neutral now band (`now l` / `now` / `now r`), because they are
+    now-values. The assertions are markup and CSS, not pixels: a headless test
+    has no layout.
     """
     dist = two_models["parts"]["dist"]
     blocks = _dist_blocks(dist)
@@ -1596,27 +1631,46 @@ def test_the_comparison_is_one_group_and_the_context_steps_back(two_models, css)
         assert cols.count('<span class="dc-group">') == 1, key
         group = re.search(r'<span class="dc-group">(.*?)</span>\s*$', cols, re.S)
         assert group, key
-        assert group[1].count('class="dc num bal"') == 3, key
+        # #344: Ziel = left edge, Ist = no edge, Abweichung = right edge
+        assert group[1].count('class="dc num bal now l"') == 1, key
+        assert group[1].count('class="dc num bal now"') == 1, key
+        assert group[1].count('class="dc num bal now r"') == 1, key
         assert "ctx" not in group[1], key
-        # exactly the three context heads carry the dimmed class
-        assert len(re.findall(r'<span class="dc[^"]*\bctx\b[^"]*"', cols)) == 3, key
-        assert cols.count('<span class="dc-band" aria-hidden="true">') == 1, key
-        # … and the value row splits the same way: context dimmed, triple not
+        # exactly the three context heads carry the dimmed class (the fleet
+        # has four: `tok/s now`, `÷ n now`, `⌀ tok/s`, requests — #343)
+        assert len(re.findall(r'<span class="dc[^"]*\bctx\b[^"]*"', cols)) == (
+            4 if key == "__fleet" else 3), key
+        # #344: the comparison band and its bracket are gone
+        assert "dc-band" not in cols, key
+        # #336: the requests head carries `dreq` so the phone tier can drop it
+        assert cols.count('class="dc num tip dreq ctx"') == 1, key
+        # … and the value row splits the same way: context dimmed, triple not.
+        # #343: the context is `tok/s now`, `÷ n now` (fleet only), `⌀ tok/s`
+        # and the period's requests — the `now` cells carry the neutral band.
+        # #344: the triple carries the same neutral band.
         row = block.split('<div class="dist-row')[1].split("</div>")[0]
-        assert row.count('class="dval num tip drate ctx"') == 2, key
         assert row.count('class="dval num tip dreq ctx"') == 1, key
-        assert row.count('class="dval bal"') == 3, key
+        assert row.count('class="dval num tip dper ctx"') == 1, key
+        if key == "__fleet":
+            assert row.count('class="dval num tip drate ctx now l"') == 1, key
+            assert row.count('class="dval num tip drate ctx now r"') == 1, key
+        else:
+            assert row.count('class="dval num tip drate ctx now both"') == 1, key
+        assert row.count('class="dval bal now l"') == 1, key
+        assert row.count('class="dval bal now"') == 1, key
+        assert row.count('class="dval bal now r"') == 1, key
         assert "dval plain" not in row, key      # `Ziel` is no longer the odd one out
     # the head steps below 600 and into `--fg-3`; the value follows
     ctx = _rule(css, ".dist-cols .dc.ctx b")
     assert "font-weight:500" in ctx and "color:var(--fg-3)" in ctx
     assert "color:var(--fg-3)" in _rule(css, ".dval.ctx")
     assert "color:var(--fg)" in _rule(css, ".dval.bal")
-    # the band is absolutely placed, so no track moves — and its width is the
-    # three comparison tracks plus the two gaps between them
-    band = _rule(css, ".dc-band")
-    assert "position:absolute" in band and "pointer-events:none" in band
-    assert "width:calc(71px + 89px + 95px + 2*var(--s2))" in band
+    # #344: the band and its bracket are gone from the sheet as well; the
+    # triple is carried by the neutral now band instead
+    assert ".dc-band" not in css
+    assert "width:calc(71px + 89px + 95px)" not in css
+    assert ".dist-cols .dc.now{background:var(--now-bg)}" in css
+    assert ".dist-row .now{align-self:stretch" in css
     assert "position:relative" in _rule(css, ".dist-cols")
     # #276 is not undone: the heads still wrap inside their own track
     assert "overflow-wrap:anywhere" in _rule(css, ".dist-cols .dc")
@@ -1659,13 +1713,55 @@ def _panel_html(page: str, name: str) -> str:
 def test_the_load_block_follows_the_distribution_over_the_full_width(page):
     """`2.1` starts directly under `2` and nothing shares its row: the old
     two-column `.split` put it in the second grid row, and the shorter of the
-    two columns above left an empty cell — the tooth."""
+    two columns above left an empty cell — the tooth.
+
+    #344: the §2 section itself is the sticky wrapper; 2.1 is a nested section
+    inside it (the wrapper has to end after 2.1 for the period bar to stay
+    sticky over both).
+    """
     fleet = _panel_html(page, "fleet")
     assert 'class="split"' not in fleet and 'class="wide"' not in fleet
     assert fleet.index('data-i18n="sec.dist"') < fleet.index('data-i18n="sec.load"')
-    # three sections, one per number: 1, 2, 2.1 — no wrapper between them
-    assert fleet.count("<section>") == 3
-    assert fleet.count("</section>") == 4     # the three children and the panel
+    # two plain sections (1 and 2.1) plus the §2 section that is the wrapper
+    assert fleet.count("<section>") == 2
+    assert fleet.count('<section class="dist-period-wrap">') == 1
+    assert fleet.count("</section>") == 4     # 1, 2.1, wrapper and the panel
+
+
+def _section_end(markup: str, start: int) -> int:
+    """Index just past the `</section>` that closes the section opening at
+    `start` (nested `<section>` tags counted)."""
+    depth = 0
+    for m in re.finditer(r'<section\b[^>]*>|</section>', markup[start:]):
+        depth += 1 if m.group(0).startswith("<section") else -1
+        if depth == 0:
+            return start + m.end()
+    raise AssertionError("unclosed section at %d" % start)
+
+
+def test_the_period_bar_sits_under_the_second_heading_and_inside_its_section(page):
+    """#344: the period bar belongs to §2 — it stands under the §2 `.block-head`,
+    before `#dist`, and the wrapper (the §2 section) still contains 2.1, so
+    the sticky box ends only after 2.1."""
+    fleet = _panel_html(page, "fleet")
+    wrap = fleet.index('<section class="dist-period-wrap">')
+    head2 = fleet.index('<span class="idx">2</span>')
+    bar = fleet.index('id="periodBar"')
+    dist = fleet.index('id="dist"')
+    assert wrap < head2 < bar < dist
+    # nothing between the bar and #dist, and the bar follows §2's block-head
+    assert "block-head" not in fleet[bar:dist]
+    head = fleet.rindex('<div class="block-head">', 0, bar)
+    assert head < head2 < bar
+    assert 'data-i18n="sec.dist"' in fleet[head:bar]
+    assert 'data-i18n="sec.fleet"' not in fleet[head:bar]
+    assert 'data-i18n="sec.load"' not in fleet[head:bar]
+    # the wrapper contains 2.1: its heading and #load come after #dist but
+    # before the wrapper closes
+    end = _section_end(fleet, wrap)
+    load = fleet.index('id="load"')
+    load_head = fleet.index('<span class="idx">2.1</span>')
+    assert dist < load_head < load < end
 
 
 def test_the_threads_tab_shows_the_registry_without_a_window_of_its_own(page, css):
@@ -2235,7 +2331,7 @@ def test_the_stripe_hangs_on_the_node_id_not_on_the_position(tmp_path):
         {s["host"] for s in _stripes(forward["parts"]["dist"])}
 
 
-# -- Die Maschine (issue hw-card) ----------------------------------------------
+# -- The machine (issue hw-card) ----------------------------------------------
 def test_the_fleet_card_shows_the_machine_the_node_runs_on(rendered, en):
     """Chip and variant, GPU cores, memory and the load rate the node measured.
 
@@ -2456,16 +2552,16 @@ def test_the_page_never_asks_for_an_id_the_catalog_lacks(rendered):
     assert _unknown_ids(rendered) == []
 
 
-# Seit #134 tragen die Zellen von 6.5 und des Verlaufs ein `data-label`: unter
-# 700 px ist die Zeile ein Block, und der Bezeichner muss dann am Wert stehen.
-# Die Modelltabelle trägt es seit #135 aus demselben Grund. Der Wert ist
-# übersetzt (dieselben Wörter wie die Spaltenköpfe). `skeleton()` im Stub
-# streicht die übersetzbaren Attribute `title`, `data-tip`, `aria-label`,
-# `placeholder` und `value` — `data-label` kennt es nicht, und das Stub gehört
-# nicht zu diesem Issue. Die Form dieser drei Blöcke unterscheidet sich zwischen
-# den Sprachen deshalb in genau diesem Attributwert; der Aufbau ist gleich, und
-# das prüfen die Tabellentests (fünf Zellen je 6.5-Zeile, acht im Verlauf, acht
-# in der Modelltabelle).
+# Since #134 the cells of 6.5 and of the history carry a `data-label`: below
+# 700 px the row is a block, and the label must then sit at the value.
+# The model table carries it since #135 for the same reason. The value is
+# translated (the same words as the column heads). `skeleton()` in the stub
+# strips the translatable attributes `title`, `data-tip`, `aria-label`,
+# `placeholder` and `value` — it does not know `data-label`, and the stub does
+# not belong to this issue. The shape of these three blocks therefore differs
+# between the languages in exactly this attribute value; the structure is the same, and
+# that is what the table tests check (five cells per 6.5 row, eight in the history, eight
+# in the model table).
 LANG_SHAPE_LABELS = ["log", "models", "params"]
 
 
@@ -2570,7 +2666,7 @@ def test_the_level_glyph_takes_the_down_red_for_no_copy(css):
     for level in ("resilient", "redundant", "single", "pinned"):
         assert "color:var(--ok-bright)" in _rule(css, '.lvl[data-level="%s"]' % level), level
     base = _rule(css, ".lvl")
-    assert "color:var(--fg-2)" in base          # kein Level: keine Aussage
+    assert "color:var(--fg-2)" in base          # no level: no statement
     assert "var(--surface-3)" not in base
     # the boxed chip of #19 is not coming back
     assert ".badge{" not in css
@@ -2759,14 +2855,14 @@ def test_a_row_without_the_new_fields_renders_as_today(rendered):
     assert ">?</span>" not in cell
 
 
-# -- der Prefill-Preis und die warme Latenz je (Modell, Knoten) — #288 -------
-# Die Zelle trägt zwei Aussagen in zwei Einheiten: was ein **kalter** Prefill
-# dieses Paares kostet (tok/s, mit seiner Herkunft) und wie lange derselbe
-# Prompt **warm** bis zum ersten Token braucht (Sekunden). Eine Rate aus einer
-# warmen Minute gibt es nicht: 4 540 Token in 0,11 s sind 41 000 tok/s, die zwei
-# nicht gecachten Token darin 18 tok/s — beides Overhead, nicht Kapazität.
+# -- the prefill price and the warm latency per (model, node) — #288 ---------
+# The cell carries two statements in two units: what a **cold** prefill
+# of this pair costs (tok/s, with its origin) and how long the same
+# prompt takes **warm** to the first token (seconds). A rate from a
+# warm minute does not exist: 4 540 tokens in 0,11 s are 41 000 tok/s, the two
+# uncached tokens in it 18 tok/s — both overhead, not capacity.
 def _pp_lines(markup: str, model: str, host: str) -> list[tuple[str, str]]:
-    """Die zwei Zeilen der Prefill-Zelle: `(tooltip, text)`, in Reihenfolge."""
+    """The two lines of the prefill cell: `(tooltip, text)`, in order."""
     row = _row_markup(markup, model, host)
     found = re.search(r'<td class="num dpp"[^>]*>(.*?)</td>', row, re.S)
     assert found, "no prefill cell in the row %s|%s" % (model, host)
@@ -2776,26 +2872,26 @@ def _pp_lines(markup: str, model: str, host: str) -> list[tuple[str, str]]:
 
 
 def test_a_calibrated_pair_shows_its_rate_and_says_kalibriert(rendered):
-    """Der Preis steht da, und **ohne Hover** steht daneben, woher er kommt.
+    """The price is there, and **without hover** next to it stands where it comes from.
 
-    Die zwei kalibrierten Paare der Tour (#291): DeepSeek 4 543,23 tok/s auf M5
-    und 1 089,43 auf M3. `kalibriert` ist eine andere Behauptung als `gemessen`
-    — eine 16k-Messung gegen einen p90 über whatever Minuten der Verkehr
-    hergab —, deshalb trägt die Zelle das Wort und nicht nur die Zahl.
+    The two calibrated pairs of the tour (#291): DeepSeek 4 543,23 tok/s on M5
+    and 1 089,43 on M3. `kalibriert` is a different claim than `gemessen`
+    — a 16k measurement against a p90 over whatever minutes the traffic
+    gave —, which is why the cell carries the word and not just the number.
     """
     for host, rate in (("alpha", "4,543"), ("beta", "1,089")):
         lines = _pp_lines(rendered["parts"]["models"], DEEPSEEK, host)
         assert lines[0][1] == _en()["models.pp_calibrated"].replace("{v}", rate), lines
-        # der kalte Preis und die warme Latenz, in dieser Reihenfolge
+        # the cold price and the warm latency, in this order
         assert lines[1][1].startswith("TTFT warm ")
 
 
 def test_an_estimated_pair_is_measured_and_names_its_minutes(rendered):
-    """`estimated` heißt `gemessen`, und der Tooltip nennt die Minuten.
+    """`estimated` means `gemessen`, and the tooltip names the minutes.
 
-    GLM-5.2-oQ4 auf M5: 3 677 tok/s aus 188 kalten Minuten — genau der kalte
-    Wert des Issues. Eine Zahl ohne ihre Probenzahl wäre die Behauptung, der
-    p90 ruhe auf dem ganzen Tag.
+    GLM-5.2-oQ4 on M5: 3 677 tok/s from 188 cold minutes — exactly the cold
+    value of the issue. A number without its sample count would be the claim that
+    the p90 rests on the whole day.
     """
     lines = _pp_lines(rendered["parts"]["models"], "GLM-5.2-oQ4", "alpha")
     assert lines[0][1] == _en()["models.pp_measured"].replace("{v}", "3,677"), lines
@@ -2804,11 +2900,11 @@ def test_an_estimated_pair_is_measured_and_names_its_minutes(rendered):
 
 
 def test_a_pair_without_a_price_shows_a_dash_and_the_reason(rendered):
-    """Kein Preis ist nicht `0` und nicht leer, sondern `—` mit Grund.
+    """No price is not `0` and not empty, but `—` with a reason.
 
-    Qwen3.5-9B auf M3 hat weder eine Kalibrierung noch einen Schätzer-Wert: der
-    Grund ist `no_sample` — keine kalte Minute im Fenster. MarkItDown (ein
-    oMLX-Werkzeug) hat gar keinen Preis.
+    Qwen3.5-9B on M3 has neither a calibration nor an estimator value: the
+    reason is `no_sample` — no cold minute in the window. MarkItDown (an
+    oMLX tool) has no price at all.
     """
     for model, host in (("Qwen3.5-9B-oQ4e-mtp", "beta"), ("MarkItDown", "alpha")):
         lines = _pp_lines(rendered["parts"]["models"], model, host)
@@ -2817,13 +2913,13 @@ def test_a_pair_without_a_price_shows_a_dash_and_the_reason(rendered):
 
 
 def test_a_hand_set_price_shows_its_number_and_says_gesetzt(tmp_path):
-    """`source: operator` ist keine Messung — steht aber als Zahl da, mit Wort.
+    """`source: operator` is not a measurement — but stands there as a number, with word.
 
-    Der Betreiber kann einen Preis von Hand setzen (oder er kommt aus
-    `config.yaml`); der ist konfiguriert, nicht effektiv gemessen. Bis #293
-    stand dafür `—` in der Zelle — dasselbe Zeichen wie „es gibt keinen Preis",
-    während der eigene Tooltip die Zahl nannte. Vier Herkünfte, vier Wörter:
-    `gesetzt` ist die vierte, und sie braucht keinen Hover.
+    The operator can set a price by hand (or it comes from
+    `config.yaml`); that one is configured, not actually measured. Until #293
+    `—` stood in the cell for it — the same sign as "there is no price\",
+    while its own tooltip named the number. Four origins, four words:
+    `gesetzt` is the fourth, and it needs no hover.
     """
     data = _stub_fixture()
     keys = data["healthz"]["threads"]["load_keys"]
@@ -2833,30 +2929,30 @@ def test_a_hand_set_price_shows_its_number_and_says_gesetzt(tmp_path):
     lines = _pp_lines(run["parts"]["models"], "GLM-5.2-oQ4", "alpha")
     assert lines[0][1] == _en()["models.pp_operator"].replace("{v}", "4,000"), lines
     assert lines[0][1] != "—"
-    # der Tooltip bleibt der des Betreibers: die Zahl und ihre Herkunft
+    # the tooltip stays the operator's: the number and its origin
     assert "4,000" in lines[0][0] and "operator" in lines[0][0]
 
 
-# -- die Breite der Preis-Zelle (#293) ---------------------------------------
-# Die Spalte ist 186 px fest (#288) und `#models th,#models td` polstert 8 px je
-# Seite: der Inhalt der Zelle ist 170 px. Der DOM-Stub hat keinen Layout-Motor,
-# deshalb wird die Zeile gemessen wie in #77/#145 — die Textbreite aus dem
-# Katalog, mal der Breite eines Zeichens der 12-px-Systemschrift.
+# -- the width of the price cell (#293) -------------------------------------
+# The column is fixed at 186 px (#288) and `#models th,#models td` pads 8 px per
+# side: the content of the cell is 170 px. The DOM stub has no layout engine,
+# so the line is measured as in #77/#145 — the text width from the
+# catalog, times the width of one character of the 12-px system font.
 #
-# Am 14.12.2026 im Browser nachgemessen (Chromium, 1440 px, `table-layout:fixed`,
-# das gerenderte Markup dieser Fixture in beiden Sprachen):
+# Measured in the browser on 14.12.2026 (Chromium, 1440 px, `table-layout:fixed`,
+# the rendered markup of this fixture in both languages):
 #   `PP 4.543 tok/s · kalibriert` 153,6 px   `PP 4,543 tok/s · calibrated` 160,8 px
 #   `PP 4.000 tok/s · gesetzt`    146,0 px   `PP 4,000 tok/s · set`        119,2 px
-# Zelle 186 / 186 und Zeile 170 / 170 (`scrollWidth` gegen `clientWidth`) in
-# jeder der sechs Preis-Zellen beider Läufe: kein Umbruch, keine zweite Zeile,
-# die Spalte bleibt bei 186 px. Die neue Zeile ist in beiden Sprachen kürzer als
-# `kalibriert`, sie verschiebt also keine Spalte.
-PP_CELL_CONTENT = 170          # 186 px Spalte minus 2 × 8 px Polsterung
-PP_CHAR_PX = 5.96              # 12 px System-UI: 160,8 px / 27 Zeichen (en, #293)
+# Cell 186 / 186 and row 170 / 170 (`scrollWidth` against `clientWidth`) in
+# each of the six price cells of both runs: no wrap, no second line,
+# the column stays at 186 px. The new line is shorter in both languages than
+# `kalibriert`, so it does not shift any column.
+PP_CELL_CONTENT = 170          # 186 px column minus 2 × 8 px padding
+PP_CHAR_PX = 5.96              # 12 px system UI: 160,8 px / 27 characters (en, #293)
 
 
 def _pp_price_texts(markup: str) -> list[str]:
-    """Die erste Zeile jeder Preis-Zelle — die Zeile, die den Preis trägt."""
+    """The first line of each price cell — the line that carries the price."""
     out = []
     for cell in re.findall(r'<td class="num dpp"[^>]*>(.*?)</td>', markup, re.S):
         found = re.search(r'<span class="tip pp-line"[^>]*>(.*?)</span>', cell, re.S)
@@ -2866,13 +2962,13 @@ def _pp_price_texts(markup: str) -> list[str]:
 
 
 def test_the_set_label_fits_the_price_column_without_a_second_line(tmp_path):
-    """`gesetzt` passt in die 170 px, die die Spalte hergibt — in de und in en.
+    """`gesetzt` fits into the 170 px the column gives — in de and in en.
 
-    Die Spalte trägt ihr Maß aus der breitesten Zeile, die sie je zeigt, und das
-    war `kalibriert`. Die vierte Herkunft ist kürzer, also darf die Spalte ihre
-    186 px behalten: gemessen wird jede Preiszeile der Tabelle, in beiden
-    Sprachen, damit die Zahl daneben mitzählt (4 000 hier, 4 543 dort). Und der
-    Strich steht nur noch, wo es wirklich keinen Preis gibt.
+    The column takes its measure from the widest line it ever shows, and that
+    was `kalibriert`. The fourth origin is shorter, so the column may keep its
+    186 px: every price line of the table is measured, in both
+    languages, so that the number next to it counts too (4 000 here, 4 543 there). And the
+    dash stands only where there really is no price.
     """
     data = _stub_fixture()
     keys = data["healthz"]["threads"]["load_keys"]
@@ -2886,12 +2982,12 @@ def test_the_set_label_fits_the_price_column_without_a_second_line(tmp_path):
         rate = "4.000" if lang == "de" else "4,000"
         operator = cat["models.pp_operator"].replace("{v}", rate)
         assert operator in texts, (lang, operator, texts)
-        # der Strich gehört zum Zustand `none`, nie neben eine Zahl
+        # the dash belongs to the state `none`, never next to a number
         assert all(t == "—" or "tok/s" in t for t in texts), (lang, texts)
-        # die breiteste Zeile der Zelle, gegen das, was die Spalte hergibt
+        # the widest line of the cell, against what the column gives
         widest = max(texts, key=len)
         assert len(widest) * PP_CHAR_PX <= PP_CELL_CONTENT, (lang, widest)
-        # und die neue Zeile ist nicht die breiteste: `kalibriert` bleibt es
+        # and the new line is not the widest: `kalibriert` stays it
         calib = [t for t in texts
                  if t.endswith(cat["models.pp_calibrated"].split("· ")[-1])]
         assert calib, (lang, texts)
@@ -2899,11 +2995,11 @@ def test_the_set_label_fits_the_price_column_without_a_second_line(tmp_path):
 
 
 def test_the_warm_latency_is_a_time_and_never_a_rate(rendered):
-    """`TTFT warm 0,80 s` — und in dieser Zelle steht kein `tok/s`.
+    """`TTFT warm 0,80 s` — and in this cell there is no `tok/s`.
 
-    Der Median aus 71 warmen Minuten auf M5, mit dem Anteil, den der Cache
-    gehalten hat, im Tooltip. Eine Rate aus derselben Minute wäre 41 000 tok/s;
-    die Seite darf sie nicht einmal errechnen können.
+    The median from 71 warm minutes on M5, with the share the cache
+    kept, in the tooltip. A rate from the same minute would be 41 000 tok/s;
+    the page must not even be able to compute it.
     """
     lines = _pp_lines(rendered["parts"]["models"], DEEPSEEK, "alpha")
     assert lines[1][1] == _en()["models.ttft_warm"].replace("{v}", "0.80"), lines
@@ -2913,10 +3009,10 @@ def test_the_warm_latency_is_a_time_and_never_a_rate(rendered):
 
 
 def test_a_pair_without_a_warm_minute_says_so_instead_of_zero(rendered):
-    """Keine warme Minute heißt `TTFT warm —` mit Grund, nicht `0,00 s`.
+    """No warm minute means `TTFT warm —` with reason, not `0,00 s`.
 
-    Qwen3.5-9B auf M3 wurde nie zweimal mit demselben Prefix gefragt; eine Null
-    läse sich als „sofort", und das ist das Gegenteil eines kalten ersten Turns.
+    Qwen3.5-9B on M3 was never asked twice with the same prefix; a zero
+    would read as "immediately\", and that is the opposite of a cold first turn.
     """
     lines = _pp_lines(rendered["parts"]["models"], "Qwen3.5-9B-oQ4e-mtp", "beta")
     assert lines[1][1] == _en()["models.ttft_none"], lines
@@ -2924,11 +3020,11 @@ def test_a_pair_without_a_warm_minute_says_so_instead_of_zero(rendered):
 
 
 def test_a_payload_without_the_two_blocks_keeps_the_column_and_says_why(tmp_path):
-    """Ein Server vor #288 trägt weder `load_keys` noch `warm_pp`.
+    """A server before #288 carries neither `load_keys` nor `warm_pp`.
 
-    Dann steht die Spalte trotzdem da und sagt `—` — eine verschwundene Spalte
-    sähe aus, als hätte das Paar keinen Preis, und ein geratener Wert wäre
-    schlimmer als der Strich.
+    Then the column stands there anyway and says `—` — a vanished column
+    would look as if the pair had no price, and a guessed value would be
+    worse than the dash.
     """
     data = _stub_fixture()
     data["healthz"]["threads"].pop("load_keys", None)
@@ -2939,16 +3035,18 @@ def test_a_payload_without_the_two_blocks_keeps_the_column_and_says_why(tmp_path
     for row in table.body:
         if len(row) < 9:
             continue
-        assert row[4]["text"].strip() == "—" + _en()["models.ttft_none"], row[4]
+        # #343: `tok/s` and the price stand after the three `now` columns — PP
+        # is the seventh cell now, not the fifth.
+        assert row[6]["text"].strip() == "—" + _en()["models.ttft_none"], row[6]
         assert row[4]["tip"], row[4]
 
 
 def test_the_calibrated_tooltip_names_the_size_the_tour_measures():
-    """Die 16 000 Token im Tooltip sind die Zahl der Tour, keine Erinnerung.
+    """The 16 000 tokens in the tooltip are the tour's number, not a memory.
 
-    `prefill_tour.TOUR_TOKENS` ist die Größe, bei der die Kalibrierung misst;
-    steht im Katalog eine andere, behauptet der Tooltip eine Messung, die es so
-    nicht gab.
+    `prefill_tour.TOUR_TOKENS` is the size at which the calibration measures;
+    if the catalog states another, the tooltip claims a measurement that never
+    happened like that.
     """
     from ripple.prefill_tour import TOUR_TOKENS
 
@@ -2957,9 +3055,9 @@ def test_the_calibrated_tooltip_names_the_size_the_tour_measures():
     assert "16 000" in _de()["models.pp_tip_calibrated"]
 
 
-# Die vier Paare, die die Tour am 14.12.2026 auf der Produktion gesetzt hat
-# (14 847–16 116 Prompt-Token, `cached_tokens = 0`). Sie sind die Abnahme des
-# Issues: der Betreiber hat sie gesetzt und konnte sie danach nirgends sehen.
+# The four pairs the tour set on production on 14.12.2026
+# (14 847–16 116 prompt tokens, `cached_tokens = 0`). They are the acceptance of the
+# issue: the operator set them and could see them nowhere afterwards.
 TODAY = {
     DEEPSEEK: {"alpha": 4543.23, "beta": 1089.43},
     "Qwen3.5-9B-oQ4e-mtp": {"alpha": 5835.26, "beta": 1379.43},
@@ -2967,10 +3065,10 @@ TODAY = {
 
 
 def _healthz_today() -> dict:
-    """`_healthz` mit den vier kalibrierten Paaren — und dem 9B auch auf M5.
+    """`_healthz` with the four calibrated pairs — and the 9B on M5 too.
 
-    Die Basis-Fixture bietet Qwen3.5-9B nur auf M3 an; für die Abnahme braucht
-    das vierte Paar eine Zeile, sonst prüft der Test drei von vier.
+    The base fixture offers Qwen3.5-9B only on M3; for the acceptance the
+    fourth pair needs a row, otherwise the test checks three of four.
     """
     h = json.loads(json.dumps(_healthz()))
     for m in h["models"]:
@@ -2994,10 +3092,10 @@ def today(tmp_path_factory) -> dict:
 
 
 def test_the_four_pairs_calibrated_today_are_on_the_page(today):
-    """Abnahme #288: jedes der vier Paare mit seinem Preis und `calibrated`.
+    """Acceptance #288: each of the four pairs with its price and `calibrated`.
 
-    Der Trenner folgt der Seite (Deutsch `4.543`, Englisch `4,543`), nicht der
-    dünnen Leertaste des Issues: eine Tabelle hat eine Gruppierungsregel.
+    The separator follows the page (German `4.543`, English `4,543`), not the
+    thin space of the issue: a table has a grouping rule.
     """
     for model, pairs in TODAY.items():
         for host, rate in pairs.items():
@@ -3007,12 +3105,12 @@ def test_the_four_pairs_calibrated_today_are_on_the_page(today):
 
 
 def test_no_pair_on_that_page_reads_a_rate_from_a_warm_minute(today):
-    """Die Regel des Issues, an der Abnahme-Fixture gemessen.
+    """The issue's rule, measured on the acceptance fixture.
 
-    Jede Prefill-Zelle ist `—`, `<Zahl> tok/s · <Herkunft>` oder `TTFT warm
-    <Zahl> s`. Eine dritte Form — ein tok/s aus einer warmen Minute — gibt es
-    nicht: 4 540 Token in 0,11 s wären 41 000 tok/s, und diese Zahl darf
-    nirgends stehen.
+    Every prefill cell is `—`, `<number> tok/s · <origin>` or `TTFT warm
+    <number> s`. A third form — a tok/s from a warm minute — does not
+    exist: 4 540 tokens in 0,11 s would be 41 000 tok/s, and that number must
+    stand nowhere.
     """
     markup = today["parts"]["models"]
     cells = re.findall(r'<td class="num dpp"[^>]*>(.*?)</td>', markup, re.S)
@@ -3030,11 +3128,11 @@ def test_no_pair_on_that_page_reads_a_rate_from_a_warm_minute(today):
 
 
 def test_the_node_level_rate_is_the_fallback_and_the_model_level_wins(tmp_path):
-    """Die Auflösung ist die des Routers: Modell schlägt Knoten.
+    """The resolution is the router's: model beats node.
 
-    Ein Paar ohne eigene Modellrate nimmt die des Knotens (dieselbe Kette wie
-    `cfg.load_key_rate`), und die Herkunft kommt aus derselben Ebene wie die
-    Zahl. Sonst behauptete eine Zahl die Quelle der anderen.
+    A pair without its own model rate takes the node's (the same chain as
+    `cfg.load_key_rate`), and the origin comes from the same level as the
+    number. Otherwise one number would claim the source of the other.
     """
     data = _stub_fixture()
     keys = data["healthz"]["threads"]["load_keys"]
@@ -3060,18 +3158,18 @@ def test_a_truncated_model_name_keeps_its_state_in_the_title(rendered):
     so the `title` has to carry the state — otherwise hovering a long name loses
     the one fact the glyph was there for.
 
-    Seit #243 ist dieser Zustand die Stufe des Modells (`models[].level`), nicht
-    mehr ein Prädikat der Ansicht: sie steht als Etikett im `title`, und wo der
-    Server keine Stufe liefert (`m = 0`: kein Knoten darf das Modell tragen),
-    erfindet der Titel keine.
+    Since #243 this state is the model's tier (`models[].level`), not
+    a predicate of the view any more: it stands as a label in the `title`, and where the
+    server delivers no tier (`m = 0`: no node may carry the model),
+    the title invents none.
     """
     cold = _model_cell_title(rendered["parts"]["models_expanded"], "GLM-5.2-oQ4",
                              "alpha")
     assert cold == "GLM-5.2-oQ4 · " + _msg("level.cold")
-    # zwei Kopien, in der Gruppe der geladenen Modelle
+    # two copies, in the group of loaded models
     assert _model_cell_title(rendered["parts"]["models"], DEEPSEEK,
                              "alpha") == DEEPSEEK + " · " + _msg("level.redundant")
-    # keine Stufe: der Titel ist der Name, kein zweiter Zustand
+    # no tier: the title is the name, no second state
     assert _model_cell_title(rendered["parts"]["models"], "MarkItDown",
                              "alpha") == "MarkItDown"
 
@@ -3193,8 +3291,8 @@ def test_the_size_slash_is_as_bright_as_the_numbers(js, rendered):
     # every *size* cell that carries the separator carries the brightened
     # span — the tok/s cell divides on purpose with the quieter `.den`
     # (#30), so a cell with `class="den"` is not one of them
-    # `[^>]*`: seit #135 trägt die Zelle zusätzlich `data-label` (der Block
-    # unter 700 px nennt seinen Wert); gesucht ist die Zelle über ihre Klasse.
+    # `[^>]*`: since #135 the cell additionally carries `data-label` (the block
+    # under 700 px names its value); the cell is searched by its class.
     cells = re.findall(r'<td class="num"[^>]*>(.*?)</td>', rendered["parts"]["models"], re.S)
     sized = [c for c in cells if " / " in c and 'class="den"' not in c]
     assert sized, "the model table has no size cell"
@@ -3444,10 +3542,13 @@ def test_the_slot_column_is_called_thread_share(rendered):
     assert _en()["dist.th_share"] == "Thread share"
     assert "Thread share" in head.group(1)
     assert _en()["dist.th_req"] in head.group(1)
-    assert "900 s" in head.group(1)          # the window the column counts over
-    # #237: the two rates of the model stand beside it, each under its own word
+    # #343: the column counts over the selected period, not over 900 s
+    assert _en()["load.period_reset"] in head.group(1)
+    # #237/#343: the rate of the model stands beside it under its own word, and
+    # the period rate `⌀ tok/s` beside that
     assert _en()["dist.th_rate"] in head.group(1)
-    assert _en()["fleet.series_per_thread"] in head.group(1)
+    assert _en()["dist.th_rate_now"] in head.group(1)
+    assert _en()["load.th_rate"] in head.group(1)
     assert "Share of the slots" not in dist
 
 
@@ -3511,7 +3612,11 @@ def _healthz_quiet() -> dict:
     for host in h["hosts"]:
         host["thread_slots"] = 0
         host["requests_by_model"] = {}
+        # #343: the quiet fleet also has no per-model counters in the period
+        host["models"] = {}
         host["models_available"] = 23
+    for row in h["load"]["hosts"]:
+        row["models"] = {}
     h["hosts"][0]["models_loaded"] = [RESIDENT, "MarkItDown", HALF]
     h["hosts"][1]["models_loaded"] = [RESIDENT, "MarkItDown"]
     h["models"] = [
@@ -3594,8 +3699,9 @@ def test_a_resident_model_without_traffic_keeps_its_row(resident_idle):
         assert 'class="dtrack"' not in row            # no bar to fill
         assert '<span class="dval num tip dreq' in row    # requests: 0
         assert ">0</span>" in row
-        assert '<span class="dval bal">—</span>' in row   # actual, and delta
-        assert row.count('<span class="dval bal">—</span>') == 2
+        # actual and delta: no measurement, and both carry the now band (#344)
+        assert '<span class="dval bal now">—</span>' in row
+        assert '<span class="dval bal now r">—</span>' in row
         # the eight columns of the raster are all there — the row is a normal row
         assert row.count('<span class="dval') == 6
     assert "no actual share" in dist
@@ -3630,6 +3736,11 @@ def resident_traffic(tmp_path_factory) -> dict:
     one call inside the window, as the operator's vision work makes it."""
     h = _healthz_quiet()
     h["hosts"][1]["requests_by_model"] = {RESIDENT: 56}
+    h["load"]["hosts"][1]["models"][RESIDENT] = {
+        "requests": 56, "errors": 0, "prompt_tokens": 0,
+        "completion_tokens": 0, "prefill_seconds": 0.0,
+        "generation_seconds": 0.0, "client_seconds": 0.0,
+        "requests_without_usage": 0}
     s = _stats_quiet()
     s["requests_total"] = 56
     s["by_host"]["beta"] = {"requests": 56, "errors": 0}
@@ -3657,7 +3768,7 @@ def test_the_requests_column_counts_per_node_inside_the_window(rendered):
     m5 = [r for r in rows if "alpha" in r][0]
     m3 = [r for r in rows if "beta" in r][0]
     assert ">127<" in m5 and ">24<" in m3
-    assert "/healthz → hosts[].requests_by_model" in m5
+    assert "/healthz → load.hosts[].models" in m5
 
 
 # -- the two rates of a model on a node (issue #237) ------------------------
@@ -3701,10 +3812,19 @@ def dist_series(tmp_path_factory) -> dict:
 
 
 def _rate_cells_of(row: str) -> tuple[str, str]:
-    """The two rate cells of a distribution row, in raster order."""
-    found = re.findall(r'class="dval num tip drate[^"]*"[^>]*>(.*?)</span>', row, re.S)
-    assert len(found) == 2, row
-    return found[0].strip(), found[1].strip()
+    """The two rate cells of a model row: `tok/s now` and `⌀ tok/s` (#343)."""
+    now = re.findall(r'class="dval num tip drate[^"]*"[^>]*>(.*?)</span>', row, re.S)
+    per = re.findall(r'class="dval num tip dper[^"]*"[^>]*>(.*?)</span>', row, re.S)
+    assert len(now) == 1 and len(per) == 1, row
+    return now[0].strip(), per[0].strip()
+
+
+def _fleet_rate_cells(row: str) -> tuple[str, str, str]:
+    """The three rate cells of a fleet row (#343): `tok/s now`, `÷ n now`, `⌀ tok/s`."""
+    now = re.findall(r'class="dval num tip drate[^"]*"[^>]*>(.*?)</span>', row, re.S)
+    per = re.findall(r'class="dval num tip dper[^"]*"[^>]*>(.*?)</span>', row, re.S)
+    assert len(now) == 2 and len(per) == 1, row
+    return now[0].strip(), now[1].strip(), per[0].strip()
 
 
 def test_the_distribution_names_both_rates_of_a_model_from_the_same_bucket(dist_series):
@@ -3721,11 +3841,12 @@ def test_the_distribution_names_both_rates_of_a_model_from_the_same_bucket(dist_
     rows = re.findall(r'<div class="dist-row[^"]*"[^>]*>(.*?)</div>', block, re.S)
     m5 = [r for r in rows if "alpha" in r][0]
     m3 = [r for r in rows if "beta" in r][0]
-    assert _rate_cells_of(m5) == ("92.5", "30.8")
+    assert _rate_cells_of(m5) == ("92.5", "10.0")
     # held: the mark travels with the number, and the missing half is a dash
-    assert _rate_cells_of(m3) == ("~92.5", "—")
+    assert _rate_cells_of(m3) == ("~92.5", "10.0")
     # the tooltip names the source field of each column
     assert "hosts[].series[].total" in m5 and "hosts[].series[].per_thread" in m5
+    assert "load.hosts[].models" in m5 and "generation_seconds" in m5
 
 
 def test_a_model_without_a_rate_reads_a_dash_in_both_columns(dist_series):
@@ -3776,31 +3897,88 @@ def test_the_fleet_block_rises_above_the_models_by_surface_and_type(css):
     assert "background:var(--surface)" in models
 
 
-def test_the_two_rate_columns_are_hidden_at_the_narrow_breakpoint(css):
-    """#237: eight tracks do not fit the narrow block — six already take 320 px.
+def test_the_two_rate_columns_are_hidden_when_the_block_is_narrow(css):
+    """#237 + #336: eight tracks do not fit the narrow block — six already take 320 px.
 
-    The distribution's narrow raster has lived in the `max-width:820px` block
-    since #91 (the brief called it 700 px; the sheet puts it at 820, where the
-    table drops to 12 px type). There the two rate columns are `display:none`,
-    which also removes them from the raster (six tracks stay six), and each row
-    carries both numbers in a line of its own — not in a tooltip, which on a
-    phone is a guess. Hiding is the honest option: squeezing
-    `minmax(0,1fr)` to zero would leave the bar invisible.
+    The narrow raster hung on `@media (max-width:820px)` until #336, while
+    `#dist` put two blocks side by side from 470 px on: at 1138 px (Galaxy Fold,
+    unfolded landscape) a block was 528 px wide, the raster needs 590 px plus
+    the bar — the `Thread-Anteil` head fell to 0 px and wrote one letter per
+    line (578 px tall), the bar disappeared. The raster follows the block now:
+    `#dist > .dist-block` is a query container and `@container distblock`
+    reads its inner width (690 = 590 + 100 px bar, 400 = 360 + 40 px bar).
+
+    There the two rate columns are `display:none`, which also removes them from
+    the raster (six tracks stay six), and each row carries both numbers in a
+    line of its own — not in a tooltip, which on a phone is a guess. Hiding is
+    the honest option: squeezing `minmax(0,1fr)` to zero would leave the bar
+    invisible. Under 400 px the requests column goes too.
     """
-    rule = ".dist-row .drate,.dist-cols .drate{display:none}"
-    at = css.index(rule)
-    media = css.rindex("@media", 0, at)
-    assert css[media:media + 40].startswith("@media (max-width:820px)"), css[media:media + 40]
-    # the narrow raster is back to six tracks, the two columns gone
-    nxt = css.find("@media", media + 1)
-    block = css[media:nxt if nxt > 0 else len(css)]
-    assert "grid-template-columns:52px minmax(0,1fr) 56px 58px 58px 96px" in block
+    assert "container:distblock/inline-size" in _rule(css, "#dist > .dist-block")
+    at = css.index("@container distblock (max-width:689px)")
+    fold_at = css.index("@container distblock (max-width:567px)")
+    phone_at = css.index("@container distblock (max-width:399px)")
+    block = css[at:fold_at]
+    # #343: 600–689 px inner width keeps all eight tracks, just narrower
+    assert "grid-template-columns:52px minmax(0,1fr) 58px 58px 56px 58px 58px 96px" in block
+    # #344: the comparison band is gone, so are its width overrides
+    assert "dc-band" not in block
+    # below 568 px the two rate columns fold back into the line of their own
+    fold = css[fold_at:phone_at]
+    assert "grid-template-columns:52px minmax(0,1fr) 56px 58px 58px 96px" in fold
+    assert ".dist-row .drate,.dist-cols .drate," in fold
+    assert ".dist-row .dper,.dist-cols .dper{display:none}" in fold
+    # #343: the fleet row carries one track more (nine) and must fold with the
+    # model blocks here — its own selector is more specific than `.dist-row`,
+    # so without this rule the fleet grid kept nine tracks for four visible
+    # cells and the bar fell to 0 px (measured at 500 and 390 px).
+    assert ".dist-fleet[data-period] .dist-cols{grid-template-columns:52px minmax(0,1fr) 56px 58px 58px 96px}" in fold
     # the replacement line is visible there and spans the whole row…
-    assert ".dist-row > .drate-line{display:block;grid-column:1/-1" in block
-    # …and hidden above the breakpoint, where the two columns stand
-    wide = css[css.index(".dist-row{"):]
-    assert ".dist-row > .drate-line{display:none}" in wide[:900]
-    assert "81px minmax(0,1fr) 58px 58px 82px 71px 89px 95px" in wide[:200]
+    assert ".dist-row > .drate-line{display:block;grid-column:1/-1" in fold
+    # …and hidden above the breakpoint, where the columns stand
+    wide = css[css.index(".dist-row{"):css.index("@container distblock")]
+    assert ".dist-row > .drate-line{display:none}" in wide
+    assert "81px minmax(0,1fr) 58px 58px 82px 71px 89px 95px" in wide[:800]
+    # the phone tier: five tracks, the requests column gone, band over three
+    phone = css[phone_at:phone_at + 400]
+    assert "grid-template-columns:44px minmax(0,1fr) 50px 50px 80px" in phone
+    assert ".dist-fleet[data-period] .dist-cols{grid-template-columns:44px minmax(0,1fr) 50px 50px 80px}" in phone
+    assert ".dist-row .dreq,.dist-cols .dreq{display:none}" in phone
+    assert "dc-band" not in phone
+    # the old viewport rule is gone with it
+    assert ".dist-row,.dist-cols{grid-template-columns:52px" not in css.split(
+        "@media (max-width:820px)")[1].split("@media")[0]
+
+
+def test_the_fleet_gets_wider_columns_on_a_wide_container(css):
+    """#344: at 1440 px the fleet block is 1359 px wide (inner 1327); the nine
+    default tracks left the bar 735 px and squeezed the seven numeric columns
+    into 58–95 px, where the heads wrapped over two or three lines. The wide
+    tier gives them room, measured against the longest head word in the 16
+    catalogs (`Csomópont` 80, `Solicitudes` 81, `Docelowy` 70, `Rzeczywisty`
+    88, `Scostamento` 94), and the model blocks (679 px) keep the tiers above.
+    """
+    at = css.index("@container distblock (min-width:900px)")
+    wide = css[at:at + 700]
+    m = re.search(r'\.dist-fleet\[data-period\] \.dist-cols\{grid-template-columns:([^}]+)\}', wide)
+    assert m, wide
+    tracks = m.group(1).split()
+    assert tracks == ["96px", "minmax(0,1fr)", "72px", "84px", "96px", "96px",
+                      "84px", "104px", "112px"]
+    assert len(tracks) == 9
+    fixed = [int(t[:-2]) for t in tracks if t.endswith("px")]
+    assert sum(fixed) == 744                    # 96+72+84+96+96+84+104+112
+    # the bar at 1440: 1327 px inner width minus the fixed tracks
+    assert 1327 - sum(fixed) == 583
+    assert 1327 - sum(fixed) >= 500
+    # the fleet without `data-period` (older server) keeps working: 8 tracks
+    m2 = re.search(r'\.dist-fleet:not\(\[data-period\]\) \.dist-cols\{grid-template-columns:([^}]+)\}', wide)
+    assert m2, wide
+    t2 = m2.group(1).split()
+    assert len(t2) == 8
+    assert 1327 - sum(int(t[:-2]) for t in t2 if t.endswith("px")) == 679
+    # the wide tier is the fleet's alone — the model blocks keep their tiers
+    assert ".dist-block" not in wide
 
 
 def _rate_line_of(row: str) -> str:
@@ -3822,10 +4000,10 @@ def test_the_hidden_rate_columns_are_replaced_by_a_line_of_their_own(dist_series
     m5 = _rate_line_of([r for r in rows if "alpha" in r][0])
     m3 = _rate_line_of([r for r in rows if "beta" in r][0])
     # M5: a measured bucket — both numbers, each with the label of its column
-    assert "92.5" in m5 and "30.8" in m5
-    assert en["fleet.series_total"] in m5 and en["fleet.series_per_thread"] in m5
-    # M3: held — the `~` travels with the number, the missing half stays a dash
-    assert "~92.5" in m3 and "—" in m3
+    assert "92.5" in m5 and "10.0" in m5
+    assert en["fleet.series_total"] in m5 and en["load.th_rate"] in m5
+    # M3: held — the `~` travels with the number
+    assert "~92.5" in m3 and "10.0" in m3
 
 
 def test_a_row_without_a_rate_says_why_in_its_own_line(dist_series):
@@ -3854,6 +4032,9 @@ def test_a_row_without_a_rate_says_why_in_its_own_line(dist_series):
 # 125 436 / 2 988,05 s = 42,0.
 def _healthz_fleet_rates(*, m3_counted: bool = True) -> dict:
     h = json.loads(json.dumps(_healthz()))
+    # #343: the `now` cells of a fleet row are the node's own bucket
+    h["hosts"][0]["series_node"] = {"bucket": 0, "n": [2], "total": [60.0]}
+    h["hosts"][1]["series_node"] = {"bucket": 0, "n": [0], "total": [0.0]}
     m5, m3 = h["load"]["hosts"]
     m5.update({"requests": 505, "completion_tokens": 266_509,
                "generation_seconds": 5_219.65, "sampled_seconds": 9_982.0,
@@ -3902,45 +4083,46 @@ def _fleet_rows(markup: str) -> dict[str, str]:
 
 
 def test_the_fleet_row_counts_its_own_two_rates(fleet_rates):
-    """The defect: two hardcoded em dashes under `tok/s` and `÷ n`, with a
-    sentence claiming the fleet has no rate. The ledger counts per host, so the
-    row has both numbers — and they are not the same number."""
+    """#343: the fleet row carries three rates — the node's `now` bucket
+    (total and ÷ n) and the period's `⌀ tok/s` from the ledger. A sampled idle
+    bucket (`n = 0`) has a measured total of `0.0` and no quotient."""
     rows = _fleet_rows(fleet_rates["parts"]["dist"])
-    assert _rate_cells_of(rows["alpha"]) == ("26.7", "51.1")
-    assert _rate_cells_of(rows["beta"]) == ("12.6", "42.0")
-    # the quotient of the two columns is the number of generating streams: 505
-    # requests over 9 982 s at 51.1 tok/s each — one stream on average, not two
-    assert 266_509 / 9_982.0 < 266_509 / 5_219.65
+    assert _fleet_rate_cells(rows["alpha"]) == ("60.0", "30.0", "51.1")
+    assert _fleet_rate_cells(rows["beta"]) == ("0.0", "—", "42.0")
 
 
 def test_a_fleet_row_without_counted_usage_reads_a_dash_and_says_why(fleet_no_usage):
-    """`—` is not `0`: a node whose requests all came without usage has no rate,
-    and the cell says which of the two conditions it is. The neighbour keeps its
-    numbers — one silent node is not a silent fleet."""
+    """`—` is not `0`: a node whose requests all came without usage has no
+    period rate, and the cell says which of the two conditions it is. The
+    neighbour keeps its number — one silent node is not a silent fleet."""
     en = _en()
     rows = _fleet_rows(fleet_no_usage["parts"]["dist"])
-    assert _rate_cells_of(rows["beta"]) == ("—", "—")
+    assert _fleet_rate_cells(rows["beta"]) == ("0.0", "—", "—")
     assert en["dist.fleet_no_rate"] in rows["beta"]
-    assert _rate_cells_of(rows["alpha"]) == ("26.7", "51.1")
+    assert _fleet_rate_cells(rows["alpha"]) == ("60.0", "30.0", "51.1")
     assert en["dist.fleet_no_rate"] not in rows["alpha"]
 
 
 def test_the_fleet_rate_tooltip_names_both_divisors(fleet_rates):
-    """One tooltip for both cells, naming `sampled_seconds` against
-    `generation_seconds` — otherwise the two columns read as one quantity."""
+    """Two sources, two tips: the `now` cells come from the node's series
+    bucket, the period `⌀ tok/s` from the ledger's generation seconds."""
     en = _en()
     row = _fleet_rows(fleet_rates["parts"]["dist"])["alpha"]
-    tips = re.findall(r'class="dval num tip drate[^"]*" data-tip="([^"]+)"', row)
-    assert len(tips) == 2 and tips[0] == tips[1]
-    assert en["tip.fleet_rate"] in tips[0]
-    assert "sampled_seconds" in tips[0] and "generation_seconds" in tips[0]
-    assert "load.hosts[]" in tips[0]
-    # and the column header carries the same explanation on both rate cells
+    now_tips = re.findall(r'class="dval num tip drate[^"]*" data-tip="([^"]+)"', row)
+    assert len(now_tips) == 2
+    assert "series_node.total[bucket]" in now_tips[0]
+    assert "n[bucket]" in now_tips[1]
+    per_tips = re.findall(r'class="dval num tip dper[^"]*" data-tip="([^"]+)"', row)
+    assert len(per_tips) == 1
+    assert en["tip.dist_rate_period"] in per_tips[0]
+    assert "generation_seconds" in per_tips[0] and "load.hosts[]" in per_tips[0]
+    # and the column heads carry the same explanations
     fleet = _fleet_block(fleet_rates["parts"]["dist"])
     cols = fleet.split('class="dist-cols"')[1].split("</div>")[0]
-    heads = re.findall(r'class="dc num tip drate[^"]*" data-tip="([^"]+)"', cols)
-    assert len(heads) == 2 and heads[0] == heads[1]
-    assert "generation_seconds" in heads[0] and "sampled_seconds" in heads[0]
+    heads = re.findall(r'class="dc num tip dper[^"]*" data-tip="([^"]+)"', cols)
+    assert len(heads) == 1 and "generation_seconds" in heads[0]
+    now_heads = re.findall(r'class="dc num tip drate[^"]*" data-tip="([^"]+)"', cols)
+    assert len(now_heads) == 2 and "series_node" in now_heads[0]
 
 
 def test_the_fleet_card_no_longer_hardcodes_a_dash(js):
@@ -3949,7 +4131,7 @@ def test_the_fleet_card_no_longer_hardcodes_a_dash(js):
     nothing, not as the card's default."""
     assert 'drate" data-tip="${esc(noRate)}">—</span>' not in js
     assert "noRate" not in js
-    assert js.count("t('dist.fleet_no_rate')") == 1
+    assert js.count("t('dist.fleet_no_rate')") >= 1
     assert "fleetRates(h.load, x.name)" in js
     # the old sentence is false now and lives in no catalog any more
     old = "the fleet card carries each node's throughput"
@@ -3958,99 +4140,46 @@ def test_the_fleet_card_no_longer_hardcodes_a_dash(js):
         assert old not in cat["dist.fleet_no_rate"], path.name
 
 
-# -- the honest split line of the dominant model (issue #331) ---------------
-# Step 1 of #146: the binding policy is the per-model `tg` target share (live
-# 55.8 : 44.2 for DeepSeek-1214), not a 60:40 slogan, and the equal-time fixed
-# point is dropped — it mixed bound threads with in-flight streams and rested on
-# curves that are not trustworthy yet (#330). The fleet block draws one line
-# from `threads.split`: target with its source, weight share, actual share,
-# 24 h work, the live per-thread decode rate and the warm TTFT.
-def _healthz_split() -> dict:
-    """`threads.split` with every state the line has to render.
+# -- the split line is gone (issue #344) ------------------------------------
+# #331 drew one line under the fleet rows from `threads.split`. #344 removed
+# it: it duplicated target/actual (Ziel/Ist/Abweichung) and work (⌀ tok/s,
+# Anfragen) and carried hard-wired 24 h numbers. The server payload
+# `threads.split` stays (served, tested in tests/test_issue331_split.py, no
+# consumer on the page) — the page must not draw it or read it.
+def test_the_fleet_block_carries_no_split_line(rendered, js):
+    """#344: the fleet block carries no split line and no comparison band."""
+    dist = rendered["parts"]["dist"]
+    assert "dist-split" not in dist
+    assert "dc-band" not in dist
+    fleet = _fleet_block(dist)
+    assert "dist-split" not in fleet
+    assert "dc-band" not in fleet
+    # the page no longer reads `threads.split` at all
+    assert "th.split" not in js
+    assert "splitLine" not in js
+    assert "dist-split" not in js
+    assert "tip.split" not in js
 
-    One node carries all the numbers (fresh EMA, warm TTFT, a ledger row); the
-    other has none of the three (`null` → `—`, never `0`), while its shares
-    stay real. The target is the per-model decode share with its source, and it
-    differs from the weight quotient — the whole point of the line.
-    """
+
+def test_the_split_line_does_not_come_back_with_a_split_payload(tmp_path):
+    """#344: even a payload that still carries `threads.split` draws no line —
+    the server keeps the field for now, the page has no consumer."""
     h = json.loads(json.dumps(_healthz()))
     h["threads"]["split"] = {
         "model": DEEPSEEK, "n_active": 2,
-        "target": {"alpha": {"share": 0.558, "source": "estimated"},
-                   "beta": {"share": 0.442, "source": "calibration"}},
-        "weight_share": {"alpha": 0.6, "beta": 0.4},
-        "actual_share": {"alpha": 0.5, "beta": 0.5},
+        "target": {"alpha": {"share": 0.558, "source": "estimated"}},
+        "weight_share": {"alpha": 0.6},
+        "actual_share": {"alpha": 0.5},
         "work": {"alpha": {"generation_seconds": 5219.5,
-                              "completion_tokens": 266_509},
-                 "beta": {"generation_seconds": None,
-                             "completion_tokens": None}},
-        "tg_tps": {"alpha": 43.5, "beta": None},
-        "tg_age_s": {"alpha": 8.0, "beta": 180.0},
-        "warm_ttft_s": {"alpha": 1.72, "beta": None},
+                              "completion_tokens": 266_509}},
+        "tg_tps": {"alpha": 43.5}, "tg_age_s": {"alpha": 8.0},
+        "warm_ttft_s": {"alpha": 1.72},
     }
-    return h
-
-
-@pytest.fixture(scope="module")
-def dist_split(tmp_path_factory) -> dict:
-    return _run_stub(tmp_path_factory.mktemp("dashboard-split"),
-                     _stub_fixture(healthz=_healthz_split()))
-
-
-def _split_line(markup: str) -> str:
-    """The split line's inner markup, or the assertion that there is none."""
-    fleet = _fleet_block(markup)
-    found = re.search(r'<div class="dist-split tip"[^>]*>(.*?)</div>', fleet, re.S)
-    assert found, fleet[:400]
-    return found.group(1)
-
-
-def test_the_fleet_block_carries_the_honest_split_line(dist_split):
-    """One line under the fleet rows, every number from `threads.split`."""
-    en = _en()
-    fleet = _fleet_block(dist_split["parts"]["dist"])
-    assert fleet.count('class="dist-split tip"') == 1
-    label = en["dist.split"].replace("{model}", DEEPSEEK).replace("{n}", "2")
-    assert label in fleet
-    seg = _split_line(dist_split["parts"]["dist"])
-    # 55.8 : 44.2 target, 60 : 40 weight, 50 : 50 actual — the issue's numbers
-    for needle in ("55.8 %", "44.2 %", "60.0 %", "40.0 %", "50.0 %",
-                   "43.5", "1.72", "5,219.5", "266,509"):
-        assert needle in seg, needle
-    # the source is a word beside the target, one per node
-    assert en["dist.split_src_estimated"] in seg
-    assert en["dist.split_src_calibration"] in seg
-
-
-def test_the_split_line_reads_a_dash_where_a_number_is_absent(dist_split):
-    """`null` renders `—`: no rate, no warm TTFT and no ledger row on M3."""
-    en = _en()
-    seg = _split_line(dist_split["parts"]["dist"])
-    assert "{" not in seg                      # no placeholder left unfilled
-    m3 = seg.split("beta")[1]
-    assert "—" in m3
-    assert "43.5" not in m3 and "1.72" not in m3 and "5,219.5" not in m3
-    # the shares M3 does have are still numbers
-    assert "44.2 %" in m3 and "40.0 %" in m3 and "50.0 %" in m3
-    assert en["dist.split_src_calibration"] in m3
-
-
-def test_the_split_tooltip_names_every_source(dist_split):
-    """The tooltip names where each number comes from, not just the label."""
-    en = _en()
-    fleet = _fleet_block(dist_split["parts"]["dist"])
-    tip = re.search(r'class="dist-split tip" data-tip="([^"]+)"', fleet).group(1)
-    assert en["tip.split"] in tip
-    for name in ("threads.split", "threads.load_keys.source", "threads.model_share",
-                 "target_share", "generation_seconds", "completion_tokens",
-                 "tg_tps", "warm_pp", "ttft_s", "60 s"):
-        assert name in tip, name
-
-
-def test_a_payload_without_split_draws_no_line(rendered):
-    """An older server (or no bound thread): the fleet block has no line."""
-    assert 'class="dist-split' not in rendered["parts"]["dist"]
-    assert 'class="dist-split' not in _fleet_block(rendered["parts"]["dist"])
+    run = _run_stub(tmp_path, _stub_fixture(healthz=h))
+    dist = run["parts"]["dist"]
+    assert "dist-split" not in dist
+    assert "threads.split" not in dist
+    assert "Split " not in _fleet_block(dist)
 
 
 # -- a model that never holds a slot (issue #193) ---------------------------
@@ -4085,6 +4214,13 @@ def _healthz_utility() -> dict:
     h["hosts"][1]["weight"] = 1.0
     h["hosts"][0]["requests_by_model"][EMBED] = 30
     h["hosts"][1]["requests_by_model"][EMBED] = 10
+    # #343: the period counters of the same requests
+    for i, n in ((0, 30), (1, 10)):
+        h["load"]["hosts"][i]["models"][EMBED] = {
+            "requests": n, "errors": 0, "prompt_tokens": 0,
+            "completion_tokens": 0, "prefill_seconds": 0.0,
+            "generation_seconds": 0.0, "client_seconds": 0.0,
+            "requests_without_usage": 0}
     h["threads"]["target"] = {"alpha": 0.75, "beta": 0.25}
     h["threads"]["target_share"] = {"alpha": 0.75, "beta": 0.25}
     h["threads"]["actual_share"] = {"alpha": 0.0, "beta": 0.0}
@@ -4113,11 +4249,13 @@ def test_a_utility_model_shows_no_thread_count(utility_model):
     table = _table(models)
     row = next(r for r in table.body
                if len(r) == 9 and EMBED in r[0]["text"])
-    assert row[6]["text"].strip() == "—"
+    # #343: geladen · running · threads · tok/s · PP · size · ctx — threads is
+    # the fifth cell now
+    assert row[4]["text"].strip() == "—"
     chat = next(r for r in table.body
                 if len(r) == 9 and DEEPSEEK in r[0]["text"]
                 and "alpha" in r[1]["text"])
-    assert chat[6]["text"].strip() == "1"
+    assert chat[4]["text"].strip() == "1"
 
 
 def test_a_utility_model_distributes_requests_not_slots(utility_model):
@@ -4408,8 +4546,8 @@ def test_the_page_never_reads_location(rendered):
 
 
 # -- the maintenance toggle (issue #10) ------------------------------------
-# The operator's request: "eine Maschine schonend aus der Betriebsbereitschaft
-# nehmen, z.B. um Updates reinzuspielen". The page's job is threefold: offer the
+# The operator's request: "take a machine gently out of service
+# mode, e.g. to apply updates". The page's job is threefold: offer the
 # control (with a key), show the window the backend holds, and say what the
 # operator is waiting for — `draining (n)` or `drained`. Everything it shows is
 # read from /healthz; the calls it makes are the two admin routes.
@@ -4417,7 +4555,7 @@ def test_the_page_offers_the_three_presets_and_the_end_button(rendered):
     card = _card(rendered["parts"]["fleet_admin"], "alpha")
     for minutes in (30, 60):
         assert 'onclick="maintenance(\'alpha\', %d)"' % minutes in card, minutes
-    assert 'onclick="maintenance(\'alpha\', null)"' in card         # ohne Ende
+    assert 'onclick="maintenance(\'alpha\', null)"' in card         # no end
     assert "30 min" in card and "60 min" in card and "no end" in card
     # `beenden` belongs to a window; a node in the pool has nothing to end
     assert "maintenanceClear(" not in card
@@ -5097,7 +5235,29 @@ async def test_the_shell_is_not_cached_so_a_restart_reaches_the_browser(
 
     js = await harness.client.get("/static/dashboard.js")
     assert js.status_code == 200
-    assert js.headers.get("cache-control") != "no-store"
+    # #345: static files revalidate (`no-cache`, not `no-store`) so the
+    # catalogs, which carry no version query, cannot be served stale
+    assert js.headers.get("cache-control") == "no-cache"
+
+
+async def test_static_files_revalidate_so_a_stale_catalog_cannot_linger(
+        stub_factory, ripple_factory):
+    """#345: `/static` carries `Cache-Control: no-cache` on assets and catalogs.
+
+    The browser kept `/static/i18n/<lang>.json` from its heuristic cache after
+    a deploy and the page printed raw ids (`dist.hide_idle`). The ETag still
+    makes revalidation a cheap 304; `no-cache` only forbids reuse without
+    asking.
+    """
+    a = stub_factory(models=[StubModel(id="m1", loaded=True, estimated_size=GB)])
+    harness = await ripple_factory(make_config([
+        host_config("A", a.url, node_id=a.state.node_id)]))
+
+    for path in ("/static/dashboard.js", "/static/i18n/de.json"):
+        resp = await harness.client.get(path)
+        assert resp.status_code == 200, path
+        assert resp.headers.get("cache-control") == "no-cache", path
+        assert resp.headers.get("etag"), path
 
 
 async def test_the_app_serves_the_page_and_its_two_assets(stub_factory, ripple_factory):
@@ -5726,19 +5886,19 @@ def test_every_model_row_carries_a_padlock_above_the_name(rendered):
         assert "<svg viewBox=\"0 0 24 24\"" in cell
         assert "currentColor" in cell
         assert "<img" not in cell and "url(" not in cell and "href=" not in cell
-    # Seit #139 ist das Abzeichen ein Zeichen, kein Kasten; seit #243 ist das
-    # Zeichen die Stufe des Modells, die der Server rechnet (`models[].level`).
-    # Der Kasten ist weg, die Glyphe steht neben dem Schloss, und ein Modell
-    # ohne Stufe (`eligible: 0` — kein Knoten darf es tragen) trägt auch keine
-    # Glyphe: die Zelle erfindet keine.
+    # Since #139 the badge is a glyph, not a box; since #243 the
+    # glyph is the model's tier that the server computes (`models[].level`).
+    # The box is gone, the glyph stands next to the lock, and a model
+    # without a tier (`eligible: 0` — no node may carry it) carries no
+    # glyph either: the cell invents none.
     assert '<span class="badge">not routable</span>' not in markup
-    many = _model_cell(markup, DEEPSEEK)                 # zwei Kopien
+    many = _model_cell(markup, DEEPSEEK)                 # two copies
     assert 'class="lvl tip" data-level="redundant" role="img"' in many
-    assert "M9 13a3 3 0 1 0 6 0a3 3 0 1 0 -6 0" in many  # der Verteiler (#254)
-    assert "M3 3l18 18" not in many                      # kein Strich
+    assert "M9 13a3 3 0 1 0 6 0a3 3 0 1 0 -6 0" in many  # the hub (#254)
+    assert "M3 3l18 18" not in many                      # no strike-through
     assert 'aria-label="' + _msg("level.redundant") + " · " in many
-    assert "M11 20a1" in many                              # der Fuß des Verteilers
-    # Ein Modell ohne Stufe: kein Zeichen, kein Etikett im Titel
+    assert "M11 20a1" in many                              # the hub's foot
+    # A model without a tier: no glyph, no label in the title
     none = _model_cell(markup, "Qwen3.5-9B-oQ4e-mtp")
     assert 'class="lvl' not in none
     assert _model_cell_title(markup, "Qwen3.5-9B-oQ4e-mtp", "beta") == "Qwen3.5-9B-oQ4e-mtp"
@@ -5821,12 +5981,12 @@ def test_the_model_cell_level_is_read_not_recomputed_from_the_rows(model_cell_ba
 
     cell = _model_cell_by_name(markup, SPLIT_MODEL)
     assert 'class="lvl tip" data-level="single" role="img"' in cell
-    # `route`: beide Endpunkte, kein Verteiler, kein Strich (12.12.). Der Punkt,
-    # der hier von #243 bis zum 12.12. stand, war eine zweite Familie für einen
-    # Zustand, den die Route schon ausdrückt.
+    # `route`: both endpoints, no hub, no strike-through (12.12.). The dot
+    # that stood here from #243 until 12.12. was a second family for a
+    # state the route already expresses.
     assert "M3 19a2" in cell and "M19 7a2" in cell
-    assert "M9 13a3 3 0 1 0 6 0a3 3 0 1 0 -6 0" not in cell  # kein Verteiler
-    assert "M3 3l18 18" not in cell           # kein Strich
+    assert "M9 13a3 3 0 1 0 6 0a3 3 0 1 0 -6 0" not in cell  # no hub
+    assert "M3 3l18 18" not in cell           # no strike-through
     # a level is no invented second state: the title carries it, not a claim
     assert _model_cell_title(markup, SPLIT_MODEL, "alpha") == \
         SPLIT_MODEL + " · " + _msg("level.single")
@@ -5942,13 +6102,13 @@ def test_the_model_cell_paints_the_level_as_one_glyph(ladder):
 
     two = _model_cell_by_name(markup, "Ladder-Redundant")
     assert 'class="lvl tip" data-level="redundant" role="img"' in two
-    assert "M9 13a3 3 0 1 0 6 0a3 3 0 1 0 -6 0" in two   # der Verteiler (#254)
-    assert "M3 3l18 18" not in two                      # kein Strich
+    assert "M9 13a3 3 0 1 0 6 0a3 3 0 1 0 -6 0" in two   # the hub (#254)
+    assert "M3 3l18 18" not in two                      # no strike-through
     assert _level_label(two).startswith(_msg("level.redundant"))
 
     one = _model_cell_by_name(markup, "Ladder-Single")
     assert 'data-level="single"' in one
-    # eine Kopie ist ein Weg, kein Verteiler — und kein Punkt (12.12.)
+    # one copy is a path, no hub — and no dot (12.12.)
     assert "M3 19a2" in one and "M19 7a2" in one
     assert "M9 13a3 3 0 1 0 6 0a3 3 0 1 0 -6 0" not in one
     assert "M3 3l18 18" not in one
@@ -5977,7 +6137,7 @@ def test_a_blocked_model_says_blocked_and_not_a_cold_start(ladder):
     markup = ladder["parts"]["models_expanded"]
     cell = _model_cell_by_name(markup, "Ladder-Blocked")
     assert 'class="lvl tip" data-level="blocked" role="img"' in cell
-    assert "M3 3l18 18" in cell                          # dieselbe route-off wie `cold`
+    assert "M3 3l18 18" in cell                          # the same route-off as `cold`
     label = _level_label(cell)
     assert label.startswith(_msg("level.blocked"))
     assert _msg("tip.level_blocked") in label
@@ -6000,13 +6160,13 @@ def test_the_ladder_orders_the_rows(ladder):
 
 
 # -- #243/#257: the sentence of the node cell, state by state ------------------
-NO_FIT = "No-Fit-Model"              # loadable false: passt nicht ohne Verdrängen
-NO_FORECAST = "No-Forecast-Model"    # loadable null: keine Prognose
-NOT_APPROVED = "Not-Approved-Model"  # policy unlisted → die fehlende Zulassung
-PAUSED = "Paused-Model"              # policy disabled → pausiert, aber zugelassen
-HIDDEN_MODEL = "Hidden-Model"        # policy hidden → ausgeblendet
-OLD_PAYLOAD = "Old-Payload-Model"    # kein `policy`: der gemeinsame Satz (#243)
-COLD_FITS = "Cold-But-Loadable"      # loadable true → der Kaltstart-Satz
+NO_FIT = "No-Fit-Model"              # loadable false: does not fit without eviction
+NO_FORECAST = "No-Forecast-Model"    # loadable null: no forecast
+NOT_APPROVED = "Not-Approved-Model"  # policy unlisted → the missing approval
+PAUSED = "Paused-Model"              # policy disabled → paused, but approved
+HIDDEN_MODEL = "Hidden-Model"        # policy hidden → hidden
+OLD_PAYLOAD = "Old-Payload-Model"    # no `policy`: the shared sentence (#243)
+COLD_FITS = "Cold-But-Loadable"      # loadable true → the cold-start sentence
 
 
 def _without_policy(**over) -> dict:
@@ -6311,6 +6471,53 @@ def test_an_omlx_builtin_gets_a_locked_padlock_and_no_policy_control(builtin_run
     assert 'class="pol-sel"' in _row_markup(markup, DEEPSEEK, "alpha")
 
 
+@pytest.fixture(scope="module")
+def builtin_policy_run(tmp_path_factory) -> dict:
+    """A builtin whose two hosts carry different policy levels (#346).
+
+    The live fleet sends `hidden` for MarkItDown on alpha (a stored rule from
+    when the GUI still offered the field) and `unlisted` on beta (the seed in
+    config.yaml does not name it). Neither level means anything for a builtin,
+    and the operator cannot change them in the GUI — so the page must read the
+    same on both nodes.
+    """
+    health = _healthz()
+    for m in health["models"]:
+        if m["id"] == "MarkItDown":
+            m["builtin"] = True
+            m["lock"] = True
+            m["lockable"] = False
+            for x in m["hosts"]:
+                if x["host"] == "alpha":
+                    x.update(policy="hidden", policy_source="store")
+                elif x["host"] == "beta":
+                    x.update(policy="unlisted", policy_source="seed")
+    return _run_stub(tmp_path_factory.mktemp("builtin_policy"),
+                     _stub_fixture(healthz=health))
+
+
+def test_a_builtin_reads_the_same_on_every_node(builtin_policy_run):
+    """No policy level, no dimming, one sentence on both rows (#346).
+
+    `hidden` on alpha and `unlisted` on beta are RIPPLE levels that a
+    builtin never gets a field for; showing them made the two rows look like a
+    decision the operator could not take back. Both rows carry the builtin
+    sentence and the same class.
+    """
+    markup = builtin_policy_run["parts"]["models_admin"]
+    tips = []
+    for host in ("beta", "alpha"):
+        row = _row_markup(markup, "MarkItDown", host)
+        start = markup.rindex("<tr", 0, markup.index(row))
+        cls = re.search(r'<tr class="([^"]*)"', markup[start:]).group(1)
+        assert "off" not in cls.split(), (host, cls)
+        tip = html.unescape(re.search(r'class="node-name tip" data-tip="([^"]*)"', row).group(1))
+        assert _msg("models.host_builtin") == tip.split("  Source:")[0], (host, tip)
+        assert "/healthz → models[].builtin" in tip
+        tips.append(tip)
+    assert tips[0] == tips[1]
+
+
 def test_the_builtin_padlock_does_not_write(js):
     """The click returns before it asks or sends: the backend refuses both
     directions with `409 lock_builtin`, and a control whose only answer is a
@@ -6475,34 +6682,34 @@ async def test_the_padlock_state_is_the_one_healthz_reports(ripple_factory, stub
 
 
 # ---------------------------------------------------------------------------
-# Der dritte Zustand am Schloss: gesperrt, aber nirgends resident machbar (#126)
+# The third state on the padlock: locked, but not resident-capable anywhere (#126)
 # ---------------------------------------------------------------------------
-# Die großen Modelle belegen fast den ganzen Host (M5: 428,6 von 486,4 GB belegt,
-# DeepSeek allein 422,5 GB gesperrt). Ein Lock auf ein Modell, das nirgends mehr
-# Platz hat, ist heute unsichtbar falsch: gespeichert, aber wirkungslos — der
-# Betreiber merkt es erst beim nächsten Preload. Die Entscheidung des Issues:
-# Warnzustand am Schloss, keine Absage. Der Lock wird gespeichert, und die Seite
-# zeigt **vor** dem Klick, dass das Modell derzeit nirgends resident sein kann.
+# The large models take almost the whole host (M5: 428,6 of 486,4 GB used,
+# DeepSeek alone locked at 422,5 GB). A lock on a model that has no room
+# anywhere is invisibly wrong today: stored, but ineffective — the
+# operator only notices at the next preload. The decision of the issue:
+# warn state on the padlock, no refusal. The lock is stored, and the page
+# shows **before** the click that the model currently cannot be resident anywhere.
 #
-# Der Vertrag kommt aus der Admin-Sicht (`GET /admin/models`, dieselben Felder in
-# der Antwort beider Schreib-Endpunkte): `feasible: true|false|null`,
-# `feasible_reason`, `feasible_host`. `false` heißt „mindestens ein Host bietet
-# das Modell an und keiner kann es aufnehmen“; `null` heißt „kein Host bietet es
-# an“ — dann ist der Lock gegenstandslos, nicht falsch, und das Schloss bleibt
-# still. Ein Builtin warnt nie.
-FEASIBLE_WARN = DEEPSEEK                       # gesperrt + nicht machbar
-FEASIBLE_CLOSED = "GLM-5.2-oQ4"                # gesperrt + machbar
-FEASIBLE_OPEN = "Qwen3.5-9B-oQ4e-mtp"          # offen; der Klick misst die Notiz
-FEASIBLE_BUILTIN = "MarkItDown"                # immer gesperrt, warnt nie
+# The contract comes from the admin view (`GET /admin/models`, the same fields in
+# the response of both write endpoints): `feasible: true|false|null`,
+# `feasible_reason`, `feasible_host`. `false` means "at least one host offers
+# the model and none can take it"; `null` means "no host offers it
+# at all" — then the lock is moot, not wrong, and the padlock stays
+# quiet. A builtin never warns.
+FEASIBLE_WARN = DEEPSEEK                       # locked + not feasible
+FEASIBLE_CLOSED = "GLM-5.2-oQ4"                # locked + feasible
+FEASIBLE_OPEN = "Qwen3.5-9B-oQ4e-mtp"          # open; the click measures the notice
+FEASIBLE_BUILTIN = "MarkItDown"                # always locked, never warns
 FEASIBLE_UNOFFERED = "niemand/Nicht-Angeboten-oQ4"   # `feasible: null`
-FEASIBLE_NOREASON = "niemand/Ohne-Grund-oQ4"   # `feasible: false` ohne Grund
+FEASIBLE_NOREASON = "niemand/Ohne-Grund-oQ4"   # `feasible: false` without a reason
 
 FEASIBLE_HOST = "alpha"
 FEASIBLE_REASON = "needs 422.5 GB, the largest free block on the fleet is 57.8 GB"
 
-# Die drei ids gehören dem Parallel-Branch C (alle 16 Kataloge). Die Harness
-# liefert sie hier mit, damit der Satz messbar ist — der Test verlangt **nicht**,
-# dass sie schon in ripple/static/i18n/en.json stehen.
+# The three ids belong to parallel branch C (all 16 catalogs). The harness
+# supplies them here so that the sentence is measurable — the test does **not** require
+# that they already stand in ripple/static/i18n/en.json.
 LOCK_WARN_CATALOG = {
     "lock.warn": "locked, cannot be resident",
     "lock.warn_tip": ("The lock is stored, but it cannot be resident anywhere right "
@@ -6514,7 +6721,7 @@ LOCK_WARN_CATALOG = {
 
 
 def _feasible_healthz() -> dict:
-    """`/healthz` mit allen vier Schloss-Zuständen in einem Abzug."""
+    """`/healthz` with all four lock states in one snapshot."""
     h = json.loads(json.dumps(_healthz()))
     by = {m["id"]: m for m in h["models"]}
     by[DEEPSEEK]["lock"] = True
@@ -6527,8 +6734,8 @@ def _feasible_healthz() -> dict:
     by[FEASIBLE_BUILTIN]["builtin"] = True
     by[FEASIBLE_BUILTIN]["lock"] = True
     by[FEASIBLE_BUILTIN]["lockable"] = False
-    # Zwei Modelle, die kein Host anbietet (bzw. deren Grund fehlt): gesperrt,
-    # hier nicht geroutet — das Schloss bleibt still, es gibt nichts zu warnen.
+    # Two models that no host offers (or whose reason is missing): locked,
+    # not routed here — the padlock stays quiet, there is nothing to warn about.
     for mid in (FEASIBLE_UNOFFERED, FEASIBLE_NOREASON):
         h["models"].append({
             "id": mid, "lock": True, "lock_reason": None,
@@ -6542,7 +6749,7 @@ def _feasible_healthz() -> dict:
 
 
 def _feasible_view(health: dict) -> dict:
-    """Die Admin-Sicht (`GET /admin/models`) zum selben Abzug."""
+    """The admin view (`GET /admin/models`) for the same snapshot."""
     rows = []
     for m in health["models"]:
         row = {"id": m["id"], "lock": bool(m["lock"]),
@@ -6557,8 +6764,8 @@ def _feasible_view(health: dict) -> dict:
         elif m["id"] == FEASIBLE_CLOSED:
             row.update(feasible=True, feasible_host=FEASIBLE_HOST)
         elif m["id"] == FEASIBLE_NOREASON:
-            row.update(feasible=False, feasible_host=FEASIBLE_HOST)   # kein Grund
-        # FEASIBLE_UNOFFERED bleibt `null` in allen drei Feldern
+            row.update(feasible=False, feasible_host=FEASIBLE_HOST)   # no reason
+        # FEASIBLE_UNOFFERED stays `null` in all three fields
         rows.append(row)
     return {"locks": sorted(r["id"] for r in rows if r["lock"]), "models": rows}
 
@@ -6573,8 +6780,8 @@ const requests = [];            // every call the page makes, method + url
 const asked = [];               // every question it asks before writing
 const misses = [];              // ids the catalog did not know
 const elements = new Map();
-/* Der Start MIT Schlüssel: die Machbarkeit muss vor dem ersten Klick da sein,
-   also läuft der Lesevorgang schon in `ready` — genau das wird gemessen. */
+/* Boot WITH key: feasibility must be there before the first click,
+   so the read already runs in `ready` — that is exactly what is measured. */
 let adminKey = 'test-admin-key';
 let answer = true;
 
@@ -6605,8 +6812,8 @@ const locked = new Set(fixture.view.locks || []);
 
 function healthz() { return JSON.parse(JSON.stringify(fixture.healthz)); }
 
-/* Dieselbe Sicht wie das Backend: `_models_lock_view()`, mit den drei
-   Machbarkeitsfeldern je Modell und dem gespeicherten Lock. */
+/* The same view as the backend: `_models_lock_view()`, with the three
+   feasibility fields per model and the stored lock. */
 function lockView() {
   return {
     locks: Array.from(locked).sort(),
@@ -6663,16 +6870,16 @@ sandbox.globalThis = sandbox;
   const out = {boot_requests: requests.slice(), models_boot: modelsHtml()};
   out.load_requests = out.boot_requests.filter(r => r.indexOf('/static/i18n/') === -1);
 
-  /* Ein Tick danach: die Machbarkeit überlebt ihn, und er kostet keinen
-     zweiten Lesevorgang. */
+  /* One tick later: feasibility survives it, and it costs no
+     second read. */
   requests.length = 0;
   await api.tick();
   out.tick_requests = requests.slice();
   out.models_tick = modelsHtml();
 
-  /* Der Klick auf das offene Modell: die Antwort des Schreibens trägt
-     `feasible: false`, also kippt das Schloss in den Warnzustand und die
-     Notiz sagt, dass der Lock gespeichert ist, aber nicht wirkt. */
+  /* The click on the open model: the write's answer carries
+     `feasible: false`, so the padlock flips into the warn state and the
+     notice says that the lock is stored but does not take effect. */
   const btn = model => ({getAttribute: k => ({
     'data-model': model, 'data-locked': locked.has(model) ? '1' : '0'})[k]});
   answer = true;
@@ -6694,7 +6901,7 @@ sandbox.globalThis = sandbox;
 
 @pytest.fixture(scope="module")
 def feasible_run(tmp_path_factory) -> dict:
-    """`dashboard.js` gegen eine Admin-Sicht, die Machbarkeit trägt (#126)."""
+    """`dashboard.js` against an admin view that carries feasibility (#126)."""
     if NODE is None:
         pytest.skip("node is not installed — the request measurement needs it")
     health = _feasible_healthz()
@@ -6744,34 +6951,34 @@ def test_the_three_lock_states_are_told_apart_before_the_first_click(feasible_ru
     where they learn it.
     """
     boot = feasible_run["models_boot"]
-    # der Lesevorgang lief im Start, mit Schlüssel, und nur einmal
+    # the read ran at boot, with a key, and only once
     assert feasible_run["load_requests"].count("GET /admin/models") == 1
     assert feasible_run["load_requests"][-1] == "GET /admin/models"
 
-    # gesperrt + nicht machbar: der dritte Zustand
+    # locked + not feasible: the third state
     warn = _lock_button(boot, FEASIBLE_WARN)
     assert _lock_attr(warn, "data-warn") == "1"
     assert _lock_attr(warn, "data-locked") == "1"
     assert not _has_lock_attr(warn, "data-builtin")
 
-    # gesperrt + machbar: geschlossen, ohne Warnung
+    # locked + feasible: closed, without warning
     closed = _lock_button(boot, FEASIBLE_CLOSED)
     assert _lock_attr(closed, "data-locked") == "1"
     assert not _has_lock_attr(closed, "data-warn")
 
-    # offen: offen
+    # open: open
     opened = _lock_button(boot, FEASIBLE_OPEN)
     assert _lock_attr(opened, "data-locked") == "0"
     assert not _has_lock_attr(opened, "data-warn")
 
-    # Builtin: geschlossen und abgeschaltet — nie warnen, auch wenn `feasible`
-    # `false` sagt (es hat keinen Betreiber-Zustand)
+    # Builtin: closed and disabled — never warn, even when `feasible`
+    # says `false` (it has no operator state)
     builtin = _lock_button(boot, FEASIBLE_BUILTIN)
     assert _lock_attr(builtin, "data-builtin") == "1"
     assert _lock_attr(builtin, "data-locked") == "1"
     assert not _has_lock_attr(builtin, "data-warn")
 
-    # und der Tick zwei Sekunden später nimmt den Warnzustand nicht wieder weg
+    # and the tick two seconds later does not take the warn state away again
     assert _lock_attr(_lock_button(feasible_run["models_tick"], FEASIBLE_WARN),
                       "data-warn") == "1"
 
@@ -6813,7 +7020,7 @@ def test_the_warn_tooltip_names_the_host_the_numbers_and_the_next_step(feasible_
     assert "Nothing is evicted for it" in tip       # what it does *not* do
     assert "lock the model on a node where it fits" in tip   # the next step
     assert "Source: /admin/models → models[].feasible" in tip
-    # der geschlossene Zustand trägt den Warnsatz nicht
+    # the closed state does not carry the warn sentence
     closed_tip = _lock_attr(_lock_button(feasible_run["models_boot"], FEASIBLE_CLOSED), "data-tip")
     assert "cannot be resident anywhere" not in closed_tip
     assert "models[].feasible" not in closed_tip
@@ -6829,7 +7036,7 @@ def test_without_a_reason_there_is_no_invented_sentence(feasible_run):
     assert "cannot be resident anywhere" not in tip
     assert "On " not in tip
     assert "{host}" not in tip and "{reason}" not in tip
-    # derselbe Satz steht bei dem Modell, das den Grund hat — hier nicht
+    # the same sentence stands at the model that has the reason — not here
     assert "cannot be resident anywhere" not in _model_cell(
         feasible_run["models_boot"], FEASIBLE_NOREASON)
 
@@ -7774,14 +7981,14 @@ def _tps_cell(markup: str, model: str = TPS_MODEL,
               host: str = "alpha") -> tuple[str, str]:
     """(text, tooltip) of the tok/s cell of the one (model, node) row.
 
-    Die Zelle wird über ihre Klasse gefunden, nicht über ihre Position: seit dem
-    21.11.2026 steht tok/s hinter LOADED (vorher als letzte Spalte), und ein Test,
-    der `cells[-1]` nimmt, prüft danach die Context-Zelle — grün, aber über das
-    falsche Feld.
+    The cell is found by its class, not by its position: since
+    21.11.2026 tok/s stands behind LOADED (before that as the last column), and a test
+    that takes `cells[-1]` then checks the Context cell — green, but over the
+    wrong field.
     """
     row = _row_markup(markup, model, host)
-    # `[^>]*`: die Zelle trägt seit #135 auch `data-label`; gefunden wird sie
-    # über ihre Klasse, nicht über die Abwesenheit weiterer Attribute.
+    # `[^>]*`: since #135 the cell also carries `data-label`; it is found
+    # by its class, not by the absence of further attributes.
     cells = re.findall(r'<td class="num dtps"[^>]*>(.*?)</td>', row, re.S)
     assert len(cells) == 1, row[:400]
     found = re.search(r'<span class="tip" data-tip="([^"]*)">(.*?)</span>$',
@@ -8058,7 +8265,7 @@ def test_a_thread_without_a_key_says_so_instead_of_leaving_a_gap(tmp_path):
 
 def test_the_key_chip_is_translated_not_hardcoded(tmp_path):
     """The name is data, the sentence around it is a catalog entry: the German
-    page says `Schlüssel alice` and `ohne Schlüssel`."""
+    page says `Schlüssel alice` and has its own German phrase for the keyless case."""
     run = _render_thread_chips(
         tmp_path,
         named=[_thread_row(key_name="alice")],
@@ -8068,6 +8275,33 @@ def test_the_key_chip_is_translated_not_hardcoded(tmp_path):
     assert ">ohne Schlüssel<" in run["de"]["anon"]
     assert ">key alice<" in run["en"]["named"]
     assert ">no key<" in run["en"]["anon"]
+
+
+# -- #347: the context size of a thread --------------------------------------
+# The size of the last prompt is what the migration decision prices the prefill
+# with (`last_prompt_tokens / pp_tps`), and the page showed it nowhere. It sits
+# in the thread row after the turns and before idle/working, shortened to `70.3k`
+# — a thread row is one line, the full number is in the tooltip.
+def test_the_thread_shows_its_context_size_between_turns_and_idle(tmp_path):
+    run = _render_thread_chips(
+        tmp_path,
+        sized=[_thread_row(prompt_tokens=70349,
+                           usage={"last": {"prompt_tokens": 72681}})],
+        unsized=[_thread_row()],
+    )
+    en, de = run["en"]["sized"], run["de"]["sized"]
+    assert "ctx 70.3k" in en
+    assert "Kontext 70,3k" in de
+    # the order of the meta line: turns, then the context, then idle
+    assert (en.index("threads.registry[].turns") < en.index("ctx 70.3k")
+            < en.index("threads.registry[].idle_seconds"))
+    # the tooltip names the source, the estimate and the node's own count
+    assert "threads.registry[].prompt_tokens" in en
+    assert "node reported: 72,681 tokens" in en
+    assert "vom Knoten gemeldet: 72.681 Token" in de
+    # a thread that has sent no prompt yet reads `—`, not `0`
+    assert "ctx —" in run["en"]["unsized"]
+    assert "Kontext —" in run["de"]["unsized"]
 
 
 # -- #103: `new` names the birth, not the life -------------------------------
@@ -8375,7 +8609,7 @@ def test_the_host_card_shows_the_split_in_the_tooltip_not_in_the_cell(tmp_path):
 # pieces fit in one row cannot set `scrollWidth` past `clientWidth`.
 THREAD_CARD_WIDTH = 654.5
 THREAD_CHAR_PX = 7.05          # 12 px system UI: "maintenance" 77.3 / 11 (#77)
-THREAD_META_GAPS = 5           # `.th-meta{gap:0 10px}`, at most five gaps
+THREAD_META_GAPS = 6           # `.th-meta{gap:0 10px}`, at most six gaps (#347)
 
 
 def test_the_thread_row_fits_its_card_in_de_pl_cs_el_and_en(tmp_path):
@@ -8574,6 +8808,31 @@ def test_the_bar_can_leave_idle_out_and_then_speaks_of_load_only(rendered):
     assert [round(w, 1) for w in hidden["widths"]] == [5.8, 29.0, 4.8, 60.4]
     assert hidden["lead"].startswith("60.4 %"), hidden["lead"]
     assert _en()["load.idle"] not in hidden["lead"]
+
+
+def test_hidden_idle_bars_sum_to_one_hundred_with_lost_ticks(tmp_path):
+    """#344: with idle hidden the denominator is the sum of the shown states,
+    not `sampled − idle`. The five states do not cover `sampled_seconds`
+    exactly (lost ticks): measured on the live `/healthz`, 24 h alpha
+    summed to 99.62 %, beta 98.93 %, 7 d 99.46 / 97.54 %, 30 d 99.74 /
+    98.68 %. With idle visible the denominator stays `sampled_seconds` — the
+    row below sums to 99.9 %, not 100 %."""
+    h = json.loads(json.dumps(_healthz()))
+    h["load"]["hosts"][0].update({
+        "sampled_seconds": 86377, "idle": 64468, "loading": 80.3,
+        "prefill": 713.2, "decode": 19827, "mixed": 1195.1})
+    run = _run_stub(tmp_path, _stub_fixture(healthz=h))
+    shown = _load_rows(run["parts"]["load"])[0]
+    hidden = _load_rows(run["parts"]["load_idle_hidden"])[0]
+    # hidden: loading 80.3 + prefill 713.2 + mixed 1195.1 + decode 19827
+    # = 21815.6 s → the four segments are shares of exactly that, 100.0 %
+    assert len(hidden["widths"]) == 4
+    assert sum(hidden["widths"]) == pytest.approx(100.0, abs=0.05)
+    assert hidden["widths"][-1] == pytest.approx(19827 / 21815.6 * 100, abs=0.05)
+    # visible: unchanged, idle 64468 + states 21815.6 = 86283.6 of 86377 s
+    assert len(shown["widths"]) == 5
+    assert sum(shown["widths"]) == pytest.approx(99.9, abs=0.1)
+    assert shown["widths"][0] == pytest.approx(64468 / 86377 * 100, abs=0.05)
 
 
 def test_the_idle_toggle_names_the_state_it_is_in(rendered):
@@ -9061,8 +9320,8 @@ def test_both_reset_questions_are_in_all_sixteen_catalogs():
 
 
 # -- #240: the section names its three tables and carries the load per model --
-# The operator's words: "Die Überschrift bei 2.1 'Load per host' stimmt nicht
-# für API token, ausserdem hätte ich gerne eine Load-Statistik je Modell."
+# The operator's words: "The heading at 2.1 'Load per host' is wrong
+# for API token, besides I would like a load statistic per model."
 # So the section is called after all three tables, each table has its own
 # caption, and the third one sums two counters per model over the nodes plus the
 # one rate that is measured per model — and nothing that is not measured: no
@@ -9126,13 +9385,15 @@ def test_the_model_table_is_one_row_per_model_sorted_by_tokens(rendered):
     assert "2.35" in total[2]["text"]
 
 
-def test_the_model_table_shows_one_token_column_and_no_ptk_ctk_split(rendered):
-    """`RQ · Token · Σ tok/s`, not `RQ · PTK · CTK`: the split does not exist.
+def test_the_model_table_shows_one_token_column_whose_sum_is_ptk_plus_ctk(rendered):
+    """`RQ · Tokens · Σ tok/s` — one column, and the header names its two halves.
 
-    `_work_by_model` (`ripple/proxy.py`) sums the `total_tokens` a node reported;
-    how much of it was prompt and how much completion is not known per model, and
-    a column invented from the node's ratio would be a guess wearing a number.
-    The header says `Tokens` once — and carries the source of every column.
+    Since #259 the ledger carries `prompt_tokens` and `completion_tokens` per
+    model, so the column is the sum of the same two halves the two tables above
+    show as `PTK` and `CTK`. The operator compared the three sum rows and read
+    the difference (exactly the CTK column) as an arithmetic error (#335): the
+    header says `PTK+CTK` and the cell's tooltip prints `PTK … + CTK … = … Mtok`
+    (the next test). The header still carries the source of every column.
     """
     markup = rendered["parts"]["load"]
     table = _model_table(markup)
@@ -9141,9 +9402,8 @@ def test_the_model_table_shows_one_token_column_and_no_ptk_ctk_split(rendered):
     assert len(head) == 4
     assert _en()["load.requests"] in head[1]
     assert _en()["load.tokens"] in head[2] and "Mtok" in head[2]
+    assert _en()["load.prompt_tokens"] + "+" + _en()["load.completion_tokens"] in head[2]
     assert _en()["load.th_capacity"] in head[3]
-    assert _en()["load.prompt_tokens"] not in head[2]
-    assert _en()["load.completion_tokens"] not in head[2]
     for cell in table.head[1:]:
         assert cell["attrs"].get("data-tip"), cell["text"]
         assert _en()["common.source"] in cell["attrs"]["data-tip"]
@@ -9151,6 +9411,50 @@ def test_the_model_table_shows_one_token_column_and_no_ptk_ctk_split(rendered):
     # its tooltip says so instead of borrowing the host table's
     assert _en()["tip.load_requests_model"] in head[1] or \
            _en()["tip.load_requests_model"] in table.head[1]["attrs"]["data-tip"]
+
+
+def test_the_model_token_cell_tooltip_carries_the_split(rendered):
+    """#335: the Tokens cell says how its number is made — `PTK … + CTK … = … Mtok`.
+
+    The three sum rows of 2.1 are read side by side: the host and the key table
+    sum `PTK` and `CTK` separately, the model table's `Tokens` column is their
+    sum. A reader who compares them sees the difference (exactly the CTK
+    column) and takes it for an arithmetic error unless the cell says where the
+    number comes from. DeepSeek: 1 900 000 prompt + 252 460 completion =
+    2 152 460 tokens; the sum row: 2 080 000 + 269 979 = 2 349 979.
+    """
+    table = _model_table(rendered["parts"]["load"])
+    deepseek, qwen, total = table.body
+    tip = deepseek[2]["attrs"].get("data-tip", "")
+    assert "PTK 1.90 + CTK 0.25 = 2.15 Mtok" in tip, tip
+    assert "load.models[]" in tip, tip
+    tip = qwen[2]["attrs"].get("data-tip", "")
+    assert "PTK 0.18 + CTK 0.02 = 0.20 Mtok" in tip, tip
+    tip = total[2]["attrs"].get("data-tip", "")
+    assert "PTK 2.08 + CTK 0.27 = 2.35 Mtok" in tip, tip
+
+
+def test_a_model_row_without_counted_tokens_shows_no_split_line(tmp_path):
+    """`counted` false means the tokens are unknown, not zero — no split line.
+
+    A payload from an older server has no `load.models[]`, so the table falls
+    back to the node series (`requests_by_model`) and a row's tokens are not
+    counted: the cell shows `—` and the plain definition, never a split of
+    zeros.
+    """
+    data = _stub_fixture()
+    load = data["healthz"]["load"]
+    del load["models"], load["models_total"]
+    for host in data["healthz"]["hosts"]:
+        host["requests_by_model"] = {DEEPSEEK: 5}
+        host["tokens_by_model"] = {}
+    out = _run_stub(tmp_path, data)["parts"]["load"]
+    table = _model_table(out)
+    row = table.body[0]
+    assert row[2]["text"] == "—", row[2]
+    tip = row[2]["attrs"].get("data-tip", "")
+    assert "PTK" not in tip, tip
+    assert _en()["tip.load_tokens"] in tip, tip
 
 
 def test_the_model_table_has_no_bar(rendered):
@@ -9440,8 +9744,9 @@ def _note_text(markup: str, caption: str) -> str:
 
 
 def test_the_load_block_carries_a_period_selector(rendered):
-    """Five buttons, one pressed, and the block's own word for the choice."""
-    markup = rendered["parts"]["load"]
+    """#343: five buttons, one pressed, in the bar at the head of §2 — not in
+    2.1 any more, which only keeps the span in its sub-heads."""
+    markup = rendered["parts"]["periodBar"]
     buttons = re.findall(
         r'<button class="btn load-toggle" type="button" data-period="([^"]+)" '
         r'aria-pressed="(true|false)" onclick="loadSetPeriod\(\'([^\']+)\'\)"',
@@ -9457,14 +9762,392 @@ def test_the_load_block_carries_a_period_selector(rendered):
                       r'data-tip="([^"]+)"', markup)
     assert group and group[1] == _en()["load.period"]
     assert _en()["common.source"] in html.unescape(group[2])
+    # #343: 2.1 renders no selector of its own any more
+    assert "data-period=" not in rendered["parts"]["load"]
+    assert "loadSetPeriod" not in rendered["parts"]["load"]
+    # the bar carries the "hide models without traffic" toggle beside it
+    assert 'class="btn load-toggle dist-hide-idle"' in markup
+    assert _en()["dist.hide_idle"] in markup
+    assert 'onclick="distToggleHideIdle()"' in markup
 
 
 def test_the_selector_stands_above_the_bars_it_answers_for(rendered):
-    """The choice belongs to the whole block, so it sits over the block — not in
-    the legend row, which belongs to the bar alone."""
-    markup = rendered["parts"]["load"]
-    assert markup.index("data-period=") < markup.index('class="load-split"')
-    assert markup.index("data-period=") < markup.index('class="loadbars"')
+    """#343: the bar stands at the head of §2 and sticks over §2 and 2.1; the
+    shell puts it before both sections, so it never shows above §1."""
+    shell = _stub_fixture()["shell"]
+    assert shell.index('id="periodBar"') < shell.index('id="dist"')
+    assert shell.index('id="dist"') < shell.index('id="load"')
+    bar = rendered["parts"]["periodBar"]
+    assert bar.index("data-period=") < bar.index("dist-hide-idle")
+
+
+def test_the_period_bar_is_hidden_without_a_period(tmp_path):
+    """#343: an older server names no period; the bar stays empty and §2 falls
+    back to the 900 s deques (no period columns, no `now` band on the rates).
+    #344: the comparison triple (Ziel/Ist/Abweichung) keeps its now band — it
+    is a now-value with or without a period."""
+    h = json.loads(json.dumps(_healthz()))
+    h["load"].pop("period")
+    run = _run_stub(tmp_path, _stub_fixture(healthz=h))
+    assert run["parts"]["periodBar"] == ""
+    dist = run["parts"]["dist"]
+    assert "dper" not in dist
+    assert "drate ctx now" not in dist
+    assert " now both" not in dist
+    assert 'class="dc num bal now l"' in dist
+    assert _en()["dist.req_window_tip"] in dist
+
+
+# -- #343: period columns, the neutral now band, the hide-idle toggle --------
+def test_the_period_columns_carry_the_period_label(rendered):
+    """#343: `⌀ tok/s` and `Anfragen` name the period they cover — in the head
+    of every block, not only in 2.1."""
+    en = _en()
+    dist = rendered["parts"]["dist"]
+    fleet = _fleet_block(dist)
+    assert en["load.th_rate"] in fleet
+    assert "÷ n · " + en["load.period_reset"] in fleet
+    assert en["dist.th_rate_now"] in fleet
+    # the requests sub-head names the period the column counts over
+    assert '<span class="key">' + en["load.period_reset"] + "</span>" in fleet
+    assert '<span class="key">' + en["load.period_reset"] + "</span>" in (
+        _dist_blocks(dist)[DEEPSEEK])
+    # the live-state triple carries no period label: `Ist`, `Ziel`, `Abweichung`
+    for key in (DEEPSEEK, "__fleet"):
+        block = fleet if key == "__fleet" else _dist_blocks(dist)[key]
+        group = re.search(r'<span class="dc-group">(.*?)</span>\s*$',
+                          block.split('<div class="dist-cols"')[1].split("</div>")[0],
+                          re.S)[1]
+        assert en["load.period_reset"] not in group, key
+
+
+def test_the_unit_headers_are_not_uppercased(rendered, css, js):
+    """#343: `tok/s` is a unit, not a word — `TOK/S` read `S` as siemens."""
+    assert ".th-main.unit,.dist-cols .dc b.unit{text-transform:none}" in css
+    dist = rendered["parts"]["dist"]
+    assert '<b class="unit">tok/s</b>' in dist
+    assert '<b class="unit">⌀ tok/s</b>' in dist
+    assert "<b>TOK/S</b>" not in dist and "<b>Tok/s</b>" not in dist
+    load = rendered["parts"]["load"]
+    assert 'class="th-main unit"' in load
+    assert _en()["load.th_capacity"] in load
+    models = rendered["parts"]["models"]
+    assert 'class="th-main unit"' in models
+
+
+def test_the_now_band_is_one_neutral_band(rendered, css):
+    """#343: `now` is a neutral grey band with outer edges — not a state colour
+    (green is `healthy` and the decode blink) and not a second grey box."""
+    assert "--now-bg:rgba(232,236,241,.06)" in css
+    assert "--now-bd:rgba(232,236,241,.22)" in css
+    assert ".now.l{box-shadow:inset 1px 0 0 var(--now-bd)}" in css
+    assert ".now.r{box-shadow:inset -1px 0 0 var(--now-bd)}" in css
+    assert ".now.both{box-shadow:inset 1px 0 0 var(--now-bd),inset -1px 0 0 var(--now-bd)}" in css
+    assert "#models th.now,#models td.now{background:var(--now-bg)}" in css
+    assert ".dist-cols .dc.now{background:var(--now-bg)}" in css
+    assert ".dist-row .now{align-self:stretch" in css
+    # the band closes between rows: the raster has no gap and no row margin
+    row = _rule(css, ".dist-row")
+    assert "gap:0" in row and "margin-bottom" not in row
+    # the header rule is the only line across the band, on the cell
+    assert ".dist-cols .dc{" in css and "border-bottom:1px solid var(--line)" in _rule(
+        css, ".dist-cols .dc")
+    # and it is gone where the model table becomes blocks
+    assert "#models th.now,#models td.now{background:none;box-shadow:none}" in css
+    # the band in the markup: three `now` cells in Tab 3, the rate outside it
+    models = rendered["parts"]["models"]
+    thead = models.split("<thead>")[1].split("</thead>")[0]
+    assert thead.count("now l") == 1 and thead.count("now r") == 1
+    assert thead.count('class="num now"') == 1
+    assert 'class="num dtps"' not in thead and "dtps" not in thead
+
+
+def test_the_period_bar_sticks_from_the_second_section_to_the_end_of_2_1(css, page):
+    """#343/#344: the bar is sticky under the tab bar (which stays on top),
+    opaque, and its containing block is the §2 section that also holds 2.1 —
+    not §1. Since #344 the bar stands under the §2 heading, not above it."""
+    bar = _rule(css, ".period-bar")
+    assert "position:sticky" in bar and "top:var(--tabbar-h)" in bar
+    assert "background:var(--bg)" in bar and "z-index:10" in bar
+    tabs = _rule(css, ".tabs")
+    assert "z-index:20" in tabs
+    wrap = page.index('<section class="dist-period-wrap">')
+    head = page.index('data-i18n="sec.dist"')
+    assert wrap < head < page.index('id="periodBar"') < page.index('id="dist"')
+    assert page.index('id="dist"') < page.index('id="load"')
+    # the wrapper is the §2 section and closes after 2.1, before §3:
+    # `id="load"` … `</div>` (panel) `</section>` (2.1) `</section>` (wrapper)
+    # `</section>` (tab panel)
+    assert re.search(r'id="load".*?</div>\s*</section>\s*</section>\s*</section>', page, re.S)
+    assert page.count('class="dist-period-wrap"') == 1
+
+
+def test_the_comparison_columns_carry_the_now_band(rendered):
+    """#344 (decision 8a): Ziel, Ist and Abweichung are now-values (target
+    share, share of bound slots), so the three header cells and the three body
+    cells carry the neutral now band with its outer edges — left on Ziel, none
+    on Ist, right on Abweichung. The period columns (`⌀ tok/s`, Anfragen) stay
+    unbanded."""
+    dist = rendered["parts"]["dist"]
+    blocks = _dist_blocks(dist)
+    blocks["__fleet"] = _fleet_block(dist)
+    assert len(blocks) > 1
+    for key, block in blocks.items():
+        cols = block.split('<div class="dist-cols"')[1].split("</div>")[0]
+        group = re.search(r'<span class="dc-group">(.*?)</span>\s*$', cols, re.S)
+        assert group, key
+        assert group[1].count('class="dc num bal now l"') == 1, key
+        assert group[1].count('class="dc num bal now"') == 1, key
+        assert group[1].count('class="dc num bal now r"') == 1, key
+        # the period columns do not carry the band
+        assert 'class="dc num tip dper ctx"' in cols, key
+        assert 'class="dc num tip dreq ctx"' in cols, key
+        assert "dper ctx now" not in cols and "dreq ctx now" not in cols, key
+        row = block.split('<div class="dist-row')[1].split("</div>")[0]
+        assert row.count('class="dval bal now l"') == 1, key
+        assert row.count('class="dval bal now"') == 1, key
+        assert row.count('class="dval bal now r"') == 1, key
+        assert 'class="dval num tip dper ctx"' in row, key
+        assert 'class="dval num tip dreq ctx"' in row, key
+        assert "dper ctx now" not in row and "dreq ctx now" not in row, key
+
+
+def test_the_load_model_capacity_column_carries_the_now_band(rendered, css):
+    """#345: `Σ tok/s` in 2.1 is the current 5-s bucket — a now value.
+
+    The header cell and every body cell (including the total row) carry the
+    same neutral band and both inset edges (`now both`); the fill rule beats
+    `thead th`'s own `--surface-2`.
+    """
+    table = _model_table(rendered["parts"]["load"])
+    assert "now both" in table.head[3]["attrs"].get("class", "")
+    assert table.body, "the model table has no body"
+    for row in table.body:
+        assert "now both" in row[3]["attrs"].get("class", ""), row[0]["text"]
+    assert ".load-models th.now,.load-models td.now{background:var(--now-bg)}" in css
+
+
+def test_unloaded_model_rows_carry_no_now_band(css):
+    """#345: `tr.dim` (and `tr.off`, also dim) are models that are not loaded;
+    `now` is undefined there and the band must not give the unloaded block
+    weight. Loaded rows and the header keep the band."""
+    rule = "#models tbody tr.dim td.now,#models tbody tr.off td.now{background:none;box-shadow:none}"
+    assert rule in css
+    # after the hover rule, or hovering would paint the band back in
+    assert css.index("#models tbody tr:hover td.now{") < css.index(rule)
+    assert "#models th.now,#models td.now{background:var(--now-bg)}" in css
+
+
+def test_the_section_two_head_carries_the_now_band_legend(page, css):
+    """#345: one short line in the §2 block head says what the grey band
+    means, as a chip in the band itself (`--now-bg`, both inset edges)."""
+    fleet = _panel_html(page, "fleet")
+    head = fleet[fleet.index('<span class="idx">2</span>'):fleet.index('id="periodBar"')]
+    assert 'data-i18n="sec.dist.hint"' in head
+    assert '<span class="now-legend now both" data-i18n="sec.dist.now_legend"></span>' in head
+    rule = _rule(css, ".now-legend")
+    assert "background:var(--now-bg)" in rule
+    assert "color:inherit" in rule
+    # the two inset edges come from `.now.both`, the same rule as a now cell
+    assert ".now.both{box-shadow:inset 1px 0 0 var(--now-bd),inset -1px 0 0 var(--now-bd)}" in css
+
+
+def test_the_models_head_carries_the_same_now_legend(page):
+    """#349: the §3 block head repeats the legend of §2 — the same chip, the
+    same id, beside its own hint. The Models table is the other place that
+    draws the grey now band, so the sentence belongs in both heads."""
+    models = _panel_html(page, "models")
+    head = models[:models.index('id="models"')]
+    assert 'data-i18n="sec.models.hint"' in head
+    assert '<span class="now-legend now both" data-i18n="sec.dist.now_legend"></span>' in head
+    # the hint is no longer an empty element that swallows its own span
+    assert '<p class="hint" data-i18n="sec.models.hint">' not in head
+
+
+def test_the_distribution_cells_draw_no_second_separator(css):
+    """#344: `.dist-row` is itself a `.tip` and draws the row's dotted
+    separator; the numeric cells inside carry `.tip` too and drew a second
+    dotted line right above it (four in the fleet block, three in the model
+    blocks). Inside the distribution the cell loses its own underline while
+    the tooltip keeps its cursor and `data-tip`. The header keeps its single
+    solid line from `.dist-cols .dc` — a reset on `.dist-cols .tip` would
+    delete it, because the two selectors have equal specificity."""
+    assert ".dist-row .tip{border-bottom:0}" in css
+    # the reset comes after the `.tip` rule it overrides
+    assert css.index(".tip{position:relative") < css.index(".dist-row .tip{border-bottom:0}")
+    assert ".dist-cols .tip{border-bottom:0}" not in css
+    assert "border-bottom:1px solid var(--line)" in _rule(css, ".dist-cols .dc")
+    assert "cursor:help" in _rule(css, ".tip")
+
+
+HINT_HARNESS = r"""
+'use strict';
+const fs = require('fs'), vm = require('vm');
+const jsPath = process.argv[2], fixturePath = process.argv[3];
+const fixture = JSON.parse(fs.readFileSync(fixturePath, 'utf8'));
+
+function makeEl(tag) {
+  const el = {tag: tag || 'div', value: '', childNodes: [], attributes: [], html: '',
+              _text: '', focused: false};
+  Object.defineProperty(el, 'innerHTML', {
+    get() { return el.html; }, set(v) { el.html = String(v); },
+  });
+  Object.defineProperty(el, 'textContent', {
+    get() { return el._text; }, set(v) { el._text = String(v); },
+  });
+  if (tag === 'template') el.content = {childNodes: []};
+  el.appendChild = () => {}; el.removeChild = () => {}; el.replaceChild = () => {};
+  el.setAttribute = (k, v) => {
+    el.attributes = el.attributes.filter(a => a.name !== k);
+    el.attributes.push({name: k, value: String(v)});
+  };
+  el.getAttribute = k => {
+    const a = el.attributes.find(x => x.name === k);
+    return a ? a.value : null;
+  };
+  el.hasAttribute = k => el.attributes.some(x => x.name === k);
+  el.removeAttribute = k => { el.attributes = el.attributes.filter(x => x.name !== k); };
+  el.addEventListener = () => {};
+  el.focus = () => { el.focused = true; };
+  return el;
+}
+const hint = makeEl('p');
+hint.setAttribute('id', 'loadHint');
+hint.setAttribute('data-i18n', 'sec.load.hint');
+const elements = new Map([['loadHint', hint]]);
+const document = {
+  body: makeEl('body'), documentElement: makeEl('html'), activeElement: null,
+  getElementById(id) {
+    if (!elements.has(id)) elements.set(id, makeEl('div'));
+    return elements.get(id);
+  },
+  querySelector() { return null; },
+  querySelectorAll(sel) { return sel === '[data-i18n]' ? [hint] : []; },
+  addEventListener() {},
+  createElement(tag) { return makeEl(tag); },
+  importNode(node) { return node; },
+};
+async function fetchStub(url) {
+  const key = String(url).replace(/^\//, '');
+  const body = fixture[key];
+  if (body === undefined) throw new Error('no fixture for ' + url);
+  return {ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body)};
+}
+const sandbox = {
+  Date, document,
+  location: new Proxy({}, {get() { throw new Error('the page must not navigate'); }}),
+  history: {replaceState() {}},
+  window: {confirm: () => false, addEventListener() {}, removeEventListener() {}},
+  sessionStorage: {getItem: () => null, setItem() {}, removeItem() {}},
+  fetch: fetchStub,
+  setInterval: () => 0,
+  setTimeout: fn => { if (typeof fn === 'function') fn(); return 0; },
+  clearTimeout: () => {},
+  console: {log() {}, warn() {}, error() {}},
+};
+sandbox.globalThis = sandbox;
+(async () => {
+  vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(jsPath, 'utf8'), sandbox, {filename: jsPath});
+  const api = sandbox.RIPPLE;
+  await api.ready;
+  const out = {en: hint.textContent};
+  api.chooseLang('de');
+  out.de = hint.textContent;
+  api.chooseLang('en');
+  out.en_again = hint.textContent;
+  const old = JSON.parse(JSON.stringify(fixture.healthz));
+  delete old.load.period;
+  api.renderLoad(old);
+  out.noperiod = hint.textContent;
+  process.stdout.write(JSON.stringify(out));
+})().catch(err => {
+  process.stderr.write(String(err && err.stack ? err.stack : err) + '\n');
+  process.exit(1);
+});
+"""
+
+
+def test_the_load_hint_names_the_period(tmp_path, page):
+    """#344: the 2.1 hint names the period in the bar's own words (`Zeitraum:
+    7 Tage`, `period: 7 days`); a language switch restores the composed text
+    after `data-i18n` overwrote it; a server without `load.period` keeps the
+    plain hint."""
+    assert 'id="loadHint"' in page
+    assert 'id="loadHint" data-i18n="sec.load.hint"' in page
+    h = json.loads(json.dumps(_healthz()))
+    h["load"].update(period="7d", window_seconds=604800.0)
+    work = tmp_path / "hint"
+    work.mkdir()
+    fixture = work / "fixture.json"
+    fixture.write_text(json.dumps({
+        "healthz": h, "stats": _stats(), "config": _config(), **_catalogs(),
+    }), encoding="utf-8")
+    harness = work / "hint_harness.js"
+    harness.write_text(HINT_HARNESS, encoding="utf-8")
+    proc = subprocess.run([NODE, str(harness), str(STATIC / "dashboard.js"), str(fixture)],
+                          capture_output=True, text=True, timeout=120)
+    assert proc.returncode == 0, proc.stderr
+    out = json.loads(proc.stdout)
+    en, de = _en(), _de()
+    want_en = en["sec.load.hint"] + " · " + en["sec.load.hint_period"].replace(
+        "{period}", en["load.period_7d"])
+    want_de = de["sec.load.hint"] + " · " + de["sec.load.hint_period"].replace(
+        "{period}", de["load.period_7d"])
+    assert out["en"] == want_en
+    assert "period: 7 days" in out["en"]
+    assert out["de"] == want_de
+    assert "Zeitraum: 7 Tage" in out["de"]
+    assert out["en_again"] == want_en
+    assert out["noperiod"] == en["sec.load.hint"]
+
+
+def test_the_hide_idle_toggle_defaults_off_and_shows_its_state(rendered):
+    """#343: the toggle is off by default (a resident model called rarely must
+    not blink out, #107) and says so with `aria-pressed`."""
+    bar = rendered["parts"]["periodBar"]
+    assert 'aria-pressed="false" onclick="distToggleHideIdle()"' in bar
+    on = rendered["parts"]["periodBar_on"]
+    assert 'aria-pressed="true" onclick="distToggleHideIdle()"' in on
+
+
+def test_hide_idle_folds_idle_blocks_into_one_line(tmp_path):
+    """#343: on, the blocks without traffic, without a bound thread and not
+    loading fold into one line; clicking it expands them for this view."""
+    run = _run_stub(tmp_path, _stub_fixture(healthz=_healthz_quiet()))
+    en = _en()
+    hidden = run["parts"]["dist_idle_hidden"]
+    assert 'class="btn dist-idle-line"' in hidden
+    assert en["dist.idle_line"].replace("{n}", "2") in hidden
+    blocks = _dist_blocks(hidden)
+    assert RESIDENT not in blocks and HALF not in blocks
+    assert "__fleet" in hidden
+    # the line sits after the blocks it folds, inside #dist
+    assert hidden.rindex("dist-idle-line") > hidden.rindex("dist-block")
+    # clicking expands them below the line, which stays
+    opened = run["parts"]["dist_idle_open"]
+    assert RESIDENT in _dist_blocks(opened) and HALF in _dist_blocks(opened)
+    assert opened.index("dist-idle-line") < opened.index('data-key="' + RESIDENT + '"')
+    assert 'aria-expanded="true"' in opened
+    # off (the default): no line, all blocks
+    assert "dist-idle-line" not in run["parts"]["dist"]
+
+
+def test_the_now_column_values_are_the_series_node_bucket(tmp_path):
+    """#343: the fleet's two `now` cells are `total[bucket]` and `total / n` of
+    the node's own bucket; `n = 0` is a sampled idle bucket and reads `—`."""
+    h = _healthz_fleet_rates()
+    h["hosts"][1]["series_node"] = {"bucket": 0, "n": [0], "total": [0.0]}
+    run = _run_stub(tmp_path, _stub_fixture(healthz=h))
+    rows = _fleet_rows(run["parts"]["dist"])
+    assert _fleet_rate_cells(rows["alpha"])[:2] == ("60.0", "30.0")
+    assert _fleet_rate_cells(rows["beta"])[:2] == ("0.0", "—")
+    # a node without a bucket at all reads `—` in both
+    h["hosts"][0].pop("series_node")
+    (tmp_path / "nobucket").mkdir()
+    run2 = _run_stub(tmp_path / "nobucket", _stub_fixture(healthz=h))
+    rows2 = _fleet_rows(run2["parts"]["dist"])
+    assert _fleet_rate_cells(rows2["alpha"])[:2] == ("—", "—")
 
 
 @pytest.mark.parametrize("period,window,duration", [
@@ -10078,7 +10761,7 @@ def test_the_node_panel_sits_in_its_own_tab(page, js):
     assert "sec.nodes" not in ops
     assert js.count("TABS = ['fleet', 'models', 'threads', 'history', 'ops', 'nodes']") == 1
 
-# -- der Fahrtenschreiber (issue #83) ---------------------------------------
+# -- the tachograph (issue #83) ---------------------------------------------
 # The contract, fixed in the issue before the work started: `hosts[].series` is
 # one entry per model, oldest first, `bucket_s` 5 and `window_s` 900, and
 # `total[i] == n[i] * rate[i]`. A bucket without a sample is `null` — the
@@ -10524,13 +11207,13 @@ def test_the_line_is_the_node_total_from_the_payload(series_run):
 
 
 def test_the_zero_sits_on_the_line_the_card_draws(series_run, css):
-    """#145: die Null der Kurve ist die Trennlinie der Karte, nicht 9 px darueber.
+    """#145: the zero of the curve is the card's divider, not 9 px above it.
 
-    Der Betreiber hatte die graue Linie unter der Grafik als Nulllinie gelesen —
-    sie lag 9 px unter der echten Null (3 px Fussluft im viewBox + 6 px Padding),
-    und damit wirkten die zwei Reihen wie zwei Skalen. Jetzt liegt die Null auf
-    der Unterkante (`SPARK_FLOOR = 0`), `.spark` hat kein Padding mehr, und die
-    Linie ist einen Ton heller (`--line-2`), damit sie als Achse gelesen wird.
+    The operator had read the grey line under the chart as the zero line —
+    it lay 9 px below the real zero (3 px foot air in the viewBox + 6 px padding),
+    and so the two rows looked like two scales. Now the zero lies on
+    the bottom edge (`SPARK_FLOOR = 0`), `.spark` has no padding any more, and the
+    line is one tone lighter (`--line-2`), so that it reads as an axis.
     """
     assert series_run["FLOOR"] == 0
     block = re.search(r"\n  \.spark\{([^}]*)\}", css)[1]
@@ -10541,19 +11224,19 @@ def test_the_zero_sits_on_the_line_the_card_draws(series_run, css):
     g = series_run["geom"]
     base = series_run["H"] - series_run["FLOOR"]
     ys = [y for sub in _subpaths(g["total"]) for _, y in sub]
-    assert max(ys) <= base                       # nichts liegt unter der Null
+    assert max(ys) <= base                       # nothing lies below zero
     lo = min(v for v in SERIES_TOTAL if v is not None)
     assert max(ys) == pytest.approx(
         base - lo / g["max"] * (base - series_run["PAD"]), abs=0.05)
 
 
 def test_the_omlx_version_in_the_foot_is_not_grey(css, series_run):
-    """#145: die oMLX-Version steht in `--fg`, nicht im Grau der Zaehler daneben.
+    """#145: the oMLX version stands in `--fg`, not in the grey of the counters next to it.
 
-    Der Betreiber (21.11.): „dieser Wert ist wichtig und geht im Moment etwas
-    unter". Die Fusszeile ist sonst `--fg-3`; die Version ist dort der einzige
-    Wert, der den Stand des Knotens beschreibt, und ein grauer Stand liest sich
-    wie ein Zaehler.
+    The operator (21.11.): "this value is important and currently gets a bit
+    lost". The foot line is otherwise `--fg-3`; the version is the only
+    value there that describes the state of the node, and a grey state reads
+    like a counter.
     """
     rule = re.search(r"\.host-foot \.ver\{([^}]*)\}", css)
     assert rule and "color:var(--fg)" in rule[1]
@@ -10855,24 +11538,24 @@ def test_the_svg_survives_the_two_second_patch(series_stub):
     assert series_stub["parts"]["fleet"].count("<svg") == 3
     assert _unknown_ids(series_stub) == []
     assert series_stub["unchanged_templates"] == 0
-    # Nur die drei Blöcke mit übersetztem `data-label` (#134, #135) — siehe
-    # `LANG_SHAPE_LABELS`; die Flotte ist keiner davon.
+    # Only the three blocks with a translated `data-label` (#134, #135) — see
+    # `LANG_SHAPE_LABELS`; the fleet is none of them.
     assert sorted(series_stub["lang_shape_diffs"]) == LANG_SHAPE_LABELS
     assert "fleet" not in series_stub["lang_shape_diffs"]
 
 
-# -- der Zeiger auf der Kurve (issue #102) ----------------------------------
-# Die Fläche ist 34 px hoch und trägt keine y-Achse: eine Skala wäre dort kleiner
-# als ihre Beschriftung. Der Zeiger ersetzt sie — er nennt beide Zahlen des
-# Buckets, auf den er zeigt, in der Kopfzeile, wo die Legende steht. Der Zustand
-# liegt in einer Modulvariable und wird von `sparkline()` gelesen, damit ihn der
-# 2-s-Patch von selbst trägt: `apply()` baut die Zeichenkette neu, und die
-# Zeichenkette ist die Funktion dieses Zustands.
+# -- the pointer on the curve (issue #102) ----------------------------------
+# The area is 34 px high and carries no y-axis: a scale there would be smaller
+# than its label. The pointer replaces it — it names both numbers of the
+# bucket it points at, in the header where the legend stands. The state
+# lies in a module variable and is read by `sparkline()`, so that the
+# 2-s patch carries it by itself: `apply()` rebuilds the string, and the
+# string is the function of this state.
 #
-# Gemessen wird am echten Reconciler, nicht an der Zeichenkette: der Harness
-# unten ist ein kleines DOM (parse, importNode, sync) wie `dashboard_dom_stub.js`,
-# aber ohne Tick — die drei Container, die dieser Vertrag braucht, sind `fleet`
-# und die zwei Karten darin.
+# Measured on the real reconciler, not on the string: the harness
+# below is a small DOM (parse, importNode, sync) like `dashboard_dom_stub.js`,
+# but without a tick — the three containers this contract needs are `fleet`
+# and the two cards in it.
 SPARK_PATCH_HARNESS = r"""
 'use strict';
 const fs = require('fs'), vm = require('vm');
@@ -11178,13 +11861,13 @@ def test_the_readout_survives_the_two_second_patch(spark_patch):
     assert len(cleared["keys"]) == 1 and cleared["keys"][0] == "total"
 
 
-# -- der Readout folgt der Linie (issue #105) --------------------------------
-# Der Betreiber fand den Widerspruch beim ersten Hovern: jeder zweite Bucket
-# zeigte keinen Wert, obwohl die Linie dort durchgezogen war. Die Sondierung
-# (10 s in 5-s-Eimer) ist die Auflösung der Daten, kein Defekt — der Defekt war,
-# dass Zeichnung und Zahl zwei verschiedene Regeln anwandten. `seriesValueAt()`
-# ist die eine Regel; sie nimmt `SPARK_HOLD` als Parameter, damit der nächste
-# Tuning-Schritt nicht wieder zwei Konstanten hinterlässt.
+# -- the readout follows the line (issue #105) -------------------------------
+# The operator found the contradiction on the first hover: every second bucket
+# showed no value, although the line was drawn through there. The probing
+# (10 s in 5-s buckets) is the resolution of the data, not a defect — the defect was
+# that drawing and number applied two different rules. `seriesValueAt()`
+# is the one rule; it takes `SPARK_HOLD` as a parameter, so that the next
+# tuning step does not leave two constants behind again.
 def test_a_bucket_with_a_probe_keeps_its_own_value(series_run):
     """(a) A measured bucket is what it is: no marker, no neighbour's number."""
     assert series_run["at"]["sample"] == {"value": 60.4, "held": False}
@@ -11446,14 +12129,14 @@ def test_the_total_row_is_separated_by_an_axis_not_by_a_ring(css):
     assert "#load .loadrow.total .lr-name" not in css   # no quieter override left
     assert "opacity" not in total
     assert "outline" not in total                # the ring is gone, not moved
-    # …und seit #142 wird die Summe an der **Helligkeit** erkannt, nicht an der
-    # Höhe. Der 50-%-Balken aus #138 war das einzige hohe Element im Panel und zog
-    # den Blick von den Knoten weg; die Achse klebte mit 8 px am Balken. Ein
-    # Rahmen wurde in 1, 2 und 3 px gemessen und verworfen (unsichtbar /
-    # konkurrierend / frisst 6 von 14 px). Was bleibt, ist die Regel aus #106:
-    # keine zweite Farbe, kein Ring, keine Deckkraft — dieselbe Größe, eine Stufe
-    # heller. Die fünf Segmentfarben der Summe liegen exakt 9 L* über denen der
-    # Teile, bei gleichem Farbton und gleicher Buntheit (CIE Lab, nicht HSL).
+    # …and since #142 the sum is recognised by its **brightness**, not by its
+    # height. The 50 % bar from #138 was the only tall element in the panel and drew
+    # the eye away from the nodes; the axis stuck 8 px to the bar. A
+    # border was measured at 1, 2 and 3 px and rejected (invisible /
+    # competing / eats 6 of 14 px). What remains is the rule from #106:
+    # no second colour, no ring, no opacity — the same size, one step
+    # brighter. The five segment colours of the sum lie exactly 9 L* above those of the
+    # parts, with the same hue and the same chroma (CIE Lab, not HSL).
     m_base = re.search(r"\n  #load \.loadbar\{([^}]*)\}", css)
     assert m_base, "die Balkenhöhe steht nicht mehr in der Datei"
     h_base = re.search(r"height:(\d+)px", m_base.group(1))
@@ -11490,8 +12173,8 @@ def test_the_total_row_is_separated_by_an_axis_not_by_a_ring(css):
     assert lum(hexof("--line-3")) > track        # darker than the track, but a step
     assert lum(hexof("--line-3")) - track > 0.03 # …that the eye can take
 
-    # Die Summe ist eine Stufe heller, nicht größer (#142): jede der fünf Farben
-    # liegt exakt 9 L* über ihrer Grundfarbe — und die Zeile zieht sie auch.
+    # The sum is one step brighter, not larger (#142): each of the five colours
+    # lies exactly 9 L* above its base colour — and the row pulls them too.
     def lstar(h):
         def ch(v):
             v = v / 255
@@ -11505,28 +12188,28 @@ def test_the_total_row_is_separated_by_an_axis_not_by_a_ring(css):
             ("prefill", "--warn", "--sum-prefill"), ("decode", "--ok", "--sum-decode"),
             ("mixed", "--maint", "--sum-mixed")):
         step = lstar(hexof(sum_name)) - lstar(hexof(base_name))
-        # Eine Wahrnehmungsstufe, kein exakter Wert: das Orange (`--warn`) sitzt am
-        # Rand von sRGB — die ideale Farbe (L* +9 bei gleichem a*/b*) liegt
-        # außerhalb, `#ffbb55` ist mit ΔE76 2,1 die nächste darstellbare und kommt
-        # auf +8,4. Die anderen vier treffen 9,0 auf eine Nachkommastelle.
+        # One perceptual step, not an exact value: the orange (`--warn`) sits at
+        # the edge of sRGB — the ideal colour (L* +9 with the same a*/b*) lies
+        # outside, `#ffbb55` is the nearest representable with ΔE76 2,1 and comes
+        # to +8,4. The other four hit 9,0 to one decimal place.
         assert abs(step - 9) <= 0.7, (base_name, round(step, 1))
         assert f"#load .loadrow.total .seg-{cls}{{background:var({sum_name})}}" in css, cls
 
 
 def test_no_comment_ends_in_the_middle_of_its_line(css, js):
-    """Ein `*/` mitten im Kommentar beendet ihn vorzeitig — und nimmt die nächste
-    Deklaration mit (#142).
+    """A `*/` in the middle of a comment ends it early — and takes the next
+    declaration with it (#142).
 
-    Der Satz „Ziel sind +9 L* bei gleichem a*/b*" enthält den Kommentar-Terminator
-    wörtlich. Der Parser schloss den Kommentar dort, der Rest des Satzes wurde zu
-    CSS-Müll, und `--sum-idle:#929dac` fiel mit ihm weg: `background:var(--sum-idle)`
-    hatte damit keinen Wert, der Idle-Abschnitt der Summenzeile malte
-    `transparent` und wirkte fast schwarz. **Die Suite war dabei grün** — jeder
-    Test las die Datei als Text, und textuell stand alles da. Deshalb prüft
-    dieser Test die Kommentare selbst, in beiden Dateien: hinter einem Kommentar
-    steht auf derselben Zeile nichts außer schließender Klammer oder Semikolon
-    (`catch (e) { /* … */ }` ist erlaubt), nie ein Satzteil. `a*/b*` schreibt
-    sich `a* und b*`.
+    The sentence "target is +9 L* with the same a*/b*" contains the comment terminator
+    literally. The parser closed the comment there, the rest of the sentence became
+    CSS junk, and `--sum-idle:#929dac` fell with it: `background:var(--sum-idle)`
+    had no value then, the idle section of the sum row painted
+    `transparent` and looked almost black. **The suite was green meanwhile** — every
+    test read the file as text, and textually everything was there. Therefore
+    this test checks the comments themselves, in both files: after a comment
+    stands nothing on the same line except a closing bracket or semicolon
+    (`catch (e) { /* … */ }` is allowed), never a part of a sentence. `a*/b*` is written
+    as `a* and b*`.
     """
     bad = []
     for name, text in (("dashboard.css", css), ("dashboard.js", js)):
@@ -11702,14 +12385,14 @@ def test_the_slots_sub_label_is_one_short_number_and_may_wrap(css, rel_loads):
 
 
 def test_the_metric_cells_stay_equal_wide(css):
-    """Gleiche Spalten *und* nichts abgeschnitten: ungleiche Spalten
-    (`auto`/`1fr`) hätten das Abschneiden gelöst, aber die zwei Host-Karten wären
-    nicht mehr pixelgleich — die Karten sind das Vergleichsbild. #145 hat die
-    vierte Zelle in zwei geteilt, #210 die Kurve als sechste hinzugefügt, #237
-    die Rate je Anfrage wieder herausgenommen: fünf Zellen plus die breite
-    Cache-Zeile. Die Unterzeile darf umbrechen, die Spalten bleiben gleich breit,
-    kein `auto`. Der Test hält beides fest, damit es nicht beim nächsten
-    Layout-Wunsch stillschweigend zurückkommt.
+    """Equal columns *and* nothing cut off: unequal columns
+    (`auto`/`1fr`) would have solved the cutting, but the two host cards would
+    no longer be pixel-identical — the cards are the comparison image. #145 split the
+    fourth cell in two, #210 added the curve as the sixth, #237
+    took the per-request rate out again: five cells plus the wide
+    cache line. The sub-line may wrap, the columns stay equally wide,
+    no `auto`. The test holds both, so that it does not quietly come back at the next
+    layout wish.
     """
     metrics = re.search(r"\.metrics\{([^}]*)\}", css)
     assert metrics
@@ -11717,12 +12400,12 @@ def test_the_metric_cells_stay_equal_wide(css):
     assert "auto" not in metrics[1]
 
 
-# -- die eine tok/s-Zelle der Karte (#237) -----------------------------------
-# Bis #237 standen hier zwei Raten aus `hosts[].series` — links pro Thread,
-# rechts die Summe eines **Modells**, dessen Name nirgends stand. Seit #237 gibt
-# es eine Zelle: die Summe des Knotens aus `hosts[].series_node`, mit einem Wort
-# für ihren Zustand und dem Alter der Messung. Die Rate je Anfrage ist eine
-# Eigenschaft eines Modells und steht in der Verteilung.
+# -- the one tok/s cell of the card (#237) -----------------------------------
+# Until #237 two rates stood here from `hosts[].series` — left per thread,
+# right the sum of a **model** whose name stood nowhere. Since #237 there is
+# one cell: the node's sum from `hosts[].series_node`, with a word
+# for its state and the age of the measurement. The per-request rate is a
+# property of a model and stands in the distribution.
 
 RATE_CELL = re.compile(
     r'<div class="metric tip cell flip rate rate-t" data-tip="([^"]*)">'
@@ -11740,7 +12423,7 @@ def _rate_cells(card: str) -> list:
 
 @pytest.fixture(scope="module")
 def noseries(tmp_path_factory) -> str:
-    """Eine Karte ohne `series` — der Knoten hat noch keine Probe geliefert."""
+    """A card without `series` — the node has not delivered a sample yet."""
     return _run_stub(tmp_path_factory.mktemp("noseries"), _stub_fixture())["parts"]["fleet"]
 
 
@@ -11793,11 +12476,11 @@ def test_a_card_without_series_names_the_restart_where_a_curve_exists(noseries):
         assert sub == "no samples yet", (lbl, sub)
 
 
-# -- die Messung des Servers auf der Karte (#98) -----------------------------
-# oMLX liefert in `usage` mit, was es selbst gemessen hat; `/healthz →
-# hosts[].usage` fasst es je Knoten zusammen. Die Karte zeigt **eine** Zahl:
-# `cached_tokens` der letzten Antwort gegen ihren Prompt. Geprüft wird, was
-# gerendert wird — `689 / 694` und `99 % cached` —, nicht dass ein Feld existiert.
+# -- the server's measurement on the card (#98) ------------------------------
+# oMLX reports in `usage` what it measured itself; `/healthz →
+# hosts[].usage` summarises it per node. The card shows **one** number:
+# `cached_tokens` of the last answer against its prompt. What is checked is what
+# is rendered — `689 / 694` and `99 % cached` —, not that a field exists.
 CACHE_USAGE = {
     "host": "alpha", "samples": 3, "last_at": FROZEN,
     "last": {"cached_tokens": 689, "prompt_tokens": 694,
@@ -11812,7 +12495,7 @@ CACHE_USAGE = {
 
 
 def _cache_healthz(usage) -> dict:
-    """`_healthz()` mit einer Messung je Knoten — oder ganz ohne (`None`)."""
+    """`_healthz()` with one measurement per node — or without any (`None`)."""
     h = json.loads(json.dumps(_healthz()))
     for row in h["hosts"]:
         row["usage"] = usage
@@ -11821,7 +12504,7 @@ def _cache_healthz(usage) -> dict:
 
 @pytest.fixture(scope="module")
 def cache_cards(tmp_path_factory) -> dict:
-    """Vier Karten: warm, kalter Prefix, Server meldet nichts, halbe Messung."""
+    """Four cards: warm, cold prefix, server reports nothing, half a measurement."""
     cold = dict(CACHE_USAGE)
     cold["last"] = dict(CACHE_USAGE["last"], cached_tokens=0)
     partial = {"host": "alpha", "samples": 1, "last_at": FROZEN,
@@ -11836,11 +12519,11 @@ def cache_cards(tmp_path_factory) -> dict:
 
 
 def test_the_cache_column_shows_the_last_answer_against_its_prompt(cache_cards):
-    """`689 / 694` und `99 % cached`: die Zahl, die vorher niemand sehen konnte.
+    """`689 / 694` and `99 % cached`: the number nobody could see before.
 
-    Der Wert ist der letzte gemessene `cached_tokens`, der Nenner der Prompt
-    derselben Antwort — nicht die mittlere Quote, denn die Frage lautet „hat der
-    Cache bei *dieser* Anfrage getragen".
+    The value is the last measured `cached_tokens`, the denominator the prompt
+    of the same answer — not the mean ratio, because the question is "did the
+    cache carry on *this* request".
     """
     card = cache_cards["warm"]["alpha"]
 
@@ -11849,11 +12532,11 @@ def test_the_cache_column_shows_the_last_answer_against_its_prompt(cache_cards):
 
 
 def test_a_cold_prefix_is_a_zero_and_a_silent_server_is_a_dash(cache_cards):
-    """`0` ist eine Messung, `—` ist keine — der Unterschied ist der Punkt.
+    """`0` is a measurement, `—` is none — the difference is the point.
 
-    Ein Backend, das nichts meldet, darf nicht wie ein kalter Cache aussehen;
-    eine halbe Messung (nur `cached_tokens`, kein Prompt) zeigt die Zahl ohne
-    Nenner und „no measurement" in der Unterzeile.
+    A backend that reports nothing must not look like a cold cache;
+    half a measurement (only `cached_tokens`, no prompt) shows the number without
+    a denominator and "no measurement" in the sub-line.
     """
     cold = cache_cards["cold"]["alpha"]
     assert 'class="metric-val num">0<span class="den"> / 694</span>' in cold
@@ -11863,14 +12546,14 @@ def test_a_cold_prefix_is_a_zero_and_a_silent_server_is_a_dash(cache_cards):
     assert 'class="metric-val num">—</div>' in card
     assert '<div class="metric-sub">no measurement</div>' in card
 
-    # eine halbe Messung zeigt wenigstens, was da ist — ohne Nenner
+    # half a measurement at least shows what is there — without a denominator
     partial = cache_cards["partial"]["alpha"]
     assert 'class="metric-val num">5</div>' in partial
     assert '<div class="metric-sub">no measurement</div>' in partial
 
 
 def test_the_cache_row_carries_its_rates_and_samples_in_the_tip(cache_cards):
-    """Die Raten stehen im Tooltip: die Zeile trägt eine Angabe, nicht vier."""
+    """The rates are in the tooltip: the row carries one statement, not four."""
     card = cache_cards["warm"]["alpha"]
     tips = re.findall(r'data-tip="([^"]*)"', card)
 
@@ -11882,8 +12565,8 @@ def test_the_cache_row_carries_its_rates_and_samples_in_the_tip(cache_cards):
 
 
 def test_the_cache_row_spans_the_card_and_leaves_the_metric_cells_alone(css):
-    """Die Cache-Zeile nimmt die volle Breite und kostet Höhe, nicht Breite; die
-    Zellen darüber bleiben gleich breit (#98, fünf seit #237)."""
+    """The cache line takes the full width and costs height, not width; the
+    cells above stay equally wide (#98, five since #237)."""
     rule = re.search(r"\.metrics \.metric\.wide\{([^}]*)\}", css)
     assert rule, "the wide row has no rule"
     assert "grid-column:1/-1" in rule[1]
@@ -12068,7 +12751,7 @@ def test_without_a_curve_there_is_no_age_and_the_old_wording_stays(restarted):
         assert sub == "no samples yet", (lbl, sub)
 
 
-# ── 6.5 Parameter: Wert in Kraft · Herkunft · Zurücksetzen (issue #78) ──────
+# ── 6.5 Parameters: value in force · origin · reset (issue #78) ─────────────
 # The block stopped being a read-only list. Three things are measured here, and
 # none of them by looking at a picture: the table's shape (three columns behind
 # the two labels, the same cell count in every row), the origin of a row (a
@@ -12661,18 +13344,18 @@ def test_the_parameter_table_fits_its_panel_in_every_language(params_run, css):
                                         _cell_text(cell).strip()[:40])
 
 
-# ── Der Knoten-Streifen in 6.5 (issue #131) ─────────────────────────────────
-# Die Scope-Spalte wiederholte den Knotennamen siebenmal und sagte nirgends, wo
-# die Zeilen eines Knotens aufhören. Der Streifen aus der Flottenkarte markiert
-# sie — links in der Scope-Zelle, aus derselben `node_id`, also im selben Ton und
-# Muster wie die Karte desselben Knotens. `global`, `placement`, `affinity` & Co.
-# bekommen einen **leeren Slot gleicher Breite**, sonst spränge der Text der
-# Nicht-Knoten-Zeilen um genau diese Breite. Beide Tabellen (mit und ohne
-# Felder) tragen ihn; der Streifen ist `aria-hidden` und hat keinen Text.
+# ── The node stripe in 6.5 (issue #131) ─────────────────────────────────────
+# The scope column repeated the node name seven times and said nowhere where
+# a node's rows end. The stripe from the fleet card marks
+# them — on the left in the scope cell, from the same `node_id`, so in the same tone and
+# pattern as the card of the same node. `global`, `placement`, `affinity` & Co.
+# get an **empty slot of the same width**, otherwise the text of the
+# non-node rows would jump by exactly that width. Both tables (with and without
+# fields) carry it; the stripe is `aria-hidden` and has no text.
 #
-# Gemessen wird das an einem Payload mit **zwei** Knoten: mit einem einzigen
-# wäre „der Streifen gehört zum Knoten\" nicht von „der Streifen gehört zur
-# ersten Zeile\" zu unterscheiden.
+# Measured on a payload with **two** nodes: with a single one
+# "the stripe belongs to the node\" could not be told from "the stripe belongs to the
+# first row\".
 
 PARAMS_STRIPE = re.compile(
     r'<i class="host-stripe" aria-hidden="true" data-host="([^"]*)" data-slot="(\d+)"')
@@ -12717,10 +13400,10 @@ def _scope_text(cell: str) -> str:
 
 
 def test_only_a_node_row_carries_the_stripe(params_two_nodes):
-    """Sieben Zeilen je Knoten, ein Streifen je Zeile — und keiner bei `global`.
+    """Seven rows per node, one stripe per row — and none at `global`.
 
-    Der Streifen ist die Marke des Knotens, nicht der Zeile: er steht genau dann,
-    wenn die Scope-Zelle den Namen eines Knotens aus derselben Antwort trägt.
+    The stripe is the node's mark, not the row's: it stands exactly when
+    the scope cell carries the name of a node from the same response.
     """
     cfg = _config_two_nodes(live=True)
     names = {h["name"] for h in cfg["hosts"]}
@@ -12731,20 +13414,20 @@ def test_only_a_node_row_carries_the_stripe(params_two_nodes):
             text = _scope_text(cell)
             has_stripe = 'class="host-stripe"' in cell
             assert has_stripe == (text in names), (table, text)
-            # Genau ein Platz je Zeile: Streifen oder leerer Slot, nie beides
-            # und nie keins.
+            # Exactly one slot per row: stripe or empty slot, never both
+            # and never none.
             assert cell.count('class="host-stripe"') + cell.count('class="pslot"') == 1, (table, text)
-        # Beide Knoten sind da, also kommen beide Töne vor.
+        # Both nodes are there, so both tones occur.
         hosts = {m.group(1) for m in PARAMS_STRIPE.finditer(markup)}
         assert hosts == {"node-alpha", "node-beta"}, table
 
 
 def test_the_stripe_is_the_one_the_fleet_block_draws(params_two_nodes):
-    """Derselbe Slot wie die Karte desselben Knotens auf derselben Seite.
+    """The same slot as the card of the same node on the same page.
 
-    Der Ton kommt aus 32 Bit FNV-1a über die `node_id` — wäre er hier aus dem
-    Namen neu gebaut, stünde neben der Karte „alpha\" ein anderer Streifen als
-    in der Tabelle darunter.
+    The tone comes from 32-bit FNV-1a over the `node_id` — if it were rebuilt here from the
+    name, next to the card "alpha\" a different stripe would stand than
+    in the table below.
     """
     fleet = {m.group(1): m.group(2)
              for m in PARAMS_STRIPE.finditer(params_two_nodes["parts"]["fleet"])}
@@ -12755,24 +13438,24 @@ def test_the_stripe_is_the_one_the_fleet_block_draws(params_two_nodes):
 
 
 def test_the_empty_slot_keeps_the_scope_text_on_one_x(params_two_nodes, css):
-    """Der leere Slot ist so breit wie der Streifen — sonst springt der Text.
+    """The empty slot is as wide as the stripe — otherwise the text jumps.
 
-    Streifen und Slot sind dasselbe Band: 6 px breit, absolut im Padding-Kasten
-    der Zelle, über die ganze Zeilenhöhe (Betreiber-Fund 21.11.2026: als
-    1,1-em-Marke in jeder Zeile war das Knotenband eine gestrichelte Linie).
-    Die Flucht kommt deshalb nicht mehr aus einem Rand im Textfluss, sondern aus
-    `padding-left` der Zelle — und die gilt für Knoten- und Nicht-Knoten-Zeilen
-    gleich, weil der leere Slot denselben Platz belegt.
+    Stripe and slot are the same band: 6 px wide, absolute in the padding box
+    of the cell, over the whole row height (operator finding 21.11.2026: as a
+    1.1 em mark in each row, the node band was a dashed line).
+    The alignment therefore no longer comes from a margin in the text flow, but from
+    the cell's `padding-left` — and that applies to node and non-node rows
+    alike, because the empty slot takes the same space.
     """
     rule = _rule(css, "details.params .pscope .host-stripe,details.params .pscope .pslot")
     assert "width:6px" in rule
-    assert "position:absolute" in rule          # Band, kein Strich im Textfluss
-    assert "top:-1px" in rule and "bottom:-1px" in rule   # über die Zeilengrenze
+    assert "position:absolute" in rule          # band, no stroke in the text flow
+    assert "top:-1px" in rule and "bottom:-1px" in rule   # across the row boundary
     cell = _rule(css, "details.params td.pscope")
-    assert "position:relative" in cell          # Bezug für das absolute Band
-    assert "padding-left:12px" in cell          # 6 px Band + 6 px Luft
+    assert "position:relative" in cell          # reference for the absolute band
+    assert "padding-left:12px" in cell          # 6 px band + 6 px air
     assert "white-space:nowrap" in cell
-    # Der leere Slot steht in jeder Nicht-Knoten-Zeile, in beiden Tabellen.
+    # The empty slot stands in every non-node row, in both tables.
     for table, markup in _stripe_tables(params_two_nodes).items():
         cells = [c for c in _scope_cells(markup) if 'class="host-stripe"' not in c]
         assert cells, table
@@ -12780,19 +13463,19 @@ def test_the_empty_slot_keeps_the_scope_text_on_one_x(params_two_nodes, css):
 
 
 def test_the_stripe_says_nothing_and_carries_no_word(params_two_nodes):
-    """`aria-hidden`, kein Text, keine i18n-Id: der Streifen ist eine Marke.
+    """`aria-hidden`, no text, no i18n id: the stripe is a mark.
 
-    Ein Screenreader soll den Knotennamen hören, den die Zelle daneben trägt —
-    nicht zweimal dasselbe, und keine Beschriftung, die es in keiner Sprache gibt.
+    A screen reader should hear the node name the cell next to it carries —
+    not the same thing twice, and no label that exists in no language.
     """
     for table, markup in _stripe_tables(params_two_nodes).items():
         for cell in _scope_cells(markup):
             assert "data-i18n" not in cell, table
             for tag, inner in re.findall(r"<i ([^>]*)>(.*?)</i>", cell, re.S):
                 assert 'aria-hidden="true"' in tag, (table, tag)
-                assert inner == "", (table, tag, inner)      # kein Text im Element
-        # Der Spaltenkopf trägt keinen Streifen: die Spalte heißt „Scope\", sie
-        # gehört keinem Knoten.
+                assert inner == "", (table, tag, inner)      # no text in the element
+        # The column head carries no stripe: the column is called "Scope\", it
+        # belongs to no node.
         head = markup[:markup.index("<tbody>")]
         assert "host-stripe" not in head and "pslot" not in head, table
 
@@ -13275,25 +13958,25 @@ def test_the_calibrate_button_waits_for_a_request_not_for_a_bound_thread(tmp_pat
     assert "läuft gerade eine Anfrage" in btn("de", "busy", "alpha")
 
 
-# ── Unter 700 px: die Tabellen werden Blöcke, keine Spalten (issue #134) ────
-# Auf einem Telefon war die Tabelle keine Tabelle mehr: `table-layout:fixed`
-# verteilt die Breite nach dem `colgroup`, und ist das Panel schmaler als die
-# Summe der festen Spalten, bekommt die eine `auto`-Spalte den negativen Rest —
-# auf 0 geklemmt. Gemessen an einer Live-Instanz (CDP): 6.5 bei 492 px Viewport
-# hatte eine Wertspalte von 0 px; im Verlauf (390 px, Panel 356) stand eine
-# 622-px-Tabelle in einem 356-px-Kasten, das Modell war 0 px breit, und die
-# Kopfzeilen lagen übereinander. Der Inhalt lief in einem 0-px-Kasten über, und
-# `overflow-wrap:break-word` brach mitten im Token (`0.0.0` / `.0:80`).
+# ── Below 700 px: the tables become blocks, no columns (issue #134) ─────────
+# On a phone the table was no table any more: `table-layout:fixed`
+# distributes the width by the `colgroup`, and if the panel is narrower than the
+# sum of the fixed columns, the one `auto` column gets the negative rest —
+# clamped to 0. Measured on a live instance (CDP): 6.5 at a 492 px viewport
+# had a value column of 0 px; in the history (390 px, panel 356) a
+# 622-px table stood in a 356-px box, the model was 0 px wide, and the
+# heads lay on top of each other. The content overflowed in a 0-px box, and
+# `overflow-wrap:break-word` broke in the middle of a token (`0.0.0` / `.0:80`).
 #
-# Unter 700 px ist deshalb eine Zeile ein Block. `display:block` kostet die
-# Tabellensemantik für Screenreader — hingenommen, weil jeder Wert sein
-# `data-label` behält. Genau das wird hier geprüft: dass keine Zelle ohne
-# Bezeichner bleibt und dass die Wörter die der Spaltenköpfe sind (keine neuen
-# i18n-Ids), und dass die Spaltenbreiten oberhalb der Grenze unberührt sind.
+# Below 700 px a row is therefore a block. `display:block` costs the
+# table semantics for screen readers — accepted, because every value keeps its
+# `data-label`. That is exactly what is checked here: that no cell stays without
+# a label and that the words are the column heads' (no new
+# i18n ids), and that the column widths above the limit are untouched.
 
 
 def _data_labels(markup: str) -> list[list[str]]:
-    """Die `data-label` jeder Zelle, Zeile für Zeile, in Dokumentordnung."""
+    """The `data-label` of each cell, row by row, in document order."""
     body = markup[markup.index("<tbody>"):markup.index("</tbody>")]
     out = []
     for row in re.findall(r"<tr[^>]*>(.*?)</tr>", body, re.S):
@@ -13307,11 +13990,11 @@ def _data_labels(markup: str) -> list[list[str]]:
 
 
 def test_every_cell_of_block_6_5_names_itself(params_run, en):
-    """Fünf Zellen je Zeile, und jede trägt ihren Bezeichner.
+    """Five cells per row, and each carries its label.
 
-    Der Bezeichner ist das Wort des Spaltenkopfs aus demselben Katalog: unter
-    700 px gibt es die Kopfzeile nicht mehr, also muss der Wert sie mitbringen.
-    Ein neuer i18n-Schlüssel wäre hier ein zweites Wort für dieselbe Sache.
+    The label is the word of the column head from the same catalog: below
+    700 px the head row does not exist any more, so the value must bring it along.
+    A new i18n key here would be a second word for the same thing.
     """
     labels = _data_labels(params_run["params"]["block"])
     assert labels, "the block is empty"
@@ -13321,10 +14004,10 @@ def test_every_cell_of_block_6_5_names_itself(params_run, en):
 
 
 def test_the_read_only_table_labels_its_two_identifiers(params_run, en):
-    """Die Tabelle eines älteren Backends hat drei Zellen, nicht fünf — sie
-    beschriftet, was sie hat. Die Wertzelle bleibt ein nacktes `<td>`: das
-    Stub misst die Zahlen über `<td>…</td>` (`lang_numbers`), und das Stub
-    gehört nicht zu #134; im Block erkennt das Styling sie als letzte Zelle."""
+    """The table of an older backend has three cells, not five — it
+    labels what it has. The value cell stays a bare `<td>`: the
+    stub measures the numbers via `<td>…</td>` (`lang_numbers`), and the stub
+    does not belong to #134; in the block the styling recognises it as the last cell."""
     labels = _data_labels(params_run["parts"]["params"])
     assert labels
     expected = [en["params.th_scope"], en["params.th_param"]]
@@ -13332,8 +14015,8 @@ def test_the_read_only_table_labels_its_two_identifiers(params_run, en):
 
 
 def test_every_log_cell_names_itself(log_run, en):
-    """Acht Zellen, acht Bezeichner — Zeit und Thread-Schlüssel eingeschlossen:
-    im Block steht die Kopfzeile nicht mehr über der Spalte."""
+    """Eight cells, eight labels — time and thread key included:
+    in the block the head row no longer stands over the column."""
     labels = _data_labels(log_run["unfiltered"])
     assert labels
     expected = [en["log.th_time"], en["log.th_model"], en["log.th_sid"],
@@ -13343,10 +14026,10 @@ def test_every_log_cell_names_itself(log_run, en):
 
 
 def test_below_seven_hundred_pixels_the_tables_become_blocks(css):
-    """Die Grenze ist eine Media-Query, kein zweites Markup: dieselben Zellen,
-    andere Anzeige. `thead` fällt weg (die Bezeichner stehen jetzt an den
-    Werten), und der Bezeichner kommt aus `data-label` — nicht aus einer
-    zweiten Kopie des Textes im Markup."""
+    """The limit is a media query, not a second markup: the same cells,
+    another display. `thead` drops away (the labels now stand at the
+    values), and the label comes from `data-label` — not from a
+    second copy of the text in the markup."""
     block = re.search(r"@media \(max-width:700px\)\{(.*?)\n  \}", css, re.S)
     assert block, "the 700-px rule of #134 is gone"
     body = block[1]
@@ -13356,23 +14039,23 @@ def test_below_seven_hundred_pixels_the_tables_become_blocks(css):
     assert "thead{display:none}" in body
     assert "colgroup" in body and "display:none" in body
     assert "content:attr(data-label)" in body
-    # Keine Spaltenbreite in diesem Block: was oben steht, gilt ab 1440 px.
+    # No column width in this block: what stands above applies from 1440 px.
     assert "col.c-" not in body
-    # Der Wert von 6.5 bricht im Kasten, nicht mitten im Token.
+    # The value of 6.5 wraps in the box, not in the middle of a token.
     assert "overflow-wrap:anywhere" in body
-    # Zeile 1 des Verlaufs ist Zeit + Thread: der Schlüssel steht im Markup an
-    # dritter Stelle (hinter dem Modell), die `order`-Werte holen ihn nach vorn.
-    # Ohne sie läge das Modell zwischen beiden und die Zeile wäre keine.
+    # Row 1 of the history is time + thread: the key stands in the markup in
+    # third place (behind the model), the `order` values bring it forward.
+    # Without them the model would lie between both and the row would be none.
     assert "order:1" in re.search(r"\.log table td\.t\{([^}]*)\}", body)[1]
     assert "order:2" in re.search(r"\.log table td\.sid\{([^}]*)\}", body)[1]
     assert "order:3" in re.search(r"\.log table tbody td:not\(\.t\):not\(\.sid\)\{([^}]*)\}", body)[1]
 
 
 def test_above_the_breakpoint_the_columns_are_what_they_were(css):
-    """Ab 1440 px ändert sich nichts: die fünf Spalten von 6.5 und die acht des
-    Verlaufs behalten ihre Breiten. Die Wertespalte von 6.5 hat keine eigene
-    Zahl — sie ist der Rest (`c-value` gibt es nicht), und das ist der Grund,
-    warum sie unterhalb der Summe der festen Breiten auf 0 fiel (#134)."""
+    """From 1440 px nothing changes: the five columns of 6.5 and the eight of the
+    history keep their widths. The value column of 6.5 has no own
+    number — it is the rest (`c-value` does not exist), and that is the reason
+    why it fell to 0 below the sum of the fixed widths (#134)."""
     params = {}
     for name in ("c-scope", "c-param", "c-source", "c-reset"):
         found = re.search(r"width:([0-9.]+)px", _rule(css, "details.params .ptable col." + name))
@@ -13384,27 +14067,27 @@ def test_above_the_breakpoint_the_columns_are_what_they_were(css):
         found = re.search(r"width:([0-9.]+)px", _rule(css, ".log col." + name))
         assert found, name
         log[name] = float(found[1])
-    assert log == {"c-time": 104, "c-sid": 168, "c-node": 100, "c-reason": 116,
+    assert log == {"c-time": 104, "c-sid": 168, "c-node": 100, "c-reason": 144,
                    "c-prompt": 84, "c-dur": 126, "c-status": 96}
     assert "width:auto" in _rule(css, ".log col.c-model")
 
 
-# ── Unter 700 px: die Modelltabelle wird ein Block je Modell (issue #135) ────
-# Gemessen an einer Instanz mit zwei Knoten (CDP, 390 × 844): die Tabelle stand
-# mit 840 px in einem 356-px-Kasten (`scrollWidth 840` gegen `clientWidth 356`)
-# — 484 px seitwärts, und die Modellspalte war 100 px breit. Dieselbe
-# Entscheidung wie #134, aber nicht dieselbe Regel: die Modelltabelle hat acht
-# Spalten und eine `rowspan`-Zelle, die die Knotenzeilen **eines** Modells
-# zusammenfasst. Diese Gruppierung muss der Block tragen.
+# ── Below 700 px: the model table becomes a block per model (issue #135) ────
+# Measured on an instance with two nodes (CDP, 390 × 844): the table stood
+# at 840 px in a 356-px box (`scrollWidth 840` against `clientWidth 356`)
+# — 484 px sideways, and the model column was 100 px wide. The same
+# decision as #134, but not the same rule: the model table has eight
+# columns and a `rowspan` cell that summarises the node rows of **one** model.
+# The block must carry this grouping.
 
 def test_every_model_value_cell_names_itself(rendered):
-    """Acht Zellen je (Modell, Knoten)-Zeile: die Modellzelle ist der Blockkopf
-    und trägt keinen Bezeichner, die sieben Werte tragen ihren.
+    """Eight cells per (model, node) row: the model cell is the block head
+    and carries no label, the seven values carry theirs.
 
-    Die Wörter sind die der Kopfzeile (dieselben Katalog-Ids), also keine neue
-    Übersetzung für dieselbe Sache. Die Modellzelle bleibt ohne `data-label`,
-    weil sie den Block benennt statt einen Wert — ein „Modell: …" über dem
-    Modellnamen wäre das Wort zweimal.
+    The words are the head row's (the same catalog ids), so no new
+    translation for the same thing. The model cell stays without `data-label`,
+    because it names the block instead of a value — a "Model: …\" above the
+    model name would be the word twice.
     """
     markup = rendered["parts"]["models"]
     body = markup[markup.index("<tbody>"):markup.index("</tbody>")]
@@ -13415,9 +14098,9 @@ def test_every_model_value_cell_names_itself(rendered):
     seen_head = 0
     for row in rows:
         cells = re.findall(r"<td([^>]*)>", row)
-        # Neun Zellen in der ersten Zeile eines Modells (sie trägt die
-        # `rowspan`-Zelle), acht in jeder weiteren — der Modellname steht
-        # einmal, nicht je Knoten.
+        # Nine cells in the first row of a model (it carries the
+        # `rowspan` cell), eight in every further one — the model name stands
+        # once, not per node.
         assert len(cells) in (8, 9), cells
         if len(cells) == 9:
             seen_head += 1
@@ -13432,28 +14115,28 @@ def test_every_model_value_cell_names_itself(rendered):
 
 
 def test_below_seven_hundred_pixels_the_model_table_is_a_block_per_model(css):
-    """Die Gruppierung der `rowspan`-Zelle trägt der Streifen: die Modellzelle
-    steht im Markup nur in der ersten Zeile ihres Modells, sie wird der Kopf des
-    Blocks, und alle Zeilen dieses Modells hängen an derselben linken Kante.
-    Zwischen zwei Modellen bricht die Kante (`group-start` + 12 px Luft).
+    """The stripe carries the grouping of the `rowspan` cell: the model cell
+    stands in the markup only in the first row of its model, it becomes the head of the
+    block, and all rows of this model hang on the same left edge.
+    Between two models the edge breaks (`group-start` + 12 px air).
 
-    Die 840 px waren die Zusage für den Kasten, nicht für den Inhalt: im Block
-    gibt es keine Spalte, die sie schützen müsste.
+    The 840 px were the promise for the box, not for the content: in the block
+    there is no column it would have to protect.
     """
     block = re.search(r"@media \(max-width:700px\)\{(.*?)\n  \}", css, re.S)
     assert block, "the 700-px rule of #134 is gone"
     body = block[1]
-    assert "#models{overflow:visible}" in body          # kein Balken am Kasten
+    assert "#models{overflow:visible}" in body          # no bar at the box
     assert re.search(r"#models table,.*?\{[^}]*display:block", body, re.S)
     assert re.search(r"#models table\{min-width:0\}", body)
     assert "thead{display:none}" in body or re.search(r"#models table thead\{display:none\}", body)
     assert "content:attr(data-label)" in body
-    # Der Kopf des Blocks ist die Zelle mit der `rowspan`-Gruppe.
+    # The head of the block is the cell with the `rowspan` group.
     found = re.search(r"#models table td\.model-cell\{([^}]*)\}", body)
     assert found
     assert "flex:1 1 100%" in found[1]
-    # Die Kante, die die Zeilen eines Modells zusammenhält, und ihr Bruch
-    # zwischen zwei Modellen.
+    # The edge that holds the rows of a model together, and its break
+    # between two models.
     found = re.search(r"#models table tbody tr\{([^}]*)\}", body)
     assert found
     assert "border-left:2px solid var(--line-2)" in found[1]
@@ -13464,32 +14147,113 @@ def test_below_seven_hundred_pixels_the_model_table_is_a_block_per_model(css):
     assert "border-top:2px solid var(--line-2)" in found[1]
 
 
+def test_the_range_row_wraps_instead_of_scrolling_on_a_phone(css):
+    """#340: the range row („Zeitraum · 15 min · 24 h · 7 Tage · 30 Tage · seit
+    Reset") is a `span.load-tools` with `flex:0 0 auto` and no wrap — 383 px.
+    In a 356 px panel (390 px viewport) it pushed the block sideways: measured
+    412 → 5 px, 390 → 27 px („seit Reset" cut), 360 → 57 px. It wraps instead
+    of scrolling now; above 820 px it stays one line.
+    """
+    at = css.index("@media (max-width:820px){")
+    block = css[at:css.find("@media", at + 1)]
+    assert "#load .load-legendrow{flex-wrap:wrap}" in block
+    assert "#load .load-tools{flex-wrap:wrap;flex:0 1 auto;min-width:0}" in block
+    assert "#load .load-tools{display:flex;flex:0 0 auto}" in css[:at]
+
+
+def test_the_log_columns_give_way_before_the_model_name(css):
+    """#339: the Verlauf's seven fixed widths sum to 822 px, the model column is
+    the rest. Between 821 and 900 px it had 0–29 px and the table scrolled
+    sideways, because the narrow column set (622 px) sat in the 820 query —
+    280 px too late. Measured (CDP, fbfc08a): 1138 → 235 px, 1000 → 97,
+    960 → 57, 901 → 0, 860 → 0 (`scrollWidth 822` in 811 px). The narrow set now
+    applies from 1130 px down and carries the wrap rules that belong to it: the
+    thread key (144.5 px in 104 px), the reason chip (124 px in 84 px) and the
+    header tracking.
+    """
+    at = css.index("@media (max-width:1130px){")
+    block = css[at:css.find("@media", at + 1)]
+    for name, w in (("c-time", 78), ("c-sid", 104), ("c-node", 92), ("c-reason", 84),
+                    ("c-prompt", 62), ("c-dur", 112), ("c-status", 90)):
+        assert ".log col.%s{width:%dpx}" % (name, w) in block, name
+    assert ".log .th-main{letter-spacing:0}" in block
+    assert ".log .sid{white-space:normal" in block
+    assert ".log .chip{white-space:normal;overflow-wrap:anywhere}" in block
+    # the 820 block keeps the font and scroll rules, not the widths
+    at820 = css.index("@media (max-width:820px){")
+    b820 = css[at820:css.find("@media", at820 + 1)]
+    assert ".log col." not in b820
+    assert ".log .chip" not in b820
+    assert ".log{overflow-x:auto}" in b820
+
+
 def test_the_model_table_above_the_breakpoint_is_what_it_was(css, js):
-    """Ab 1440 px bleibt die Tabelle eine Tabelle: neun Spalten, 1012 px Sockel,
-    Modellspalte als Rest.
+    """From 1440 px the table stays a table: nine columns, 1012 px base,
+    model column as the rest.
 
-    Die Knotenspalte ist am 12.12.2026 von 108 auf 156 px gewachsen und die
-    Spalte „geladen" von 108 auf 80: das Policy-Auswahlfeld schnitt in dreizehn
-    von sechzehn Sprachen ab (Ungarisch braucht 138 px für „nincs
-    engedélyezve", die Zelle gab 90 her), und auf dem Telefon fiel es nicht auf,
-    weil die Tabelle dort zu Karten wird. Die 48 px kommen zur Hälfte aus
-    „geladen" (Kopf 56 px im längsten Katalog, Zelle höchstens 28) und zur
-    Hälfte aus der Modellspalte, die `auto` ist.
+    The node column grew on 12.12.2026 from 108 to 156 px and the
+    column „geladen" from 108 to 80: the policy select cut off in thirteen
+    of sixteen languages (Hungarian needs 138 px for „nincs
+    engedélyezve", the cell gave 90), and on the phone it did not show
+    because the table becomes cards there. The 48 px come half from
+    „geladen" (head 56 px in the longest catalog, cell at most 28) and half
+    from the model column, which is `auto`.
 
-    Die neunte Spalte kam mit #288 (186 px, zwei Sätze in zwei Einheiten); der
-    Sockel wuchs um ihre Breite, damit die Modellspalte ihre 80 px behält.
+    The ninth column came with #288 (186 px, two statements in two units); the
+    base grew by its width, so that the model column keeps its 80 px.
     """
     assert re.search(r"#models table\{min-width:1026px\}", css)
-    # Der Sockel steht nicht in der 700-px-Regel, sondern in den Grundregeln:
-    # sonst gälte er nur noch auf dem Telefon.
+    # The base does not stand in the 700-px rule, but in the base rules:
+    # otherwise it would only apply on the phone.
     block = re.search(r"@media \(max-width:700px\)\{(.*?)\n  \}", css, re.S)
     assert block
     assert "1026px" not in block[1]
     cols = re.findall(r'<col style="width:(\d+)px">', js)
-    assert cols == ["156", "80", "104", "186", "96", "100", "122", "102"], cols
-    # der Sockel ist die Summe der festen Spalten plus 80 px für den Modellnamen
+    # #343: loaded, running, threads · tok/s · PP · size · context
+    assert cols == ["156", "80", "96", "100", "104", "186", "122", "102"], cols
+    # the base is the sum of the fixed columns plus 80 px for the model name
     assert sum(int(c) for c in cols) + 80 == 1026
     assert '<col style="width:auto">' in js
+
+
+def test_the_model_table_drops_static_columns_before_the_model_name(css):
+    """#337: the model name is the identity of the row and gets the space first.
+
+    Measured (CDP, e808b36) before: at 1138 px the model column was 111 px and
+    the names read `DeepSeek-V4..`; below 1026 px `#models table{min-width:1026px}`
+    scrolled the table sideways while the column stayed at 80 px. Four steps,
+    each holding the model column at >= 230 px: Größe (122 px), Kontext
+    (102 px), PP (186 px), REQ (96 px). `tok/s`, `Geladen` and `THREADS` stay —
+    they are the measurement. `table-layout:auto` is required: with `fixed` the
+    hidden column keeps its slot as an empty track (measured: 116 px missing).
+    """
+    def tier(limit):
+        at = css.index("@media (max-width:%dpx) and (min-width:701px){" % limit)
+        nxt = css.find("@media", at + 1)
+        return css[at:nxt if nxt > 0 else len(css)]
+
+    t1 = tier(1257)
+    assert "col:nth-last-child(2)" in t1
+    assert "td:nth-last-child(2){display:none}" in t1
+    assert "table-layout:auto;min-width:904px" in t1
+    assert "-webkit-line-clamp:2" in t1
+    t2 = tier(1134)
+    assert "col:last-child" in t2 and "td:last-child{display:none}" in t2
+    assert "table-layout:auto;min-width:802px" in t2
+    t3 = tier(1032)
+    # #343: PP is the seventh column now, `tok/s` the sixth
+    assert "col:nth-child(7)" in t3 and "td.dpp{display:none}" in t3
+    assert "table-layout:auto;min-width:616px" in t3
+    t4 = tier(814)
+    assert "col:nth-child(4)" in t4
+    assert "td:nth-last-child(6){display:none}" in t4
+    assert "table-layout:auto;min-width:520px" in t4
+    # the divider row keeps its cell in every step that hides a value column
+    for t in (t1, t2, t4):
+        assert "tr:not(.divider-row)" in t
+    # the block layout below 700 px is untouched
+    block = css[css.index("@media (max-width:700px){"):]
+    assert "#models table,#models table tbody,#models table td{display:block}" in block
 
 
 # ---------------------------------------------------------------------------

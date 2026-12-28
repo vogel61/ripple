@@ -50,8 +50,11 @@ Python ≥ 3.9. `ripple` is the console script; `python -m ripple` is the same e
 - **Issue first.** Every change carries an issue number: branch `issue/<n>`, commit
   `<area>: <sentence> (#<n>)`. A commit that points at an issue nobody opened is a false
   claim to whoever reads the log.
-- **English** in code, tests, commit messages and `docs/` — with one exception:
-  `docs/dashboard-design.md` is German, because the operator judges the page in German.
+- **English** in code, tests, commit messages and `docs/`. The exceptions are named
+  by the file itself: a language marker in the name (`docs/install-de.md`,
+  `docs/manual-en.md`) and the UI catalogs (`ripple/static/i18n/<lang>.json`), which
+  are translations by purpose. Everything else — including
+  `docs/dashboard-design.md` — is English.
 - **Measured, not estimated.** A number in a document or a test comes from a command, and
   the command is named next to it. "Should be about" is not a number.
 - **Comments explain why**, carry the issue number, and are written for the person who

@@ -20,37 +20,37 @@
 
 const $ = id => document.getElementById(id);
 
-/* ── Sprachen (issue #17) ────────────────────────────────────────────────── */
-/* `ripple/static/i18n/en.json` ist die Quelle: jede Beschriftung, jeder Satz
-   und jeder Tooltip steht dort unter einer flachen id, `de.json` hat genau
-   denselben Schlüsselsatz. Beide Kataloge kommen beim Start mit der Seite
-   (FA-22: nichts aus dem Netz), danach kostet ein Tick weiter genau
-   /healthz, /stats und /config.
+/* ── Languages (issue #17) ───────────────────────────────────────────────── */
+/* `ripple/static/i18n/en.json` is the source: every label, every sentence
+   and every tooltip lives there under a flat id, `de.json` has exactly the
+   same key set. Both catalogs come with the page at startup
+   (FA-22: nothing from the network), after that a tick still costs exactly
+   /healthz, /stats and /config.
 
-   Reihenfolge der Sprache: eine Wahl im GUI (`localStorage['ripple_lang']`),
-   sonst `navigator.languages` — der erste unterstützte Eintrag gewinnt —,
-   sonst Englisch. Eine fehlende id fällt auf Englisch zurück und wird einmal
-   in der Konsole genannt; sie wird nie zu einem leeren String. */
+   Language order: a choice in the GUI (`localStorage['ripple_lang']`),
+   else `navigator.languages` — the first supported entry wins —,
+   else English. A missing id falls back to English and is named once
+   in the console; it never becomes an empty string. */
 const LANGS = [
-  /* `locale` ist die Intl-Kennung: Deutsch bleibt de-AT (was die Seite vor
-     diesem Issue fest verdrahtet hatte), Englisch ist en-US — die Vorgabe von
-     Intl für „en“, mit Punkt als Tausendertrenner und 12-Stunden-Uhr. */
+  /* `locale` is the Intl tag: German stays de-AT (what the page had hardcoded
+     before this issue), English is en-US — the default of Intl for "en", with
+     dot as thousands separator and a 12-hour clock. */
   {code: 'de', label: 'Deutsch', flag: '\u{1F1E9}\u{1F1EA}', locale: 'de-AT'},
   {code: 'en', label: 'English', flag: '\u{1F1EC}\u{1F1E7}', locale: 'en-US'},
-  /* tr/fr: Entwürfe, kein Muttersprachler hat sie gelesen (docs/dashboard-design.md §10).
-     `locale` ist die Intl-Kennung: Türkisch gruppiert mit Punkt und trennt Dezimalen mit
-     Komma, Französisch gruppiert mit schmalem Leerzeichen — beides die CLDR-Vorgabe,
-     also kein Eintrag in GROUP_DOT. */
+  /* tr/fr: drafts, no native speaker has read them (docs/dashboard-design.md §10).
+     `locale` is the Intl tag: Turkish groups with a dot and separates decimals with a
+     comma, French groups with a narrow space — both the CLDR default,
+     hence no entry in GROUP_DOT. */
   {code: 'tr', label: 'Türkçe', flag: '\u{1F1F9}\u{1F1F7}', locale: 'tr-TR'},
   {code: 'fr', label: 'Français', flag: '\u{1F1EB}\u{1F1F7}', locale: 'fr-FR'},
   {code: 'it', label: 'Italiano', flag: '\u{1F1EE}\u{1F1F9}', locale: 'it-IT'},
   {code: 'es', label: 'Español', flag: '\u{1F1EA}\u{1F1F8}', locale: 'es-ES'},
   {code: 'pt', label: 'Português', flag: '\u{1F1F5}\u{1F1F9}', locale: 'pt-PT'},
   {code: 'ru', label: 'Русский', flag: '\u{1F1F7}\u{1F1FA}', locale: 'ru-RU'},
-  /* Die neun Sprachen von 2026-11-16: Entwuerfe, maschinell erstellt, kein
-     Muttersprachler hat sie gelesen (docs/dashboard-design.md §10). Die
-     `locale` ist die Intl-Kennung; Zahlen und Zeiten kommen aus `Intl`, nur das
-     Deutsche hat mit GROUP_DOT eine eigene Regel. */
+  /* The nine languages from 2026-11-16: drafts, machine-made, no native
+     speaker has read them (docs/dashboard-design.md §10). The
+     `locale` is the Intl tag; numbers and times come from `Intl`, only
+     German has its own rule with GROUP_DOT. */
   {code: 'zh', label: '中文', flag: '\u{1F1E8}\u{1F1F3}', locale: 'zh-CN'},
   {code: 'pl', label: 'Polski', flag: '\u{1F1F5}\u{1F1F1}', locale: 'pl-PL'},
   {code: 'hu', label: 'Magyar', flag: '\u{1F1ED}\u{1F1FA}', locale: 'hu-HU'},
@@ -73,18 +73,18 @@ const supported = code => {
 const langInfo = () => LANGS.find(l => l.code === lang) || LANGS[1];
 const locale = () => langInfo().locale;
 
-/* Wie `t`, aber der Rückfall ist ein Text, keine id (#144): fehlt der Satz im
-   Katalog, kommt der englische aus dem Schema. `t` würde hier `params.help.x`
-   anzeigen — und genau das ist der Unterschied zwischen „übersetzt" und
-   „übersetzt, sobald jemand dazu kommt". */
+/* Like `t`, but the fallback is a text, not an id (#144): if the sentence is
+   missing from the catalog, the English one from the schema comes up. `t` would
+   show `params.help.x` here — and that is the difference between "translated"
+   and "translated once someone gets around to it". */
 function tOr(id, fallback) {
   const cat = catalogs[lang] || {};
   const s = cat[id] !== undefined ? cat[id] : (catalogs[FALLBACK] || {})[id];
   return s === undefined ? fallback : s;
 }
 
-/* `{name}`-Platzhalter; ein fehlender Wert bleibt als `{name}` stehen, damit
-   die Lücke sichtbar ist statt zu einem halben Satz zu werden. */
+/* `{name}` placeholders; a missing value stays as `{name}`, so the gap is
+   visible instead of becoming half a sentence. */
 const fill = (s, params) => String(s).replace(/\{(\w+)\}/g, (m, k) =>
   (params[k] === undefined || params[k] === null) ? m : String(params[k]));
 
@@ -108,8 +108,8 @@ function t(id, params) {
   return params ? fill(s, params) : s;
 }
 
-/* Beide Kataloge beim Start; ein fehlender Katalog wird genannt und die Seite
-   läuft mit ids weiter, statt leer zu bleiben. */
+/* Both catalogs at startup; a missing catalog is named and the page keeps
+   running with ids instead of staying empty. */
 async function loadCatalogs() {
   await Promise.all(LANGS.map(async l => {
     try {
@@ -123,9 +123,9 @@ async function loadCatalogs() {
   }));
 }
 
-/* Die Shell trägt ids, nicht Text: `data-i18n` (Text) und `data-i18n-html`
-   (die wenigen Absätze mit <b>/<code>). Beides wird beim Start und nach jedem
-   Sprachwechsel gefüllt — eine HTML, keine Kopie je Sprache. */
+/* The shell carries ids, not text: `data-i18n` (text) and `data-i18n-html`
+   (the few paragraphs with <b>/<code>). Both are filled at startup and after
+   every language switch — one HTML, not a copy per language. */
 const shellNodes = attr => (typeof document.querySelectorAll === 'function'
   ? Array.from(document.querySelectorAll('[' + attr + ']')) : []);
 
@@ -133,15 +133,22 @@ function fillShell() {
   for (const el of shellNodes('data-i18n')) el.textContent = t(el.getAttribute('data-i18n'));
   for (const el of shellNodes('data-i18n-html')) el.innerHTML = t(el.getAttribute('data-i18n-html'));
   for (const el of shellNodes('data-i18n-aria')) el.setAttribute('aria-label', t(el.getAttribute('data-i18n-aria')));
-  /* Der Glossar-Knopf trägt die gewählte Sprache in den `href` (#226): die
-     Seite wird vom Server gerendert und kann `localStorage['ripple_lang']`
-     nicht sehen, `?lang=` ist der einzige Weg, ihr die Sprache zu sagen. Die
-     Shell behält `/glossary` als Ziel, damit der Link ohne Skript aufgeht. */
+  /* The glossary button carries the chosen language in its `href` (#226): the
+     page is rendered by the server and cannot see `localStorage['ripple_lang']`,
+     `?lang=` is the only way to tell it the language. The
+     shell keeps `/glossary` as target so the link opens without a script. */
   const gloss = $('glossLink');
   if (gloss && gloss.setAttribute) gloss.setAttribute('href', '/glossary?lang=' + lang);
   if (document.documentElement && document.documentElement.setAttribute) {
     document.documentElement.setAttribute('lang', lang);
   }
+  /* #344: `sec.load.hint` is a `data-i18n` node; the pass above resets it
+     to the bare catalog text. The composed hint with the period (see
+     `paintLoadHint`) must therefore be restored after every language switch
+     — the next tick does it via `renderLoad`, and this line does it already
+     here, so no bare hint stands between `fillShell()` and the
+     next tick. */
+  paintLoadHint(last && last.h);
 }
 
 const storedLang = () => {
@@ -154,13 +161,13 @@ const systemLang = () => {
   return null;
 };
 
-/* Ein Sprachwechsel füllt die Shell neu und rendert den letzten Datensatz
-   erneut — derselbe Weg wie ein Tick, also dieselbe DOM-Form. */
+/* A language switch refills the shell and renders the last dataset again
+   — the same path as a tick, so the same DOM shape. */
 function applyLang(code) {
   lang = supported(code) || FALLBACK;
   fillShell();
-  /* Der Chip im Kopf trägt seinen Tooltip aus dem Katalog und seinen Zustand
-     im Attribut: `fillShell()` schreibt das Wort, `adminPaint()` den Rest
+  /* The chip in the header carries its tooltip from the catalog and its state
+     in the attribute: `fillShell()` writes the word, `adminPaint()` the rest
      (#130). */
   adminPaint();
   if (last) render(last.h, last.s, last.c);
@@ -175,25 +182,25 @@ function chooseLang(code) {
 }
 
 /* ── Tabs (issue #56, five since #73) ─────────────────────────────────────── */
-/* Fünf Tabs, ein Zustand: der URL-Hash. `activeTab` ist nur die zuletzt
-   gelesene Antwort, nicht die Wahrheit — gelesen wird der Hash (beim Start und
-   bei jedem `hashchange`), und nichts wird aus dem DOM gelesen: der 2-s-Patch
-   ersetzt Knoten, ein Tab in einer Klasse am Container wäre nach einem Tick
-   weg. Der Hash überlebt Reload und Sprachwechsel, weil der Browser ihn
-   behält.
+/* Five tabs, one state: the URL hash. `activeTab` is only the last
+   read answer, not the truth — the hash is read (at startup and on
+   every `hashchange`), and nothing is read from the DOM: the 2 s patch
+   replaces nodes, a tab held in a class on the container would be gone
+   after a tick. The hash survives reload and language switch because the
+   browser keeps it.
 
-   `#fleet` ist die Vorgabe: kein Hash und jeder unbekannte Hash landen dort.
-   Die Nummern 1…6 bleiben in den Überschriften stehen (Anker auf die
-   Anforderung), die Namen der Tabs kommen aus dem Katalog (`tab.*`). Seit #73
-   sind es fünf: die Thread-Registry ist aus dem Flotten-Tab herausgewachsen.
-   Seit #71 ein sechstes, `Knoten` — angehängt, damit die Lesereihenfolge 1–6
-   unverändert bleibt und `Betrieb` die Wartungsblöcke 6.1…6.6 behält. */
+   `#fleet` is the default: no hash and every unknown hash land there.
+   The numbers 1…6 stay in the headings (anchor to the requirement),
+   the tab names come from the catalog (`tab.*`). Since #73
+   there are five: the thread registry grew out of the fleet tab.
+   Since #71 a sixth, `Knoten` — appended so the reading order 1–6
+   stays unchanged and `Betrieb` keeps the maintenance blocks 6.1…6.6. */
 const TABS = ['fleet', 'models', 'threads', 'history', 'ops', 'nodes'];
 const DEFAULT_TAB = 'fleet';
 let activeTab = DEFAULT_TAB;
 
-/* Der Hash, gelesen ohne Navigation: `location` kann in einer Testumgebung
-   fehlen oder werfen, und ein fehlender Hash ist kein Fehler. */
+/* The hash, read without navigation: `location` can be missing in a test
+   environment or throw, and a missing hash is not an error. */
 function hashTab() {
   let raw = '';
   try {
@@ -204,17 +211,17 @@ function hashTab() {
   return TABS.indexOf(name) === -1 ? DEFAULT_TAB : name;
 }
 
-/* Was die Leiste und die Panels zeigen sollen — rein, damit die Testharnesse
-   es messen können, ohne die Shell zu haben. */
+/* What the bar and the panels should show — pure, so the test harnesses
+   can measure it without having the shell. */
 function tabView(name) {
   const active = TABS.indexOf(name) === -1 ? DEFAULT_TAB : name;
   return TABS.map(id => ({id: id, selected: id === active, hidden: id !== active}));
 }
 
-/* Der Hash wird geschrieben, nicht der Speicher: `replaceState` legt keinen
-   Verlaufseintrag an (der Zurück-Knopf soll die Seite verlassen, nicht durch
-   fünf Tabs blättern) und feuert kein `hashchange`. Ohne `history` bleibt der
-   Hash der zweite Weg. */
+/* The hash is written, not storage: `replaceState` creates no history
+   entry (the back button should leave the page, not page through
+   five tabs) and fires no `hashchange`. Without `history` the hash
+   stays the second path. */
 function writeHash(name) {
   try {
     if (typeof history !== 'undefined' && history &&
@@ -223,7 +230,7 @@ function writeHash(name) {
     } else if (typeof location !== 'undefined' && location) {
       location.hash = name;
     }
-  } catch (e) { /* eine Umgebung ohne URL darf die Seite nicht anhalten */ }
+  } catch (e) { /* an environment without URL must not stop the page */ }
 }
 
 function paintTabs() {
@@ -240,18 +247,18 @@ function paintTabs() {
     if (row.hidden) panel.setAttribute('hidden', '');
     else panel.removeAttribute('hidden');
   }
-  /* `Betrieb` ist ein zugeklapptes `<details>`: als eigener Tab wäre der Inhalt
-     eine einzige Zeile. Der Tab klappt ihn auf — genau das, was der Betreiber
-     vorher selbst getan hat —, und dessen `toggle`-Ereignis liest dann die
-     Regeln ohne Zeile (#16). Ohne Admin-Schlüssel kostet das keinen Request. */
+  /* `Betrieb` is a collapsed `<details>`: as its own tab the content would be
+     a single line. The tab expands it — exactly what the operator used to do
+     by hand —, and its `toggle` event then reads the rules without a line
+     (#16). Without an admin key that costs no request. */
   if (activeTab === 'ops') {
     const ops = $('ops');
     if (ops && ops.open === false) ops.open = true;
   }
 }
 
-/* `write: false` für den Weg vom Hash in die Seite: der Hash ist dort schon
-   die Wahrheit, und ein unbekannter Hash soll nicht überschrieben werden. */
+/* `write: false` for the path from hash into page: the hash is already the
+   truth there, and an unknown hash must not be overwritten. */
 function setTab(name, opts) {
   const next = TABS.indexOf(name) === -1 ? DEFAULT_TAB : name;
   const changed = next !== activeTab;
@@ -261,13 +268,13 @@ function setTab(name, opts) {
   return activeTab;
 }
 
-/* Der Hash hat sich geändert (Reload, Zurück-Knopf, von Hand getippt). */
+/* The hash changed (reload, back button, typed by hand). */
 function applyHash() { return setTab(hashTab(), {write: false}); }
 
-/* Ein Wechsel des Hashes ohne Reload — der Zurück-Knopf, ein Lesezeichen, eine
-   getippte Adresse — muss den Tab nachziehen, sonst zeigte die Adresse etwas
-   anderes als die Seite. `writeHash` schreibt über `replaceState` und feuert
-   deshalb kein `hashchange`: keine Schleife. */
+/* A hash change without reload — the back button, a bookmark, a typed
+   address — must move the tab along, or the address would show something
+   else than the page. `writeHash` writes via `replaceState` and therefore
+   fires no `hashchange`: no loop. */
 if (typeof window !== 'undefined' && window.addEventListener) {
   window.addEventListener('hashchange', applyHash);
 }
@@ -277,8 +284,8 @@ document.addEventListener('click', ev => {
   if (!btn) return;
   setTab(btn.getAttribute('data-tab'));
 });
-/* Pfeiltasten wie in jedem Tablist-Muster: sie wechseln den Tab, nicht nur
-   den Fokus. Escape bleibt beim Tooltip. */
+/* Arrow keys as in every tablist pattern: they switch the tab, not just
+   the focus. Escape stays with the tooltip. */
 document.addEventListener('keydown', ev => {
   if (ev.key !== 'ArrowRight' && ev.key !== 'ArrowLeft') return;
   const btn = ev.target && ev.target.closest ? ev.target.closest('[role="tab"]') : null;
@@ -294,8 +301,8 @@ document.addEventListener('keydown', ev => {
 
 const esc = s => String(s === null || s === undefined ? '—' : s)
   .replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
-/* Zahlen folgen der Sprache: 1.234,5 auf Deutsch, 1,234.5 auf Englisch. Die
-   Formatierer werden je (Sprache, Nachkommastellen) einmal gebaut. */
+/* Numbers follow the language: 1.234,5 in German, 1,234.5 in English. The
+   formatters are built once per (language, decimals). */
 const numFmts = new Map();
 const numFmt = d => {
   const k = lang + ':' + d;
@@ -308,15 +315,25 @@ const numFmt = d => {
 };
 const nf = (v, d = 0) => (v === null || v === undefined || Number.isNaN(Number(v))) ? '—'
   : withGrouping(numFmt(d).format(Number(v)));
-/* CLDR gruppiert Deutsch seit 2021 mit einem schmalen Leerzeichen
-   (`1 234,5`). Die Betreiber-Dokumente und die Abnahme dieses Issues schreiben
-   `1.234,5`; der Punkt bleibt deshalb der Tausendertrenner. Dezimaltrenner und
-   Stellenzahl kommen weiter aus Intl — nur das Trennzeichen der Tausender wird
-   ersetzt, und nur im Deutschen. */
+/* CLDR groups German with a narrow space since 2021
+   (`1 234,5`). The operator documents and the acceptance of this issue write
+   `1.234,5`; the dot therefore stays the thousands separator. Decimal separator and
+   digit count still come from Intl — only the thousands separator is
+   replaced, and only in German. */
 const GROUP_DOT = {de: /[\u00a0\u202f\u2009 ]/g};
 const withGrouping = s => (GROUP_DOT[lang] ? s.replace(GROUP_DOT[lang], '.') : s);
-/* Uhrzeiten ebenso: die Momentaufnahme und die Zeitspalte des Entscheidungs-
-   logs kommen aus Intl statt aus einer festen Locale. */
+/* Context size in tokens, short: `70,3k` / `1,2M`. A thread line is one
+   line, not a column — the full number (`70.349`) would be three digits
+   wider than any other value there. The tip names it in full. (#347) */
+const fmtTok = v => {
+  const n = Number(v);
+  if (!isFinite(n) || n <= 0) return '—';
+  if (n >= 1e6) return nf(n / 1e6, 1) + 'M';
+  if (n >= 1000) return nf(n / 1000, 1) + 'k';
+  return nf(n);
+};
+/* Times likewise: the snapshot and the time column of the decision
+   log come from Intl instead of a fixed locale. */
 const timeFmts = new Map();
 const timeFmt = () => {
   let f = timeFmts.get(lang);
@@ -327,9 +344,9 @@ const timeFmt = () => {
   return f;
 };
 const clock = d => timeFmt().format(d);
-/* Die Frist eines Messfensters endet auf die Minute, nicht auf die Sekunde
-   (#283): dieselbe Locale wie `clock`, nur ohne Sekunden. Eigene Map, weil der
-   Schlüssel von `timeFmts` die Sprache allein ist. */
+/* A measurement window’s deadline ends on the minute, not the second
+   (#283): the same locale as `clock`, just without seconds. Own map, because the
+   key of `timeFmts` is the language alone. */
 const hmFmts = new Map();
 const clockHM = d => {
   let f = hmFmts.get(lang);
@@ -339,15 +356,15 @@ const clockHM = d => {
   }
   return f.format(d);
 };
-/* `decisions[].ts` ist der Zeitpunkt, `decisions[].time` nur die fertige
-   Zeichenkette des Servers; wo `ts` fehlt, bleibt sie stehen. */
+/* `decisions[].ts` is the instant, `decisions[].time` only the finished
+   string from the server; where `ts` is missing, it stays as is. */
 const logTime = x => (typeof x.ts === 'number' ? clock(new Date(x.ts * 1000)) : x.time);
 const gb = b => (b === null || b === undefined) ? '—' : nf(b / 1e9, 1);
 const pct = v => (v === null || v === undefined) ? '—' : nf(v * 100, 1);
 const pctP = v => (v === null || v === undefined) ? '—' : nf(v * 100, 1) + ' %';
-/* Eine Zahl aus /config in der Sprache der Seite: ganze Zahlen ohne Nachkomma,
-   sonst so viele Stellen wie sie hat (höchstens drei). Vorher stand hier der
-   rohe JS-Wert — im deutschen Bild also `0.95` statt `0,95`. */
+/* A number from /config in the page’s language: integers without decimals,
+   otherwise as many places as it has (at most three). Before, the raw JS
+   value stood here — in the German view `0.95` instead of `0,95`. */
 const fmtNum = v => {
   if (typeof v !== 'number' || !isFinite(v)) return v === null || v === undefined ? '—' : String(v);
   const frac = (String(v).split('.')[1] || '').length;
@@ -358,13 +375,13 @@ const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 /* As measured, not rounded: the fit's intercept is the number that matters. */
 const num = v => (v === null || v === undefined) ? '—' : String(v);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-/* ── Die Uhr der Seite (issue #34) ────────────────────────────────────────── */
-/* Zwei Zahlen auf der Seite sind Fristen: die Restzeit eines Ladevorgangs und
-   die eines Threads. Beide zählen lokal herunter, aber gegen die Uhr des
-   Servers: `server_time` kommt mit jedem /healthz, und `offset = server_time −
-   browser_now` wird bei jedem Abruf neu gesetzt. Ein Browser auf einem anderen
-   Rechner mit schiefer Uhr zählt damit trotzdem richtig. */
-let clockOffset = 0;                       // server_time − browser_now, in Sekunden
+/* ── The page’s clock (issue #34) ─────────────────────────────────────────── */
+/* Two numbers on the page are deadlines: the remaining time of a load and
+   that of a thread. Both count down locally, but against the server’s
+   clock: `server_time` comes with every /healthz, and `offset = server_time −
+   browser_now` is set anew on every fetch. A browser on another
+   machine with a skewed clock still counts correctly. */
+let clockOffset = 0;                       // server_time − browser_now, in seconds
 const browserNow = () => Date.now() / 1000;
 const pageNow = () => browserNow() + clockOffset;
 
@@ -377,12 +394,12 @@ function anchorClock(h) {
 /* One place fetches `/healthz`: the 2 s tick and the wait after a restart read
    the same payload through the same call, so the page never has two ideas of
    what the service looks like (issue #25). It also re-anchors the clock (#34).
-   Seit #259 trägt der Abruf den Zeitraum des Last-Blocks — außer für dessen
-   Vorgabe: fehlt `period`, liest der Server das Ledger seit dem letzten Reset,
-   und genau das ist `reset`. Die Vorgabe bleibt damit derselbe Abruf wie vor
-   #259 (ein alter Server versteht ihn unverändert), und jede andere Wahl geht
-   als `?period=` mit. Das Literal `/healthz` bleibt stehen, damit die Prüfung
-   „die Seite holt nichts außer ihren eigenen Endpunkten" den Pfad sieht. */
+   Since #259 the call carries the period of the load block — except for its
+   default: without `period`, the server reads the ledger since the last reset,
+   and that is exactly `reset`. The default therefore stays the same call as before
+   #259 (an old server understands it unchanged), and every other choice goes
+   as `?period=`. The literal `/healthz` stays, so the check
+   "the page fetches nothing but its own endpoints" sees the path. */
 const getHealth = () => fetch('/healthz' + (loadPeriod && loadPeriod !== 'reset'
     ? '?period=' + loadPeriod : ''))
   .then(r => r.json()).then(h => {
@@ -390,21 +407,21 @@ const getHealth = () => fetch('/healthz' + (loadPeriod && loadPeriod !== 'reset'
     return h;
   });
 
-/* ── Fristen: eine Zahl, die herunterzählt (issue #34) ────────────────────── */
-/* Jedes Element, das eine Frist zeigt, trägt `data-deadline` (absolutes Ende in
-   Epoche-Sekunden) und `data-deadline-kind` (wie der Text lautet). Der 1-s-Takt
-   schreibt ausschließlich `textContent` dieses Elements: kein Block wird neu
-   gerendert, also kein Flackern, kein Scroll-Sprung, kein verlorener Tooltip
-   und kein neuer Knoten — nach einem 2-s-Render wird die Liste neu abgefragt,
-   damit der Takt die neuen Knoten sieht. */
+/* ── Deadlines: a number counting down (issue #34) ─────────────────────────── */
+/* Every element showing a deadline carries `data-deadline` (absolute end in
+   epoch seconds) and `data-deadline-kind` (how the text reads). The 1 s tick
+   writes only `textContent` of that element: no block is re-rendered,
+   so no flicker, no scroll jump, no lost tooltip and no new node —
+   after a 2 s render the list is queried again, so the tick
+   sees the new nodes. */
 const pad2 = n => String(n).padStart(2, '0');
 
-/* `m:ss` über einer Minute, `n s` darunter — die Form der Abnahme. */
+/* `m:ss` above one minute, `n s` below — the shape the acceptance asks for. */
 const countdown = sec => {
   const s = Math.max(0, Math.round(sec));
   return s >= 60 ? Math.floor(s / 60) + ':' + pad2(s % 60) : s + ' s';
 };
-/* Threads: über einer Minute Minuten, darunter Sekunden. */
+/* Threads: minutes above one minute, seconds below. */
 const countdownMin = sec => {
   const s = Math.max(0, sec);
   return s >= 60 ? nf(Math.max(1, Math.round(s / 60)), 0) + ' min' : Math.ceil(s) + ' s';
@@ -412,14 +429,14 @@ const countdownMin = sec => {
 
 function deadlineText(kind, remaining) {
   if (kind === 'thread') {
-    /* Bei 0 ist der Thread nicht weg, sondern fällig: die TTL räumt ihn binnen
-       30 s ab — die Seite sagt „frei“ statt einer Zahl, die es nicht gibt. */
+    /* At 0 the thread is not gone, but due: the TTL clears it within
+       30 s — the page says "free" instead of a number that does not exist. */
     return remaining > 0 ? t('threads.remaining', {t: countdownMin(remaining)})
                          : t('threads.free');
   }
-  /* Ein Ladevorgang endet durch oMLX' eigenes Signal (docs/loading-state.md),
-     nicht durch unsere Arithmetik: bei 0 steht hier „überzogen“, nie „fertig“
-     und nie eine negative Zahl. */
+  /* A load ends by oMLX’ own signal (docs/loading-state.md),
+     not by our arithmetic: at 0 this reads "overdue", never "done"
+     and never a negative number. */
   return remaining > 0 ? t('load.remaining', {t: countdown(remaining)})
                        : t('load.overdue', {t: countdown(-remaining)});
 }
@@ -443,11 +460,11 @@ function startDeadlines() {
   deadlineTimer = setInterval(paintDeadlines, 1000);
 }
 
-/* ── Quellen: was ein Tooltip zitiert ─────────────────────────────────────── */
-/* Nur die Quelle bleibt hier stehen — Feldpfade und Endpunkte werden nicht
-   übersetzt, sie sind Namen, keine Sätze. Beschriftung und Erklärung kommen
-   aus dem Katalog unter `tip.<key>` (`en.json` ist die Quelle, `de.json` die
-   Übersetzung). */
+/* ── Sources: what a tooltip cites ───────────────────────────────────────── */
+/* Only the source stays here — field paths and endpoints are not
+   translated, they are names, not sentences. Label and explanation come
+   from the catalog under `tip.<key>` (`en.json` is the source, `de.json` the
+   translation). */
 const SRC = {
   state:        '/healthz → hosts[].state',
   address:      '/healthz → hosts[].address, addresses[]',
@@ -485,28 +502,29 @@ const SRC = {
   threads_m:    '/healthz → models[].hosts[].threads',
   tps_m:        '/healthz → models[].hosts[].tg_tps',
   tps_cap:      '/config → hosts[].tg_tps (AS-6 calibration, a property of the machine)',
-  /* Der effektive Prefill-Preis und die warme Latenz (#288) — zwei Aussagen in
-     zwei Einheiten. Die Rate kommt aus den Load-Keys (Modell schlägt Knoten,
-     dieselbe Auflösung wie `cfg.load_key_rate`), die Latenz aus dem Minutenraster
-     des Ledgers. */
+  /* The effective prefill price and the warm latency (#288) — two statements in
+     two units. The rate comes from the load keys (model beats node,
+     the same resolution as `cfg.load_key_rate`), the latency from the minute grid
+     of the ledger. */
   pp_price:     '/healthz → threads.load_keys.models.<model>.pp.<host> (else load_keys.pp.rates.<host>), threads.load_keys.models.<model>.pp_curve.<host>, threads.load_keys.source.<model>.pp.<host>',
   warm_ttft:    '/healthz → threads.warm_pp.<model>.<host> (computed from the ledger minute grid, `host_stats.HostCounters.models_m`)',
-  /* Die ehrliche Trennlinie des dominanten Modells (#331): der Zielanteil mit
-     seiner Herkunft, der Gewichtsanteil, der Ist-Anteil, die 24-h-Arbeit, die
-     lebende Decode-Rate und die warme TTFT — je Zahl die Quelle, aus der sie
-     stammt. */
-  split:        '/healthz → threads.split (target.share: config target_share(host, "tg", model), target.source: threads.load_keys.source.<model>.tg.<host> else "*", weight_share: weight / total_weight, actual_share: threads.model_share.<model>, work: load.hosts[].completion_tokens and generation_seconds of the 24 h snapshot, tg_tps: hosts[].metrics[<model>].tg_tps gated at 60 s, tg_age_s: now − measured_at, warm_ttft_s: threads.warm_pp.<model>.<host>.ttft_s)',
+  /* #344: the divider from `threads.split` is gone — the server still carries
+     the field (served, tested, without consumers), the page no longer reads
+     it. Hence there is no `split` entry either: `tip.*` and
+     the source table match 1:1 (`test_every_tip_key_has_exactly_one_catalog_entry`). */
   share_t:      '/healthz → threads.target_share',
   share_a:      '/healthz → threads.model_share',
   delta:        'computed from threads.model_share − target_share',
-  /* Die zwei Raten der Flottenzeile (#278): das Ledger je Knoten, nicht die
-     5-s-Serie — die ist je Modell und würde Modelle mischen. */
+  /* The two rates of the fleet row (#278): the ledger per node, not the
+     5 s series — that one is per model and would mix models. */
   fleet_rate:   '/healthz → load.hosts[].completion_tokens / sampled_seconds, load.hosts[].completion_tokens / generation_seconds',
+  dist_rate_period: '/healthz → load.hosts[].models[].completion_tokens / generation_seconds, load.hosts[].completion_tokens / generation_seconds',
+  dist_hide_idle: 'localStorage[\'ripple_dist_hide_idle\'], models[].hosts[].threads, models[].hosts[].loading, load.hosts[].models[].requests',
   slots_total:  '/healthz → threads.registry, hosts[].max_threads',
-  /* Die Zähler der Flotte (#265). Sie standen bis dahin als Streifen unter den
-     Karten und lasen `/stats` — Prozesslaufzeit, neben einem Block, der für
-     einen Zeitraum antwortet. Seit #265 tragen sie denselben Zeitraum wie die
-     drei Tabellen, also zitiert der Tip `load.fleet` und nicht mehr `/stats`. */
+  /* The fleet counters (#265). Until then they sat as a strip under the
+     cards and read `/stats` — process uptime, next to a block that answers for
+     a period. Since #265 they carry the same period as the
+     three tables, so the tip cites `load.fleet` and no longer `/stats`. */
   load_by_fleet: '/healthz → load.fleet (same period as load.total)',
   fleet_requests: '/healthz → load.fleet.requests (copied from load.total.requests)',
   fleet_errors: '/healthz → load.fleet.errors (copied from load.total.errors)',
@@ -526,12 +544,13 @@ const SRC = {
   d_count:      '/stats → decisions[]',
   d_med:        'computed from /stats → decisions[].duration_ms',
   th_turns:     '/healthz → threads.registry[].turns',
+  th_ctx:       '/healthz → threads.registry[].prompt_tokens',
   th_key:       '/healthz → threads.registry[].key_name',
   th_idle:      '/healthz → threads.registry[].idle_seconds',
   th_ttl:       '/healthz → threads.registry[].ttl_seconds',
   loading:      '/healthz → hosts[].loading (model, size_gb, eta_seconds, source)',
-  /* Die zwei Fristen (issue #34) zählen lokal herunter: der absolute Endpunkt
-     steht als `data-deadline` am Element, die Uhr kommt aus /healthz →
+  /* The two deadlines (issue #34) count down locally: the absolute end
+     sits as `data-deadline` on the element, the clock comes from /healthz →
      server_time. */
   load_remaining: '/healthz → hosts[].loading (started_at + eta_seconds, server_time)',
   th_remaining: '/healthz → threads.registry[].ttl_seconds − idle_seconds (server_time)',
@@ -548,10 +567,10 @@ const SRC = {
   policy:       '/healthz → models[].hosts[].policy, policy_source, permitted (POST /admin/nodes/{name}/models/{model}?level=)',
   policy_orphans: 'GET /admin/nodes/{name}/models → models[].offered: false, level (POST /admin/nodes/{name}/models/{model}?level=)',
   lock:         '/healthz → models[].lock, models[].hosts[].lock',
-  /* Die Stufe des Modells (#243): eine Ableitung aus zwei gemessenen Zahlen und
-     einer Betreiber-Entscheidung — der Server rechnet sie, die Seite liest sie.
-     Alle sechs Etiketten haben dieselbe Quelle, weil sie dieselbe Rechnung
-     sind (`placement.routing_level`). */
+  /* The model’s level (#243): a derivation from two measured numbers and
+     an operator decision — the server computes it, the page reads it.
+     All six labels share the same source because they are the same computation
+     (`placement.routing_level`). */
   level_resilient: '/healthz → models[].level (placement.routing_level), models[].resident, models[].eligible, models[].lock',
   level_redundant: '/healthz → models[].level (placement.routing_level), models[].resident, models[].eligible, models[].lock',
   level_pinned: '/healthz → models[].level (placement.routing_level), models[].resident, models[].eligible, models[].lock',
@@ -562,10 +581,10 @@ const SRC = {
   restart_supervised: '/healthz → restart.supervised, restart.supervisor',
   restart_inflight: '/healthz → restart.inflight (sum of hosts[].inflight), restart.hosts',
   restart_delay: '/healthz → restart.delay_seconds',
-  /* 2.1 Last (Knoten, API, Modelle) (#33). Die Zustände sind gemessen: ein Aufruf
-     von /admin/api/activity je Knoten und Probe-Takt, jeder Takt genau ein
-     Zustand. Die Arbeit kommt aus dem `usage` der Antwort, `client` aus RIPPLEs
-     eigener Uhr. */
+  /* 2.1 Load (nodes, API, models) (#33). The states are measured: one call
+     to /admin/api/activity per node and probe tick, each tick exactly one
+     state. The work comes from the `usage` of the answer, `client` from RIPPLE’s
+     own clock. */
   load_idle:    '/healthz → load.hosts[].idle (oMLX /admin/api/activity, one tick every 10 s)',
   load_loading: '/healthz → load.hosts[].loading (oMLX /admin/api/activity → is_loading)',
   load_prefill: '/healthz → load.hosts[].prefill (oMLX /admin/api/activity → prefilling)',
@@ -585,23 +604,23 @@ const SRC = {
   load_no_usage: '/healthz → load.total.requests_without_usage',
   load_cross:   "GET /admin/api/usage?range={7d|30d} per node → totals (the node's own SQLite; asked only for the two periods it has a span for, #268)",
   load_by_token: '/healthz → load.keys[] and load.keys_total (the client-key name, never the token)',
-  /* 2.1 trägt seit #240 drei Tabellen: je Knoten, je API-Schlüssel, je Modell.
-     Jede nennt ihre Quelle in der Unterzeile. Seit #259 antworten alle drei für
-     denselben Zeitraum, und die Modelltabelle liest das Ledger je Modell statt
-     der 900-s-Serie. */
+  /* 2.1 carries three tables since #240: per node, per API key, per model.
+     Each names its source in the subline. Since #259 all three answer for
+     the same period, and the model table reads the ledger per model instead of
+     the 900 s series. */
   load_by_host: '/healthz → load.hosts[] and load.total (oMLX usage, summed per node)',
   load_by_model: '/healthz → load.models[] and load.models_total (the ledger per model); the rate: load.models[].completion_tokens / generation_seconds',
   load_tokens: '/healthz → load.models[].prompt_tokens + completion_tokens (the ledger per model, summed)',
   load_requests_model: '/healthz → load.models[].requests (the selected period, summed over the nodes)',
   load_tok_s: '/healthz → load.models[].completion_tokens / generation_seconds (the selected period)',
-  /* Die Kapazitätsspalte (#274) liest nicht das Ledger, sondern die gemessene
-     Rate der Knoten — zwei Quellen in einer Zelle, deshalb nennt die Quellenzeile
-     beide: oben die Kapazität, unten die gelieferte Rate des Zeitraums. */
+  /* The capacity column (#274) reads not the ledger but the measured
+     rate of the nodes — two sources in one cell, so the source line names
+     both: capacity on top, delivered rate of the period below. */
   load_capacity: '/healthz → hosts[].series[].total (tok/s now, summed over the hosts that offer the model); load.models[].completion_tokens / generation_seconds (delivered)',
-  /* 7 Knoten (issue #71). Jede Zahl der Vorschau kommt aus der Antwort des
-     Trockenlaufs, der dieselben zwei Aufrufe macht wie das Hinzufügen —
-     deshalb steht dort der Endpunkt und nicht oMLX: was die Seite zeigt, ist
-     genau das, was der Schreibvorgang danach liest. */
+  /* 7 nodes (issue #71). Every number of the preview comes from the answer of
+     the dry run, which makes the same two calls as adding —
+     so the endpoint stands there and not oMLX: what the page shows is
+     exactly what the write operation reads afterwards. */
   node_id:      'POST /admin/nodes?dry_run=true → node_id (oMLX /api/cluster/node_id)',
   node_models:  'POST /admin/nodes?dry_run=true → models[] (oMLX /v1/models, /v1/models/status)',
   node_memory:  'POST /admin/nodes?dry_run=true → used_bytes, ceiling_bytes (oMLX /health → engine_pool)',
@@ -616,46 +635,46 @@ const SRC = {
   curve_levels: '/healthz → hosts[].curve_levels',
 };
 
-/* Ein Tooltip ist Beschriftung, Erklärung und Quelle — ein Satz. */
+/* A tooltip is label, explanation and source — one sentence. */
 const tipText = key => {
   if (!SRC[key]) throw new Error('no source text for ' + key);
   return t('tip.' + key) + '  ' + t('common.source') + ': ' + SRC[key];
 };
 
-/* Tooltip: Definition + Quelle. `flip` öffnet nach links, wenn rechts kein Platz ist. */
+/* Tooltip: definition + source. `flip` opens to the left when there is no room on the right. */
 function T(key, text, flip) {
   return '<span class="tip' + (flip ? ' flip' : '') + '" data-tip="' + esc(tipText(key)) + '">' + text + '</span>';
 }
-/* Mehrere Kennzahlen in einer Zelle: eine Erklärung, die alle nennt. */
+/* Several metrics in one cell: one explanation naming all of them. */
 const tipBody = keys => keys.map(tipText).join('\n');
-/* `more` ist eine Zeile, die nicht aus der Quellentabelle kommt, sondern aus dem
-   Datensatz — die Probenzahl der tok/s-Messung (issue #80). Sie steht im Tip und
-   nicht in der Zelle, weil die Zelle in einer Viertel-Karte für *eine* Angabe
-   Platz hat. */
+/* `more` is a line that comes not from the source table but from the
+   record — the sample count of the tok/s measurement (issue #80). It sits in the tip and
+   not in the cell, because the cell in a quarter card has room for
+   *one* value. */
 const cell = (keys, inner, flip, more, cls) =>
   '<div class="metric tip cell' + (flip ? ' flip' : '') + (cls ? ' ' + cls : '') +
   '" data-tip="' +
   esc(more ? tipBody(keys) + '\n' + more : tipBody(keys)) + '">' + inner + '</div>';
-/* Die Phase (issue #18): was der Knoten gerade tut. `pp` steht zwischen der
-   Auslieferung und dem ersten Token (Prefill — es kommt noch nichts), `tg`
-   strömt Token. Die Phase kommt aus RIPPLEs eigenem Buch über die laufenden
-   Anfragen, nicht aus einer zusätzlichen Abfrage an oMLX: der Punkt ist eine
-   Aussage über *jetzt*, nicht über den letzten Probe-Intervall. */
-/* Phase und Quelle in einem Satz — dieselbe Regel wie bei jeder Kennzahl:
-   die Farbe verstärkt die Aussage, sie trägt sie nicht allein. */
+/* The phase (issue #18): what the node is doing right now. `pp` sits between
+   dispatch and the first token (prefill — nothing is coming yet), `tg`
+   streams tokens. The phase comes from RIPPLE’s own book of running
+   requests, not from an extra query to oMLX: the dot is a
+   statement about *now*, not about the last probe interval. */
+/* Phase and source in one sentence — the same rule as for every metric:
+   colour reinforces the statement, it does not carry it alone. */
 const phaseTip = (ph, where) => t('phase.' + ph) + '  ' + t('common.source') + ': /healthz → ' + where;
 const chip = (s, phase, tip) => '<span class="state" data-state="' + esc(s) + '"' +
   (phase ? ' data-phase="' + esc(phase) + '"' : '') +
   (tip ? ' data-tip="' + esc(tip) + '"' : '') +
   '><i class="glyph"></i>' + esc(s) + '</span>';
 
-/* ── Tooltip: ein Layer am <body> ─────────────────────────────────────────── */
-/* Warum nicht `::after` am Element (was die Seite bis 15.11.2026 tat):
-   (a) jeder `overflow:hidden`-Vorfahre schneidet ihn ab — Modelltabelle und
-       Entscheidungslog sind genau das;
-   (b) er hängt am Hover-Zustand eines Knotens, den der 2-s-Patch ersetzen kann;
-   (c) `attr()` in `content` verhält sich nicht in jedem Browser gleich.
-   Der Text kommt aus `data-tip` — demselben Attribut, das die Tests prüfen. */
+/* ── Tooltip: one layer on <body> ──────────────────────────────────────────── */
+/* Why not `::after` on the element (what the page did until 15.11.2026):
+   (a) every `overflow:hidden` ancestor clips it — the model table and
+       the decision log are exactly that;
+   (b) it hangs on the hover state of a node that the 2 s patch can replace;
+   (c) `attr()` in `content` does not behave the same in every browser.
+   The text comes from `data-tip` — the same attribute the tests check. */
 const TIP_GAP = 7;
 let tipEl = null, tipOwner = null;
 
@@ -669,8 +688,8 @@ function tipLayer() {
   return tipEl;
 }
 
-/* Wann der Kasten zuletzt aufging — der Klick-Handler unterscheidet damit
-   „Finger hoch" von „zweiter Tipp" (#139). */
+/* When the box last opened — the click handler tells
+   "finger up" from "second tap" with it (#139). */
 let tipShownAt = 0;
 
 function tipHide() {
@@ -685,8 +704,8 @@ function tipPlace(owner, el) {
   const vh = document.documentElement.clientHeight;
   let x = r.left;
   let y = r.bottom + TIP_GAP;
-  if (y + h > vh - 6) y = r.top - TIP_GAP - h;      // kein Platz unten: darüber
-  if (x + w > vw - 6) x = r.right - w;              // kein Platz rechts: linksbündig
+  if (y + h > vh - 6) y = r.top - TIP_GAP - h;      // no room below: above
+  if (x + w > vw - 6) x = r.right - w;              // no room right: flush left
   el.style.left = Math.round(clamp(x, 6, Math.max(6, vw - w - 6))) + 'px';
   el.style.top = Math.round(clamp(y, 6, Math.max(6, vh - h - 6))) + 'px';
 }
@@ -695,10 +714,10 @@ function tipShow(owner) {
   const text = owner.getAttribute('data-tip');
   if (!text) return;
   const el = tipLayer();
-  el.textContent = text;            // textContent: der Text ist Daten, kein Markup
+  el.textContent = text;            // textContent: the text is data, not markup
   el.classList.add('on');
   tipOwner = owner;
-  tipShownAt = Date.now();          // siehe den click-Handler: Tipp-Ende erkennen
+  tipShownAt = Date.now();          // see the click handler: detecting the end of a tap
   tipPlace(owner, el);
 }
 
@@ -720,14 +739,14 @@ document.addEventListener('focusin', ev => {
   if (owner) tipShow(owner); else tipHide();
 });
 document.addEventListener('focusout', tipHide);
-/* Seit dem 21.11.2026 öffnet auch ein Klick den Kasten (#139). Am Handy gibt es
-   kein Hover: `pointerover` feuert beim Antippen zwar, aber dieser Handler hat
-   den Kasten im nächsten Moment wieder geschlossen — kein Tooltip war dort
-   erreichbar, und ein Icon ohne Tooltip ist stumm. Jetzt zeigt der Klick, statt
-   zu verstecken; zwei Ausnahmen: innerhalb von 400 ms nach einem Zeiger-Show
-   (das ist das Ende des Tippens, kein zweiter Wunsch) bleibt er stehen, und ein
-   zweiter Klick auf denselben Besitzer schließt ihn wie bisher. Ein Klick
-   daneben schließt immer. */
+/* Since 21.11.2026 a click also opens the box (#139). On a phone there is
+   no hover: `pointerover` does fire on a tap, but this handler closed the
+   box again the next moment — no tooltip was reachable there,
+   and an icon without a tooltip is mute. Now the click shows instead of
+   hiding; two exceptions: within 400 ms of a pointer show
+   (that is the end of the tap, not a second wish) it stays, and a
+   second click on the same owner closes it as before. A click
+   elsewhere always closes. */
 document.addEventListener('click', ev => {
   const owner = tipTarget(ev);
   if (!owner) { tipHide(); return; }
@@ -736,12 +755,12 @@ document.addEventListener('click', ev => {
   tipShow(owner);
 }, true);
 document.addEventListener('keydown', ev => { if (ev.key === 'Escape') tipHide(); });
-/* Der Kasten ist viewport-fixiert: Scrollen und Größenänderung machen seine
-   Position falsch, also verschwindet er statt zu wandern. */
+/* The box is viewport-fixed: scrolling and resizing make its
+   position wrong, so it disappears instead of moving. */
 window.addEventListener('scroll', tipHide, true);
 window.addEventListener('resize', tipHide);
 
-/* ── Admin-Schlüssel ──────────────────────────────────────────────────────── */
+/* ── Admin key ────────────────────────────────────────────────────────────── */
 /* Same rule as /keys: sessionStorage for this tab, Bearer on each call, never
    in the URL, never rendered into the page. Calibrate uses it, and the
    maintenance toggle (#10) is the second caller — both go through `adminApi()`.
@@ -750,12 +769,12 @@ window.addEventListener('resize', tipHide);
    just typed, and that key is not in the storage yet — it is only put there
    after the answer. Passing it in keeps the header in one place instead of a
    second `fetch()` that builds its own. */
-/* Der Name im `sessionStorage` für die zwei **neuen** Zugriffe (#130): der Chip
-   schreibt den Schlüssel nach der Prüfung und löscht ihn beim Abmelden. Das
-   Lesen steht weiter als Literal in `adminKey()` — es ist die Zeile, die
-   `tests/test_dashboard_loading.py` als Vertrag liest (`getItem('ripple_admin')`),
-   und ein zweiter Name für denselben Speicher wäre der Fehler, den die
-   Konstante hier verhindert. */
+/* The name in `sessionStorage` for the two **new** accesses (#130): the chip
+   writes the key after the check and deletes it on logout. The
+   read stays as a literal in `adminKey()` — it is the line
+   `tests/test_dashboard_loading.py` reads as a contract (`getItem('ripple_admin')`),
+   and a second name for the same storage would be the mistake the
+   constant here prevents. */
 const ADMIN_STORE = 'ripple_admin';
 const adminKey = () => sessionStorage.getItem('ripple_admin') || '';
 const keyHelp = () => t('key.help');
@@ -786,34 +805,34 @@ async function adminApi(method, path, body, given) {
   return data;
 }
 
-/* ── Admin-Modus im Masthead (issue #130) ─────────────────────────────────── */
-/* Bis hierher war der Admin-Zustand eine unsichtbare Tatsache: der Schlüssel
-   lag in `sessionStorage['ripple_admin']`, und nur die Betreiberblöcke wussten
-   davon. Der Chip im Kopf macht ihn sichtbar — und zwar erst, nachdem der
-   Server ihn bestätigt hat. Die Reihenfolge ist der Punkt: `checking` →
-   `GET /admin/models` → `200` → **erst jetzt** in den Speicher und auf `admin`.
-   Ein Schlüssel, den die Seite nur deshalb behauptet, weil ein String in einem
-   Storage steht, wäre eine Anzeige ohne Messung.
+/* ── Admin mode in the masthead (issue #130) ─────────────────────────────── */
+/* Until here the admin state was an invisible fact: the key
+   sat in `sessionStorage['ripple_admin']`, and only the operator blocks knew
+   about it. The chip in the header makes it visible — and only after the
+   server has confirmed it. The order is the point: `checking` →
+   `GET /admin/models` → `200` → **only now** into storage and onto `admin`.
+   A key the page claims only because a string sits in
+   storage would be a display without measurement.
 
-   Drei Zustände, drei Wörter aus dem Katalog (`admin.readonly`,
-   `admin.checking`, `admin.admin`); das Skript setzt beim Wechsel `data-i18n`
-   mit, damit `fillShell()` nach einem Sprachwechsel dasselbe Wort schreibt.
-   Der Schlüssel selbst wird nie gerendert: er geht als `Authorization: Bearer`
-   hinaus, steht in keiner URL und in keinem Log. */
+   Three states, three words from the catalog (`admin.readonly`,
+   `admin.checking`, `admin.admin`); the script sets `data-i18n`
+   along on a switch, so `fillShell()` writes the same word after a language switch.
+   The key itself is never rendered: it leaves as `Authorization: Bearer`,
+   stands in no URL and in no log. */
 const ADMIN_WORDS = {readonly: 'admin.readonly', checking: 'admin.checking',
                      admin: 'admin.admin'};
 let adminState = 'readonly';       // readonly | checking | admin
 
-/* `hidden` als Attribut, nicht als Eigenschaft: der Patch und die Tests lesen
-   das Attribut, und ein blosses `el.hidden = false` liesse es stehen. */
+/* `hidden` as attribute, not as property: the patch and the tests read
+   the attribute, and a mere `el.hidden = false` would leave it in place. */
 function adminHide(el, on) {
   if (!el) return;
   if (on) el.setAttribute('hidden', ''); else el.removeAttribute('hidden');
 }
 
-/* Offen heisst: kein `hidden`-Attribut. Über `getAttribute`, nicht über
-   `hasAttribute` — die zwei Messharnesse der Seite bauen verschiedene kleine
-   DOMs, und nur `getAttribute` gibt es in beiden. */
+/* Open means: no `hidden` attribute. Via `getAttribute`, not via
+   `hasAttribute` — the page’s two measurement harnesses build different small
+   DOMs, and only `getAttribute` exists in both. */
 const adminIsOpen = el => !!el && el.getAttribute('hidden') === null;
 
 function adminPaint() {
@@ -827,15 +846,15 @@ function adminPaint() {
   }
   if (chip) {
     chip.setAttribute('data-state', adminState);
-    /* Das Label ist das Wort des Zustands; der Tooltip sagt, was er bedeutet,
-       und nennt die Quelle des Schlüssels (`sessionStorage`, nur dieser Tab). */
+    /* The label is the word of the state; the tooltip says what it means
+       and names the source of the key (`sessionStorage`, this tab only). */
     chip.setAttribute('data-i18n-aria', id);
     chip.setAttribute('aria-label', t(id));
     chip.setAttribute('data-tip',
                       t(adminState === 'admin' ? 'admin.tip_admin' : 'admin.tip'));
     chip.setAttribute('aria-expanded', adminIsOpen(ask) ? 'true' : 'false');
   }
-  /* Abmelden gibt es nur, wenn es etwas abzumelden gibt. */
+  /* Logout exists only when there is something to log out of. */
   adminHide($('adminOut'), adminState !== 'admin');
 }
 
@@ -844,8 +863,8 @@ function adminSay(text) {
   if (msg) msg.textContent = text || '';
 }
 
-/* Das Feld öffnen und schliessen. Schliessen räumt es leer: ein getippter
-   Schlüssel, der nicht abgeschickt wurde, bleibt nicht im DOM stehen. */
+/* Open and close the field. Closing clears it: a typed
+   key that was not submitted does not stay in the DOM. */
 function adminOpen(on) {
   const ask = $('adminAsk');
   const field = $('adminKey');
@@ -864,16 +883,16 @@ function adminToggle() {
   return adminOpen(!adminIsOpen($('adminAsk')));
 }
 
-/* Die keyed-Blöcke neu zeichnen, ohne Reload: derselbe Weg wie ein Tick, also
-   dieselbe DOM-Form. Der nächste 2-s-Takt bestätigt sie. */
+/* Redraw the keyed blocks, without reload: the same path as a tick, so
+   the same DOM shape. The next 2 s tick confirms it. */
 function adminRepaint() {
   if (last) render(last.h, last.s, last.c);
 }
 
-/* `GET /admin/models` ist die billigste Frage, die nur ein gültiger Schlüssel
-   mit 200 beantwortet: ein Modell-Lock ist lesbar, ohne etwas zu schreiben.
-   Sie geht über `adminApi()` — derselbe Header, dieselbe Fehlerform (`status`,
-   `message` aus dem Rumpf) wie jeder andere Admin-Aufruf der Seite. */
+/* `GET /admin/models` is the cheapest question that only a valid key
+   answers with 200: a model lock is readable without writing anything.
+   It goes via `adminApi()` — the same header, the same error shape (`status`,
+   `message` from the body) as every other admin call of the page. */
 async function adminSubmit() {
   const field = $('adminKey');
   const key = String((field && field.value) || '').trim();
@@ -884,16 +903,16 @@ async function adminSubmit() {
   try {
     await adminApi('GET', '/admin/models', undefined, key);
   } catch (e) {
-    /* Kein 200, also kein Admin: der Chip bleibt, was er vorher war. Ein 401
-       ist die Ablehnung des Schlüssels (`admin.rejected`), alles andere die
-       Meldung des Servers, wörtlich. Das Feld bleibt offen und sagt es. */
+    /* No 200, so no admin: the chip stays what it was before. A 401
+       is the rejection of the key (`admin.rejected`), everything else the
+       server’s message, verbatim. The field stays open and says it. */
     adminState = adminKey() ? 'admin' : 'readonly';
     adminPaint();
     adminSay(e && e.status === 401 ? t('admin.rejected')
                                   : (e && e.message ? e.message : String(e)));
     return false;
   }
-  /* Erst nach dem 200 in den Speicher: ein falscher Schlüssel landet hier nie. */
+  /* Into storage only after the 200: a wrong key never lands here. */
   try { sessionStorage.setItem(ADMIN_STORE, key); } catch (e) { /* privater Modus */ }
   adminState = 'admin';
   adminOpen(false);
@@ -907,18 +926,18 @@ function adminSignOut() {
   adminState = 'readonly';
   adminOpen(false);
   adminPaint();
-  /* Die Betreiberblöcke lesen den Schlüssel beim Zeichnen — ein Repaint macht
-     sie wieder inert, ohne dass ein Tick abgewartet werden muss. */
+  /* The operator blocks read the key while drawing — a repaint makes
+     them inert again without waiting for a tick. */
   adminRepaint();
   return adminState;
 }
 
-/* Das Ergebnis der Prüfung, die beim Start ohnehin läuft: `loadFeasibility()`
-   liest `GET /admin/models` einmal mit dem Schlüssel aus `/keys` (die
-   Machbarkeit der Schlösser, #126). Genau diese Antwort sagt auch, ob der Tab
-   Admin ist — deshalb ein Request und nicht zwei. Ohne 200 wird der Schlüssel
-   gelöscht: Anzeige und Panels sollen nie auseinanderlaufen, und ein Schlüssel,
-   der nicht gilt, hat in diesem Tab nichts zu suchen. */
+/* The result of the check that runs at startup anyway: `loadFeasibility()`
+   reads `GET /admin/models` once with the key from `/keys` (the
+   feasibility of the locks, #126). Exactly this answer also says whether the tab
+   is admin — hence one request and not two. Without 200 the key is
+   deleted: display and panels must never diverge, and a key
+   that does not apply has no place in this tab. */
 function adminBooted(ok) {
   if (ok) {
     adminState = 'admin';
@@ -944,26 +963,26 @@ document.addEventListener('keydown', ev => {
   else if (ev.key === 'Escape') { ev.preventDefault(); adminOpen(false); }
 });
 
-/* ── Legende: das Zustandssystem, einmal ausgeschrieben ───────────────────── */
-/* Der Zustand selbst ist ein Token (`healthy`, `loading`, …) und bleibt
-   unübersetzt; der Satz daneben kommt aus `state.<token>`. Die Reihenfolge ist
-   die der Formen, nicht die des Vorfalls: die beiden Betreiber-Zustände stehen
-   neben ihrer Gruppe (#77) — `maintenance`/`draining` (offenes Quadrat, Tropfen)
-   und `down`/`disabled` (Kreuz, hohles Dreieck) lesen in einer Zeile zusammen.
-   Seit #79 hat jeder der sieben seine eigene Form; die Gruppe ist eine
-   Verwandtschaft der Bedeutung, nicht mehr eine geteilte Silhouette. */
+/* ── Legend: the state system, spelled out once ──────────────────────────── */
+/* The state itself is a token (`healthy`, `loading`, …) and stays
+   untranslated; the sentence beside it comes from `state.<token>`. The order is
+   that of the shapes, not that of the incident: the two operator states stand
+   next to their group (#77) — `maintenance`/`draining` (open square, drop)
+   and `down`/`disabled` (cross, hollow triangle) read together in one line.
+   Since #79 each of the seven has its own shape; the group is a
+   kinship of meaning, no longer a shared silhouette. */
 const LEGEND = ['healthy', 'loading', 'degraded', 'maintenance',
                 /* The two operator states of issue #70: a node that is leaving
                    (draining) and one that is out for good (disabled). */
                 'draining', 'down', 'disabled'];
-/* Seit #181 ist die Legende zugeklappt, wenn sie niemand geöffnet hat: der
-   Operator soll beim Öffnen des Tabs den Zustand sehen, nicht die Erklärung
-   des Zustands. Die Wahl bleibt in `localStorage` — sonst stünde der Overhead
-   bei jedem Reload wieder da, und der Knopf wäre eine Sisyphusarbeit. */
+/* Since #181 the legend is collapsed when nobody has opened it: the
+   operator should see the state when opening the tab, not the explanation
+   of the state. The choice stays in `localStorage` — otherwise the overhead
+   would be back on every reload, and the button would be Sisyphus work. */
 const LEGEND_OPEN_KEY = 'ripple_legend_open';
 function legendOpen() {
   try { return localStorage.getItem(LEGEND_OPEN_KEY) === '1'; } catch (e) {
-    return false;                       /* privater Modus: zugeklappt, ohne Gedächtnis */
+    return false;                       /* private mode: collapsed, without memory */
   }
 }
 function legendToggle() {
@@ -983,18 +1002,18 @@ function renderLegend() {
     '<div class="legend-note">' + esc(t('legend.note')) + '</div></div>';
 }
 
-/* ── Banner: was die Seite erklärt, bevor man sie liest ───────────────────── */
+/* ── Banner: what the page explains before you read it ────────────────────── */
 function renderBanners(h) {
   const caps = h.capabilities || {};
   const out = [];
   if (!caps.eviction_guard) out.push(t('banner.no_guard'));
   if (!caps.identity) out.push(t('banner.no_identity'));
-  /* Das Messfenster (issue #283): `/healthz → quiet` trägt den ganzen Zustand,
-     und solange es offen ist, muss die Seite ihn sagen — am 13.12.2026 wurde
-     ein Client zwei Stunden lang abgewiesen (`quiet_refused … seconds_left=7191`)
-     und die Seite zeigte nichts. Der Countdown kommt aus `seconds_left` des
-     jeweiligen Abrufs: kein eigener Takt, keine zweite Uhr. Ein geschlossenes
-     Fenster ist keine Zeile — eine Daueranzeige „kein Fenster" wäre Lärm. */
+  /* The quiet window (issue #283): `/healthz → quiet` carries the whole state,
+     and while it is open the page must say it — on 13.12.2026
+     a client was refused for two hours (`quiet_refused … seconds_left=7191`)
+     and the page showed nothing. The countdown comes from `seconds_left` of the
+     respective fetch: no own tick, no second clock. A closed
+     window is no line — a permanent "no window" notice would be noise. */
   const q = h.quiet;
   if (q && q.open) {
     out.push(t('banner.quiet', {
@@ -1008,15 +1027,15 @@ function renderBanners(h) {
      fleet has or takes, so an incomplete curve is not a finding and there is
      nothing for the operator to fix — `h.migration` is not read any more. */
   for (const w of (h.warnings || [])) out.push(w);
-  /* Eine Ladung, die RIPPLE nicht gestartet hat (issue #249): oMLX hat eine
-     eigene Admin-API — Web-UI, Menubar, ein Skript mit dem Haupt-Schlüssel —,
-     und so eine Ladung läuft an RIPPLE vorbei. `hosts[].load.foreign` ist die
-     eine Auskunft, die das sagt (`ripple/hosts.py:load_note`), und weil sie aus
-     dem laufenden Zustand kommt und nicht aus einem Ereignis, verschwindet die
-     Zeile von selbst, wenn die Ladung endet. Eine Zeile je Knoten, keine
-     Stimme, kein Dialog: der Betreiber ist nicht schuld, er soll es wissen.
-     Die Größe fehlt, wenn der Knoten sie nicht nennt (`size_gb: null`) — dann
-     steht `—`, keine Schätzung. */
+  /* A load that RIPPLE did not start (issue #249): oMLX has its
+     own admin API — web UI, menubar, a script with the main key —,
+     and such a load passes RIPPLE by. `hosts[].load.foreign` is the
+     one answer that says so (`ripple/hosts.py:load_note`), and because it comes from
+     the running state and not from an event, the
+     line disappears by itself when the load ends. One line per node, no
+     voice, no dialog: the operator is not to blame, he should know.
+     The size is missing when the node does not name it (`size_gb: null`) — then
+     it reads `—`, no estimate. */
   for (const x of (h.hosts || [])) {
     const L = x.load;
     if (!L || !L.foreign) continue;
@@ -1026,30 +1045,30 @@ function renderBanners(h) {
     out.push(t('models.foreign_load',
                {model: L.model, host: x.name, size: size, ago: ago}));
   }
-  /* Die Kalibrierung (issue #292): der Zustand ist der Anlass, kein Ereignis.
-     Ein (Knoten, Chat-Modell mit >= 2 Anbietern) ohne Preis ist das Angebot —
-     `/healthz → calibration` trägt es fertig, die Seite zählt nichts nach. Der
-     Werkzeugtip ist der Satz aus dem Katalog (`banner.calibration_consequence`)
-     und derselbe, den `ripple doctor` in seiner Zeile zitiert; `tokens` nennt
-     die Größe der einen Messung, damit niemand sie für ein Versehen hält. Ein
-     abgelehntes Paar kommt nicht mehr in `pairs` an — die Ablehnung ist
-     protokolliert (`declined`), der Preis fehlt weiter und `doctor` sagt es. */
+  /* The calibration (issue #292): the state is the occasion, not an event.
+     A (node, chat model with >= 2 providers) without a price is the offer —
+     `/healthz → calibration` carries it ready-made, the page recomputes nothing. The
+     tooltip is the sentence from the catalog (`banner.calibration_consequence`)
+     and the same that `ripple doctor` cites in its line; `tokens` names
+     the size of the one measurement, so nobody takes it for an accident. A
+     declined pair no longer arrives in `pairs` — the decline is
+     logged (`declined`), the price stays missing and `doctor` says so. */
   const cal = h.calibration;
   const calPairs = (cal && cal.pairs) || [];
   const extra = calPairs.length ? calibrationBanner(cal, calPairs) : '';
-  /* Die Nutzmodell-Raten (issue #300): ein Embedding oder Reranker auf zwei
-     Anbietern ohne pp-Preis. Die Tour besucht ihn nie, also fällt sein Anteil
-     auf die Gewichte zurück, bis der Schätzer genug kalte Minuten gesehen hat.
-     Eine Auskunft, keine Handlung — kein Knopf, kein Ablehnen. */
+  /* The utility-model rates (issue #300): an embedding or reranker on two
+     providers without a pp price. The tour never visits it, so its share
+     falls back to the weights until the estimator has seen enough cold minutes.
+     An answer, not an action — no button, no declining. */
   const utilPairs = (cal && cal.utility) || [];
   const utilExtra = utilPairs.length ? utilityBanner(cal, utilPairs) : '';
   return out.map(b => '<div class="banner">' + esc(b) + '</div>').join('') +
     extra + utilExtra;
 }
 
-/* Ein Banner mit einer Handlung, deshalb eigenes Markup und nicht durch `esc`:
-   der Text kommt aus dem Katalog, die Knöpfe aus dem Zustand. `title` ist der
-   Folgensatz, den der Betreiber sonst nirgends liest. */
+/* A banner with an action, hence its own markup and not through `esc`:
+   the text comes from the catalog, the buttons from the state. `title` is the
+   consequence sentence the operator reads nowhere else. */
 function calibrationBanner(cal, pairs) {
   const named = pairs.map(p => p.host + ':' + p.model).join(', ');
   const tokens = isNum(cal.tokens) ? nf(cal.tokens, 0) : '16 000';
@@ -1066,9 +1085,9 @@ function calibrationBanner(cal, pairs) {
     buttons + '</div>';
 }
 
-/* Ein Hinweis ohne Handlung (issue #300): die Nutzmodell-Raten fehlen, und
-   niemand wird sie per Tour messen. Der Text nennt die Paare und die Minuten,
-   die der Schätzer noch braucht; `utility_minutes` kommt aus `/healthz`. */
+/* A hint without an action (issue #300): the utility-model rates are missing, and
+   nobody is going to measure them by tour. The text names the pairs and the minutes
+   the estimator still needs; `utility_minutes` comes from `/healthz`. */
 function utilityBanner(cal, pairs) {
   const named = pairs.map(p => p.host + ':' + p.model).join(', ');
   const minutes = isNum(cal.utility_minutes) ? nf(cal.utility_minutes, 0) : '5';
@@ -1077,21 +1096,21 @@ function utilityBanner(cal, pairs) {
     '</span></div>';
 }
 
-/* `'M5'` als JS-Literal, ohne die Anführungszeichen zu erfinden: `JSON.stringify`
-   ist der eine Ort, der Escaping richtig macht. */
+/* `'M5'` as a JS literal, without inventing the quotes: `JSON.stringify`
+   is the one place that does escaping right. */
 function jsString(value) {
   return JSON.stringify(String(value === null || value === undefined ? '' : value));
 }
 
-/* Die Ablehnung (issue #292): ein POST, dann der nächste Tick. Kein lokaler
-   Zustand — der Banner verschwindet, weil `/healthz → calibration.pairs` das
-   Paar nicht mehr nennt, nicht weil die Seite ihn ausblendet. */
+/* The decline (issue #292): one POST, then the next tick. No local
+   state — the banner disappears because `/healthz → calibration.pairs` no
+   longer names the pair, not because the page hides it. */
 async function declineCalibration(host, model) {
   if (!adminKey()) return;
   try {
     await adminApi('POST', '/admin/calibration/decline', {host: host, model: model});
   } catch (e) {
-    return;                       /* der Banner bleibt stehen: nichts wurde notiert */
+    return;                       /* the banner stays: nothing was noted */
   }
   tick();
 }
@@ -1110,7 +1129,7 @@ function rememberCapability(c) {
   capability = new Map(((c && c.hosts) || []).map(x => [x.name, x.tg_tps]));
 }
 
-/* Die Rate des Modells mit den meisten Messproben auf diesem Knoten. */
+/* The rate of the model with the most measurement samples on this node. */
 function hostTps(h) {
   const m = h.metrics || {};
   let best = null;
@@ -1122,42 +1141,42 @@ function hostTps(h) {
   return best;
 }
 
-/* ── Der Fahrtenschreiber je Knoten (issue #83) ───────────────────────────── */
-/* Zwei Linien über das Fenster, das `/healthz` schon liefert: `hosts[].series`
-   ist je Modell ein Eintrag, älteste Probe zuerst, `null` für einen Bucket ohne
-   Probe. Durchgezogen ist `total` (tok/s über alle Ströme des Knotens),
-   gestrichelt `per_thread` (dieselbe Rate durch die Zahl der Ströme). Beide
-   kommen fertig aus dem Backend; `total = n · rate` steht in `ripple/stats.py`
-   und wird hier nicht ein zweites Mal gerechnet — gezeichnet wird, was der
-   Vertrag schickt.
+/* ── The tachograph per node (issue #83) ─────────────────────────────────── */
+/* Two lines across the window that `/healthz` already delivers: `hosts[].series`
+   is one entry per model, oldest sample first, `null` for a bucket without a
+   sample. Solid is `total` (tok/s across all streams of the node),
+   dashed `per_thread` (the same rate divided by the number of streams). Both
+   come ready-made from the backend; `total = n · rate` stands in `ripple/stats.py`
+   and is not computed a second time here — what the contract sends is
+   drawn.
 
-   Warum `<svg>` und nicht `<canvas>`: die Karte ist eine Zeichenkette, und ein
-   SVG ist Teil dieser Zeichenkette. Es braucht keinen zweiten Zeichenschritt
-   nach dem Patch (kein `getContext`, keine Breitenmessung, kein DPR, kein
-   ResizeObserver): `width:100%` und `preserveAspectRatio="none"` folgen der
-   Karte von selbst, `vector-effect` hält Strichbreite und Strichmuster in
-   Pixeln, damit die gestrichelte Linie auch in einer breiten Karte gestrichelt
-   aussieht. */
-const SPARK_W = 1000;   /* Einheiten der Zeitachse — die Karte skaliert sie */
-const SPARK_H = 46;     /* px, fest: die Höhe aus #145 (CSS: 46px) */
-const SPARK_PAD = 3;    /* Luft oben, damit eine Spitze nicht am Rand klebt */
-const SPARK_FLOOR = 0;  /* die Null liegt auf der Unterkante = der Linie der Karte
-                           (#145): der Betreiber hatte die graue Trennlinie unter
-                           der Kurve als Nulllinie gelesen — sie lag 9 px unter
-                           der echten Null, und damit wirkten die zwei Reihen wie
-                           zwei Skalen. Jetzt ist die Linie, die man sieht, die
-                           Null; ein Wert von 0 verschmilzt mit ihr, was für
-                           „kein Verkehr" das richtige Bild ist. */
+   Why `<svg>` and not `<canvas>`: the card is a string, and an
+   SVG is part of that string. It needs no second drawing step
+   after the patch (no `getContext`, no width measurement, no DPR, no
+   ResizeObserver): `width:100%` and `preserveAspectRatio="none"` follow the
+   card by themselves, `vector-effect` keeps stroke width and dash pattern in
+   pixels, so the dashed line also looks dashed in a wide card
+   of any width. */
+const SPARK_W = 1000;   /* time axis units — the card scales them */
+const SPARK_H = 46;     /* px, fixed: the height from #145 (CSS: 46px) */
+const SPARK_PAD = 3;    /* headroom on top so a peak does not stick to the edge */
+const SPARK_FLOOR = 0;  /* zero sits on the bottom edge = the card’s line
+                           (#145): the operator had read the grey divider under
+                           the curve as the zero line — it lay 9 px below
+                           the real zero, and thus the two series looked like
+                           two scales. Now the line you see is the
+                           zero; a value of 0 merges with it, which for
+                           "no traffic" is the right picture. */
 
 const isNum = v => typeof v === 'number' && isFinite(v);
 
-/* Ein Bucket in Einheiten der Zeitachse. Dieselbe Rechnung wie im Pfad, damit
-   Fadenkreuz und Linie auf demselben x stehen. */
+/* A bucket in time axis units. The same computation as in the path, so
+   crosshair and line sit on the same x. */
 const sparkX = (i, span) => Math.round((i / Math.max(1, span)) * SPARK_W * 10) / 10;
 
-/* Der Eintrag, den die Karte zeigt: das Modell, dessen Rate in der tok/s-Zelle
-   steht. Ohne Messung (`metrics` leer) der erste Eintrag — dann ist die Kurve
-   die einzige Auskunft, die es über den Knoten gibt. */
+/* The entry the card shows: the model whose rate sits in the tok/s cell.
+   Without measurement (`metrics` empty) the first entry — then the curve
+   is the only information there is about the node. */
 function hostSeries(x) {
   const list = x && Array.isArray(x.series) ? x.series : [];
   if (!list.length) return null;
@@ -1166,13 +1185,13 @@ function hostSeries(x) {
   return list.filter(s => s && s.model === want)[0] || list[0];
 }
 
-/* Die zwei Reihen eines Eintrags, auf eine Länge gebracht. Keine Arithmetik:
-   `total` und `per_thread` sind, was der Vertrag liefert; ein fehlender oder
-   unbrauchbarer Wert wird `null` — und `null` heißt „hier ist keine Probe“.
-   `held` ist keine dritte Reihe, sondern eine Marke auf `total` (issue #219):
-   ein Punkt, dessen Rate aus der letzten Messung gehalten wurde, weil ein Strom
-   noch läuft. Er ist gezeichnet, aber nicht hier gemessen — der Readout sagt
-   das mit `~`, die Zelle mit einem Wort. */
+/* The two series of an entry, brought to one length. No arithmetic:
+   `total` and `per_thread` are what the contract delivers; a missing or
+   unusable value becomes `null` — and `null` means "no sample here".
+   `held` is not a third series but a mark on `total` (issue #219):
+   a point whose rate was held from the last measurement because a stream
+   is still running. It is drawn, but not measured here — the readout says
+   so with `~`, the cell with one word. */
 function seriesRows(entry) {
   const e = entry || {};
   const total = Array.isArray(e.total) ? e.total : [];
@@ -1290,27 +1309,27 @@ function seriesValueAt(rows, index, hold, flags) {
     return {value: list[i], held: !!(Array.isArray(flags) && flags[i] === true)};
   }
   const bridge = isNum(hold) && hold >= 0 ? Math.floor(hold) : SPARK_HOLD;
-  /* Der ganze Lauf um diesen Bucket, nicht nur die Nachbarn: erst seine Länge
-     entscheidet, ob der Stift oben bleibt oder absetzt. */
+  /* The whole run around this bucket, not just the neighbours: its length
+     decides whether the pen stays up or lifts. */
   let a = i, b = i;
   while (a > 0 && !isNum(list[a - 1])) a--;
   while (b < list.length - 1 && !isNum(list[b + 1])) b++;
-  /* Dieselbe Schwelle wie im Pfad: `skipped > SPARK_HOLD` hebt den Stift. */
+  /* Same threshold as in the path: `skipped > SPARK_HOLD` lifts the pen. */
   if (b - a + 1 > bridge) return {value: null, held: false};
   if (a === 0 || b === list.length - 1) return {value: null, held: false};
   return {value: list[a - 1], held: true};
 }
 
-/* Ein Punkt, der allein steht, ist ein Punkt und keine Linie (issue #96): ein
-   Knoten mit genau einer Probe sah bisher aus wie ein Knoten ohne jede Probe.
-   Der Marker ist ein runder Punkt in **Bildschirm**-Pixeln: `h0.01` ist ein
-   Segment von praktisch null Länge, und mit `stroke-linecap:round` plus
-   `vector-effect:non-scaling-stroke` malt der Browser daraus eine Scheibe von
-   der Breite der Strichstärke — in jeder Kartenbreite rund (gemessen: 5×6 px
-   bei 675 px Karte, 6×6 px bei 300 px). Ein `<circle>` wäre unter
-   `preserveAspectRatio="none"` eine Ellipse, deren Breite mit der Karte
-   schrumpft (bei 300 px ein Haarstrich), und ein Segment der Länge **null**
-   malt gar nichts — genau das war der Defekt. */
+/* A point that stands alone is a point and not a line (issue #96): a
+   node with exactly one sample looked so far like a node without any sample.
+   The marker is a round dot in **screen** pixels: `h0.01` is a
+   segment of practically zero length, and with `stroke-linecap:round` plus
+   `vector-effect:non-scaling-stroke` the browser paints a disc of
+   the width of the stroke from it — round at every card width (measured: 5×6 px
+   at 675 px card, 6×6 px at 300 px). A `<circle>` would be under
+   `preserveAspectRatio="none"` an ellipse whose width shrinks with the card
+   (at 300 px a hairline), and a segment of length **zero**
+   paints nothing at all — exactly that was the defect. */
 function seriesDots(values, x, y) {
   let d = '', run = 0, start = 0, skipped = 0;
   /* A run ends by the same rule as the path: one empty bucket is crossed, more
@@ -1326,18 +1345,18 @@ function seriesDots(values, x, y) {
       continue;
     }
     if (!run) start = i;
-    skipped = 0;                 /* jede Probe setzt den Zähler zurück */
+    skipped = 0;                 /* every sample resets the counter */
     run++;
   }
   close();
   return d;
 }
 
-/* Geometrie: eine lineare Skala von 0 bis zum höchsten Wert des Fensters, y
-   nach oben. **Eine** Reihe seit #237 — die Karte zeichnet die Summe des
-   Knotens (`series_node.total`), nicht mehr zwei Raten eines Modells. `max`
-   geht mit zurück, damit ein Test die gezeichneten Punkte gegen die Zahlen des
-   Vertrags rechnen kann. */
+/* Geometry: a linear scale from 0 to the highest value of the window, y
+   upwards. **One** series since #237 — the card draws the node’s
+   sum (`series_node.total`), no longer two rates of a model. `max`
+   goes back with it, so a test can compute the drawn points against the numbers of the
+   contract. */
 function seriesGeom(entry) {
   const rows = seriesRows(entry);
   /* Issue #237: the node aggregate has no `held` array — `partial` carries both
@@ -1353,56 +1372,56 @@ function seriesGeom(entry) {
   const max = nums.length ? Math.max.apply(null, nums) : 0;
   const span = Math.max(1, rows.total.length - 1);
   const base = SPARK_H - SPARK_FLOOR;
-  /* Auf zwei Nachkommastellen: ein `d` mit 17 Stellen ist keine Genauigkeit,
-     sondern Ballast im 2-s-Patch. `base` ist die Null (die Unterkante, #145),
-     `SPARK_PAD` der Abstand der Spitze nach oben. */
+  /* To two decimals: a `d` with 17 places is not precision
+     but ballast in the 2 s patch. `base` is the zero (the bottom edge, #145),
+     `SPARK_PAD` the distance of the peak upwards. */
   const scale = v => Math.round((max > 0 ? base - (v / max) * (base - SPARK_PAD) : base) * 100) / 100;
   const x = i => sparkX(i, span);
   return {
     total: seriesPath(rows.total, x, scale),
     dots: seriesDots(rows.total, x, scale),
-    /* `span` geht mit zurück: der Zeiger rechnet seinen Bucket aus genau dieser
-       Zahl (Anzahl Buckets − 1) und nicht aus der Kartenbreite. `hold` ebenso:
-       der Readout brückt mit derselben Konstante, mit der der Pfad zeichnet. */
+    /* `span` goes back with it: the pointer computes its bucket from exactly this
+       number (number of buckets − 1) and not from the card width. `hold` likewise:
+       the readout bridges with the same constant the path draws with. */
     rows: rows, max: max, points: nums.length, n: rows.total.length, span: span,
     hold: SPARK_HOLD,
   };
 }
 
-/* Das Fenster als Zahl mit Einheit: `15 min`, oder `90 s`, wenn es keine vollen
-   Minuten sind. Die Einheit ist die der Achse, nicht die der Sprache. */
+/* The window as number with unit: `15 min`, or `90 s` when it is not full
+   minutes. The unit is that of the axis, not that of the language. */
 const windowLabel = ws => {
   const s = Number(ws);
   if (!isFinite(s) || s <= 0) return '—';
   return s % 60 === 0 ? nf(s / 60, 0) + ' min' : nf(s, 0) + ' s';
 };
 
-/* Der letzte echte Punkt einer Reihe — die Zahl, die im aria-label steht. */
+/* The last real point of a series — the number that sits in the aria-label. */
 const lastNum = arr => {
   for (let i = arr.length - 1; i >= 0; i--) if (isNum(arr[i])) return arr[i];
   return null;
 };
 
-/* ── Der Zeiger auf der Kurve (issue #102) ───────────────────────────────── */
-/* Die Fläche ist 34 px hoch und trägt keine y-Achse: eine Skala wäre dort
-   kleiner als ihre Beschriftung. Der Zeiger ersetzt sie — er nennt **beide**
-   Zahlen des Buckets, auf den er zeigt, und zwar in der Kopfzeile, wo die
-   Legende steht. Kein Kasten über der Fläche (er verdeckte genau die Form, nach
-   der man fragt), keine neue Höhe, keine neuen Wörter: die zwei ids der Legende
-   sind die zwei ids des Readouts.
+/* ── The pointer on the curve (issue #102) ────────────────────────────────── */
+/* The area is 34 px high and carries no y axis: a scale there would be
+   smaller than its label. The pointer replaces it — it names **both**
+   numbers of the bucket it points at, in the header where the
+   legend sits. No box over the area (it covered exactly the shape you ask
+   about), no new height, no new words: the two ids of the legend
+   are the two ids of the readout.
 
-   Der Zustand liegt in einer Modulvariable und wird von `sparkline()` gelesen,
-   nicht nachträglich ins DOM geschrieben. Damit trägt ihn jeder 2-s-Patch von
-   selbst — die Zeichenkette ist die Funktion dieses Zustands (dieselbe Regel
-   wie `showDim` und `loadHideIdle`). Ein Fadenkreuz, das nur von Hand ins SVG
-   gemalt wird, wäre zweimal pro Sekunde weg. */
-let sparkHover = null;            /* {key: host name, i: bucket index} oder null */
+   The state sits in a module variable and is read by `sparkline()`,
+   not written into the DOM afterwards. That way every 2 s patch carries it
+   by itself — the string is the function of this state (the same rule
+   as `showDim` and `loadHideIdle`). A crosshair painted into the SVG
+   by hand only would be gone twice a second. */
+let sparkHover = null;            /* {key: host name, i: bucket index} or null */
 
-/* Bildschirm-x → Bucket. Der viewBox (1000 Einheiten) ist auf die Karte
-   gestreckt, also sind viewBox-Einheiten keine Pixel: der Bruchteil kommt aus
-   dem Rechteck des `<svg>`, der Index aus `span` — gerundet, damit ein Zeiger
-   zwischen zwei Buckets den näheren nennt, und geklemmt, damit ein Zeiger am
-   Rand nicht in einen Bucket zeigt, den es nicht gibt. */
+/* Screen x → bucket. The viewBox (1000 units) is stretched onto the card,
+   so viewBox units are not pixels: the fraction comes from
+   the rectangle of the `<svg>`, the index from `span` — rounded, so a pointer
+   between two buckets names the nearer one, and clamped, so a pointer at
+   the edge does not point into a bucket that does not exist. */
 function sparkIndex(clientX, rect, span) {
   const w = rect && rect.width > 0 ? rect.width : 0;
   if (!w) return 0;
@@ -1432,9 +1451,9 @@ function sparkReadout(g, i) {
   return {total: sparkValue(g && g.rows.total, i, hold, flags)};
 }
 
-/* Nach einer Zustandsänderung wird die Flotte neu gezeichnet: `apply()`
-   vergleicht die Zeichenkette und schreibt nur, was sich geändert hat — das
-   `<svg>` bleibt stehen, Fadenkreuz und die zwei Zahlen kommen dazu. */
+/* After a state change the fleet is redrawn: `apply()`
+   compares the string and writes only what changed — the
+   `<svg>` stays, crosshair and the two numbers are added. */
 function sparkRepaint() {
   if (last) apply('fleet', renderFleet(last.h));
 }
@@ -1453,12 +1472,12 @@ function sparkHoverClear() {
   return null;
 }
 
-/* Der Zeiger wird auf Dokument-Ebene gelesen, wie der Tooltip: die Karte wird
-   alle 2 s gepatcht, ein Listener am `<svg>` wäre nach dem ersten Patch weg.
-   Gerechnet wird gegen die Plotfläche, nicht gegen den ganzen Block — die
-   Kopfzeile trägt Legende und Fenster und ist keine Zeitachse. `touch` bleibt
-   draußen: auf einem Finger gibt es kein Hovern, und das `aria-label` nennt
-   weiterhin die letzten Werte beider Reihen. */
+/* The pointer is read at document level, like the tooltip: the card is
+   patched every 2 s, a listener on the `<svg>` would be gone after the first patch.
+   Computed against the plot area, not the whole block — the
+   header carries legend and window and is no time axis. `touch` stays
+   out: on a finger there is no hover, and the `aria-label` still names
+   the last values of both series. */
 function sparkMove(ev) {
   if (ev.pointerType === 'touch') return;
   const box = ev.target && ev.target.closest ? ev.target.closest('.spark') : null;
@@ -1473,49 +1492,49 @@ function sparkMove(ev) {
 }
 
 document.addEventListener('pointermove', sparkMove);
-/* Verlässt der Zeiger das Fenster, kommt kein `pointermove` mehr — ohne diese
-   zwei Zeilen bliebe der Readout auf dem letzten Bucket stehen. */
+/* When the pointer leaves the window, no `pointermove` comes any more — without these
+   two lines the readout would stay on the last bucket. */
 document.addEventListener('pointerout', ev => { if (!ev.relatedTarget) sparkHoverClear(); });
 window.addEventListener('blur', sparkHoverClear);
 
-/* Der Block: eine Kopfzeile (Einheit links, die Linie in der Mitte, das Fenster
-   rechts) und die Zeichnung darunter — 14 px Kopf + 46 px Fläche.
+/* The block: a header (unit left, the line in the middle, the window
+   right) and the drawing below — 14 px header + 46 px area.
 
-   Der Rahmen steht **immer** (issue #96). Vorher kam für einen Knoten ohne
-   `series` ein leerer String zurück: nach einem Neustart verschwand der Block
-   und die Karte wurde kürzer — „solche Dynamik ist nicht gut für das GUI". Ein
-   Knoten mit 0, mit 1 und mit 200 Proben hat jetzt dieselbe Geometrie; was
-   fehlt, ist Tinte, nicht Höhe.
+   The frame stands **always** (issue #96). Before, for a node without
+   `series` an empty string came back: after a restart the block vanished
+   and the card got shorter — "such dynamics are not good for the GUI". A
+   node with 0, with 1 and with 200 samples now has the same geometry; what
+   is missing is ink, not height.
 
-   Seit #237 zeichnet der Block **eine** Linie: die Summe des Knotens aus
-   `series_node.total`. Ein Bucket ohne Rate ist eine Lücke, keine Marke — der
-   Block ist `role="img"` mit einem `aria-label` und trägt keinen Tooltip, eine
-   Zustandsmarke wäre dort unerklärt; der Zustand gehört in die Zelle darüber.
-   Was der Block sagen muss, ist der Unterschied zwischen „nichts gemessen" und
-   „gemessen, aber keine Rate": ein Knoten, der arbeitet und noch keine Rate
-   hat, ist nicht leer. Deshalb `fleet.series_no_rate`, sobald das Fenster
-   Proben trägt und keine numerische Summe; `fleet.series_empty` bleibt für ein
-   wirklich leeres Fenster. Dieselbe Wahl trifft das `aria-label`. */
+   Since #237 the block draws **one** line: the node’s sum from
+   `series_node.total`. A bucket without rate is a gap, not a mark — the
+   block is `role="img"` with an `aria-label` and carries no tooltip, a
+   state mark would be unexplained there; the state belongs in the cell above.
+   What the block must say is the difference between "nothing measured" and
+   "measured, but no rate": a node that works and has no rate yet
+   is not empty. Hence `fleet.series_no_rate` as soon as the window
+   carries samples and no numeric sum; `fleet.series_empty` stays for a
+   truly empty window. The same choice is made by the `aria-label`. */
 function sparkline(x) {
   const node = x && x.series_node;
   const g = node && Array.isArray(node.total) ? seriesGeom(node) : null;
   const drawn = !!(g && g.points);
   const win = windowLabel(node ? node.window_s : null);
-  /* „Proben, aber keine Rate": irgendein Bucket hat ein numerisches `n`, und
-     keiner eine numerische Summe. Nur dann ist `series_no_rate` die Wahrheit. */
+  /* "Samples, but no rate": some bucket has a numeric `n`, and
+     none a numeric sum. Only then is `series_no_rate` the truth. */
   const sampled = !!(g && g.rows.n.some(isNum));
   const empty = t(sampled && !drawn ? 'fleet.series_no_rate' : 'fleet.series_empty');
-  /* Eine Zahl, ein Zustandswort, ein Alter — dieselben Worte wie in der Zelle
-     (#237): der Vorleser soll nicht hören, was die Karte nicht zeigt. */
+  /* A number, a state word, an age — the same words as in the cell
+     (#237): the screen reader should not hear what the card does not show. */
   const state = rateState(x);
   const shown = v => (isNum(v) ? nf(v, 1) : '—');
   const aria = drawn
     ? x.name + ': ' + t('fleet.series_total') + ' ' + shown(state.live && state.live.total) +
       ' tok/s · ' + state.sub + ' · ' + win
     : x.name + ': ' + empty;
-  /* Steht der Zeiger auf dieser Karte? Dann trägt die Legendenmarke die Zahl
-     ihres Buckets, und in der Fläche steht das Fadenkreuz. Ohne Probe im Block
-     gibt es nichts zu zeigen — dann bleibt die Legende, wie sie ist. */
+  /* Is the pointer on this card? Then the legend mark carries the number
+     of its bucket, and the crosshair sits in the area. Without a sample in the block
+     there is nothing to show — then the legend stays as it is. */
   const at = drawn && sparkHover && sparkHover.key === x.name ? sparkHover.i : null;
   const ro = at === null ? null : sparkReadout(g, at);
   const line = d => d
@@ -1526,9 +1545,9 @@ function sparkline(x) {
       ' stroke-linecap="round" vector-effect="non-scaling-stroke"' +
       ' style="stroke:var(--load)"></path>'
     : '';
-  /* Die Marke behält ihr Muster und bekommt die Zahl daneben; das Wort ist
-     dasselbe wie ohne Zeiger, damit der Kopf beim Hovern nicht umbricht.
-     `tabular-nums` hält die Breite beim Wandern ruhig. */
+  /* The mark keeps its pattern and gets the number beside it; the word is
+     the same as without pointer, so the header does not wrap on hover.
+     `tabular-nums` keeps the width steady while moving. */
   const key = (cls, label, v) =>
     '<span class="spark-key"><span class="sw ' + cls + '"></span>' + esc(label) +
     (v === null ? '' : '<b class="spark-v">' + esc(v) + '</b>') + '</span>';
@@ -1551,17 +1570,17 @@ function sparkline(x) {
       </div>`;
 }
 
-/* ── Host-Streifen (issue #89) ────────────────────────────────────────────── */
-/* Ein Knoten trägt eine Farbe und ein Muster. Beides hängt an seiner Identität
-   — `node_id`, wie oMLX sie meldet — und nie am Index in `hosts[]`: sonst
-   malte ein Knoten, der den Pool verlässt, alle anderen um, und „M3 ist der
-   grüne" wäre nach jedem Neustart falsch. Ein Knoten ohne gemeldete `node_id`
-   fällt auf seinen Namen zurück; der ist ebenfalls stabil und ebenfalls nicht
-   positional. 16 Plätze sind 4 Töne × 4 Muster: zwei Knoten können sich einen
-   Platz teilen — der Name steht weiter im Text —, aber nie einen Ton ohne ein
-   anderes Muster. Die Zuordnung ist die ganze Aussage; sie steht in
-   docs/dashboard-design.md §3, nicht in einem Katalog (der Streifen braucht
-   keinen Text und ist `aria-hidden`). */
+/* ── Host strip (issue #89) ──────────────────────────────────────────────── */
+/* A node carries a colour and a pattern. Both hang on its identity
+   — `node_id`, as oMLX reports it — and never on the index in `hosts[]`: otherwise
+   a node leaving the pool would repaint all the others, and "M3 is the
+   green one" would be wrong after every restart. A node without reported `node_id`
+   falls back to its name; that is likewise stable and likewise not
+   positional. 16 slots are 4 tones × 4 patterns: two nodes can share a
+   slot — the name stays in the text —, but never a tone without a
+   different pattern. The mapping is the whole statement; it stands in
+   docs/dashboard-design.md §3, not in a catalog (the strip needs
+   no text and is `aria-hidden`). */
 const HOST_TONES = 4;
 const HOST_PATTERNS = ['solid', 'hatch', 'dots', 'lines'];
 
@@ -1579,9 +1598,9 @@ function hostStripe(x) {
   if (!x) return '';
   const slot = hostSlot(x);
   const tone = slot % HOST_TONES;
-  /* Das Muster wird um den Ton gedreht: zwei Knoten mit demselben Ton bekommen
-     dadurch immer ein anderes Muster. Das ist die Invariante, die die
-     Graustufen-Prüfung trägt — die Farbe darf fehlen, das Muster nicht. */
+  /* The pattern is rotated by the tone: two nodes with the same tone therefore
+     always get a different pattern. That is the invariant that carries the
+     grayscale check — colour may be missing, pattern may not. */
   const pattern = HOST_PATTERNS[(Math.floor(slot / HOST_TONES) + tone) % HOST_PATTERNS.length];
   return '<i class="host-stripe" aria-hidden="true"' +
     ' data-host="' + esc(x.node_id || x.name || '') + '"' +
@@ -1590,15 +1609,15 @@ function hostStripe(x) {
     ' data-pattern="' + pattern + '"></i>';
 }
 
-/* Name → Knoten der Antwort, damit eine Zeile, die nur den Namen kennt (die
-   Thread-Registry, die Verteilung), den Streifen desselben Knotens bekommt. */
+/* Name → node of the answer, so a row that knows only the name (the
+   thread registry, the distribution) gets the strip of the same node. */
 const hostsByName = h => new Map(((h && h.hosts) || []).map(x => [x.name, x]));
 
-/* ── 1 Flotte ─────────────────────────────────────────────────────────────── */
-/* Zwei Basen, nie gemischt: `used_bytes` = Schätzung (oMLX /health,
-   current_model_memory), `used_bytes_measured` = Summe der actual_size
-   (oMLX /v1/models/status). Die Karte zeigt die Messung, der Guard rechnet mit
-   der Schätzung — deshalb bleibt die Schätzung als zweite Spur sichtbar. */
+/* ── 1 Fleet ─────────────────────────────────────────────────────────────── */
+/* Two bases, never mixed: `used_bytes` = estimate (oMLX /health,
+   current_model_memory), `used_bytes_measured` = sum of actual_size
+   (oMLX /v1/models/status). The card shows the measurement, the guard computes with
+   the estimate — therefore the estimate stays visible as a second track. */
 function memBar(h) {
   const hasMeasured = h.used_bytes_measured !== null && h.used_bytes_measured !== undefined;
   const measured = hasMeasured ? h.used_bytes_measured : h.used_bytes;
@@ -1609,7 +1628,7 @@ function memBar(h) {
   const ratio = ceiling ? measured / ceiling : null;
   const ratioEst = ceiling && estimated !== null && estimated !== undefined ? estimated / ceiling : null;
   const headroom = ceiling && measured !== null && measured !== undefined ? ceiling - measured : null;
-  /* Der Guard entscheidet auf der Schätzung, nicht auf der Messung. */
+  /* The guard decides on the estimate, not on the measurement. */
   const over = ratioEst !== null && ratioEst > hard;
   const hardPct = clamp(hard * 100, 0, 100);
   const usedPctN = ratio === null ? 0 : clamp(ratio * 100, 0, 100);
@@ -1650,21 +1669,21 @@ function memBar(h) {
       </div>`;
 }
 
-/* ── Die Maschine (Issue hw-card) ─────────────────────────────────────────────── */
-/* Was für ein Rechner der Knoten ist: Chip und Variante („M5 Ultra"), GPU-Kerne,
-   Arbeitsspeicher und die Laderate, die der Knoten selbst gemessen hat
-   (`load_seconds_per_gb_estimate`, als GB/s = 1 ÷ Wert).
+/* ── The machine (issue hw-card) ─────────────────────────────────────────── */
+/* What kind of machine the node is: chip and variant ("M5 Ultra"), GPU cores,
+   memory and the load rate the node measured itself
+   (`load_seconds_per_gb_estimate`, as GB/s = 1 ÷ value).
 
-   Eine Zeile unter dem Kartenkopf, keine neue Zelle: das Raster der Karte
-   bleibt, wie es ist. Fehlt ein Wert — eine ältere oMLX ohne
-   `/admin/api/device-info`, ein fremdes Backend, ein Timeout —, steht dort ein
-   Strich. `nf()` liefert ihn für `null` von selbst; eine 0 wäre eine Messung,
-   die niemand gemacht hat.
+   One line under the card header, no new cell: the card’s grid
+   stays as it is. If a value is missing — an older oMLX without
+   `/admin/api/device-info`, a foreign backend, a timeout — a dash
+   stands there. `nf()` delivers it for `null` by itself; a 0 would be a measurement
+   nobody made.
 
-   Die `node_id` steht sichtbar davor, weil der Name den Knoten nicht
-   identifiziert: alpha wurde als Klon von beta geboren und heisst im Netz
-   weiter `MacStudio-von-the operator.local` — zwei Karten können denselben Namen
-   tragen. Acht Zeichen genügen zum Unterscheiden, der volle Wert steht im Tip. */
+   The `node_id` stands visibly in front, because the name does not
+   identify the node: alpha was born as a clone of beta and is still called
+   `MacStudio-von-the operator.local` on the network — two cards can carry the same
+   name. Eight characters suffice to tell them apart, the full value sits in the tip. */
 function hwLine(x) {
   const hw = x.hardware || {};
   const id = x.node_id ? String(x.node_id) : '';
@@ -1702,13 +1721,13 @@ function hwLine(x) {
     '</div>';
 }
 
-/* Welche Modelle sind auf diesem Knoten gesperrt **und** geladen? Das ist genau
-   die Prüfung, mit der `ripple/calibration_api.py` einen Kalibrierlauf ablehnt
-   (`host.locked_loaded()`), und die Seite hat sie längst: `models[].hosts[].lock`
-   steht für „gesperrt **und hier** geladen", nicht für „gesperrt". Ohne diese
-   Zeile war der Knopf genau dann frei, wenn der Klick eine 409 erzeugt — auf M5
-   und M3 liegt DeepSeek gesperrt und geladen, auf M3 ohne gebundenen Thread,
-   also sah der Knopf dort einladend aus und konnte nichts tun (issue #128). */
+/* Which models are locked **and** loaded on this node? That is exactly
+   the check with which `ripple/calibration_api.py` rejects a calibration run
+   (`host.locked_loaded()`), and the page has it long since: `models[].hosts[].lock`
+   stands for "locked **and loaded here**", not for "locked". Without this
+   line the button was free exactly when the click produces a 409 — on M5
+   and M3 DeepSeek sits locked and loaded, on M3 without a bound thread,
+   so the button looked inviting there and could do nothing (issue #128). */
 function lockedOn(h, name) {
   const out = [];
   for (const m of ((h && h.models) || [])) {
@@ -1719,19 +1738,19 @@ function lockedOn(h, name) {
   return out.sort();
 }
 
-/* Die Reihenfolge der Gründe ist die des Endpunkts (job → Anfrage → lock): der
-   Tooltip nennt den Grund, der zuerst absagen würde, damit die Seite nie eine
-   andere Ursache verspricht als die Antwort nennt. `force=1` übergeht die
-   laufende Anfrage, nie den Lock — das ist der Unterschied zwischen „warten"
-   und „entsperren", und er steht in beiden Tooltips.
+/* The order of the reasons is the endpoint’s (job → request → lock): the
+   tooltip names the reason that would refuse first, so the page never promises
+   another cause than the answer names. `force=1` overrides the
+   running request, never the lock — that is the difference between "wait"
+   and "unlock", and it stands in both tooltips.
 
-   Gezählt wird `inflight`, nicht `thread_slots` (issue #220): eine *gebundene*
-   Konversation ist keine laufende Arbeit. Sie hält ihren Slot für die TTL, ihre
-   Antwort ist längst gesendet, und ein Ladevorgang kostet ihr nur den
-   Prefix-Cache, den sie beim nächsten Zug ohnehin neu aufbaut. Auf `thread_slots`
-   blieb der Knopf auf einer ruhenden Flotte dauerhaft aus (gemessen: beide
-   Knoten `thread_slots 1`, `inflight 0`, Thread untätig) — der Betreiber konnte
-   einen Knoten nicht kalibrieren, auf dem nichts läuft. */
+   What is counted is `inflight`, not `thread_slots` (issue #220): a *bound*
+   conversation is no running work. It holds its slot for the TTL, its
+   answer was sent long ago, and a load costs it only the
+   prefix cache it rebuilds on the next access anyway. On `thread_slots`
+   the button stayed permanently off on an idle fleet (measured: both
+   nodes `thread_slots 1`, `inflight 0`, thread idle) — the operator could not
+   calibrate a node on which nothing runs. */
 function calButton(x, h) {
   const locked = lockedOn(h, x.name);
   const running = (x.inflight || 0) > 0;
@@ -1745,12 +1764,12 @@ function calButton(x, h) {
          `${esc(t('fleet.calibrate'))}</button>`;
 }
 
-/* Das Ende des Ladevorgangs ist absolut: `started_at + eta_seconds` aus
-   /healthz. Die Anzeige ist nur der Abstand zu dieser Zahl (#34). */
+/* The end of the load is absolute: `started_at + eta_seconds` from
+   /healthz. The display is only the distance to that number (#34). */
 
-/* `size_gb` ist bereits Gigabyte (proxy.py rundet `bytes / 1e9`), `gb()` erwartet
-   dagegen Bytes — der doppelte Teiler zeigte "0.0 GB" für einen 453-GB-Load
-   (#36). Hier also `nf`, nicht `gb`. */
+/* `size_gb` is already gigabytes (proxy.py rounds `bytes / 1e9`), `gb()` expects
+   bytes instead — the double divisor showed "0.0 GB" for a 453 GB load
+   (#36). Here therefore `nf`, not `gb`. */
 const loadDeadline = L => (typeof L.started_at === 'number' && typeof L.eta_seconds === 'number'
   ? L.started_at + L.eta_seconds : null);
 
@@ -1766,12 +1785,12 @@ function loadingLine(x) {
          `${L.source ? '<span class="src">' + esc(L.source) + '</span>' : ''}</div>`;
 }
 
-/* Ein Preload (issue #119) ist ein Ladevorgang ohne Anfrage: das Schloss
-   verspricht Residenz, und der Dienst lädt das Modell, sobald der Knoten gesund
-   wird. Der laufende Vorgang steht in `loadingLine` (`source: preload`); hier
-   stehen nur die zwei Sätze, die der Ladezustand nicht sagen kann: warum ein
-   Preload nicht ging, und wen er verdrängt hat. Beides aus /healthz →
-   hosts[].preloads, nichts davon ist hier erfunden. */
+/* A preload (issue #119) is a load without a request: the lock
+   promises residency, and the service loads the model as soon as the node becomes
+   healthy. The running operation sits in `loadingLine` (`source: preload`); here
+   stand only the two sentences the load state cannot say: why a
+   preload failed, and whom it evicted. Both from /healthz →
+   hosts[].preloads, none of it invented here. */
 function preloadLine(x) {
   const rows = [];
   (x.preloads || []).forEach(p => {
@@ -1789,23 +1808,23 @@ function preloadLine(x) {
   return rows.join('');
 }
 
-/* ── Wartung (Betreiberaktion, admin-Schlüssel, issue #10) ─────────────────── */
-/* „eine Maschine schonend aus der Betriebsbereitschaft nehmen, z.B. um Updates
-   reinzuspielen": der Knoten nimmt keine neue Arbeit mehr an, laufende Anfragen
-   laufen zu Ende. Das Backend hält das Fenster (`ripple/maintenance.py`,
-   persistiert), die Karte zeigt es nur an — `state`, `maintenance` und
-   `inflight` kommen aus /healthz, nichts davon ist hier erfunden. */
+/* ── Maintenance (operator action, admin key, issue #10) ─────────────────── */
+/* "take a machine gently out of service, e.g. to apply updates":
+   the node accepts no new work any more, running requests
+   finish. The backend holds the window (`ripple/maintenance.py`,
+   persisted), the card only displays it — `state`, `maintenance` and
+   `inflight` come from /healthz, none of it invented here. */
 const MAINT_PRESETS = [[30, 'maint.preset_30'], [60, 'maint.preset_60'], [null, 'maint.preset_endless']];
 
-/* Ortszeit dieses Rechners, wie `until` sie trägt — ohne Locale-Formatierung,
-   damit die Anzeige nicht von der ICU-Version des Browsers abhängt. */
+/* Local time of this machine, as `until` carries it — without locale formatting,
+   so the display does not depend on the browser’s ICU version. */
 const maintClock = iso => {
   const d = new Date(iso);
   return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
 };
 
-/* Ein Satz über das Fenster, aus der Antwort von GET/POST/DELETE — für das
-   Panel im Betriebsblock, nicht für die Karte (die liest /healthz). */
+/* One sentence about the window, from the answer of GET/POST/DELETE — for the
+   panel in the operations block, not for the card (which reads /healthz). */
 const maintLine = v => {
   const w = v && v.maintenance;
   if (!w) return t('maint.none');
@@ -1818,8 +1837,8 @@ const maintLine = v => {
 
 function maintControl(x, keyed) {
   const w = x.maintenance || null;
-  /* Ohne Schlüssel ist der Knopf aus und sagt warum — dieselbe Regel wie bei
-     Calibrate: der Schlüssel liegt in sessionStorage['ripple_admin']. */
+  /* Without a key the button is off and says why — the same rule as for
+     Calibrate: the key sits in sessionStorage[’ripple_admin’]. */
   const dis = keyed ? '' : ' disabled';
   const why = keyed ? '' : ' title="' + esc(keyHelp()) + '"';
   const presets = MAINT_PRESETS.map(([m, id]) =>
@@ -1827,9 +1846,9 @@ function maintControl(x, keyed) {
     ' onclick="maintenance(\'' + esc(x.name) + '\', ' + (m === null ? 'null' : m) + ')"' +
     dis + why + '>' + T('maint_preset', esc(t(id))) + '</button>').join('');
 
-  /* work_in_progress ist kein Zustand, den RIPPLE hält: es ist `inflight > 0`
-     auf einem Knoten, der keine neue Arbeit mehr annimmt. Bei 0 ist die Maschine
-     frei und ein Update gefahrlos — dann heißt die Zeile `ready_for_update`. */
+  /* work_in_progress is no state RIPPLE holds: it is `inflight > 0`
+     on a node that accepts no new work any more. At 0 the machine is
+     free and an update safe — then the line reads `ready_for_update`. */
   const drain = !w ? ''
     : ((x.inflight || 0) > 0
         ? '<span class="maint-drain">' + T('maint_drain', esc(t('maint.work_in_progress', {n: nf(x.inflight)}))) + '</span>'
@@ -1871,16 +1890,16 @@ function slotLoad(x) {
   return t('fleet.slots_load', {v: nf(clamp(x.relative_load, 0, 1) * 100, 0)});
 }
 
-/* Das Alter der Messung in der Einheit, in der man es liest (issue #80). Rohe
-   Sekunden waren die Ursache des Überlaufs: „32018569 s ago" ist in einer
-   149,6-px-Zelle fünfstellig und in sieben Sprachen breiter als die Zelle; ein
-   Alter von 86 400 s gehört als „1 d" gelesen. Die Grenzen sind die des
-   Kalenders (60 s, 60 min, 24 h), nicht gerundet — deshalb `Math.floor` und
-   kein Nachkommateil: „1,5 d" wäre eine Genauigkeit, die die Messung nicht hat.
-   Die Probenzahl stand bis #80 in derselben Zeile und ist in den Tooltip der
-   Zelle gewandert (siehe `metric(…, more)`): zwei Angaben passen hier in keiner
-   Sprache, eine schon. `null` heißt **nicht gemessen** — `fleet.no_sample`,
-   nicht „0 s". */
+/* The age of the measurement in the unit you read it in (issue #80). Raw
+   seconds were the cause of the overflow: "32018569 s ago" is five digits in a
+   149.6 px cell and wider than the cell in seven languages; an
+   age of 86 400 s is read as "1 d". The bounds are those of the
+   calendar (60 s, 60 min, 24 h), not rounded — hence `Math.floor` and
+   no fractional part: "1.5 d" would be a precision the measurement does not have.
+   The sample count stood in the same line until #80 and has moved into the tooltip of the
+   cell (see `metric(…, more)`): two pieces fit here in no
+   language, one does. `null` means **not measured** — `fleet.no_sample`,
+   not "0 s". */
 function ageText(sec) {
   if (!isNum(sec)) return t('fleet.no_sample');
   if (sec <= 5) return t('fleet.now');
@@ -1890,15 +1909,15 @@ function ageText(sec) {
   return t('fleet.ago_d', {v: nf(Math.floor(sec / 86400), 0)});
 }
 
-/* ── die Messung des Servers (issue #98) ─────────────────────────────────── */
-/* oMLX legt in jede Antwort, was es selbst gemessen hat; `/healthz →
-   hosts[].usage` ist die Zusammenfassung je Knoten. Die Zelle zeigt **eine**
-   Zahl: wie viele Token der letzten Anfrage aus dem Prefix-Cache kamen, gegen
-   die Prompt-Größe — `689 / 694` heißt „der Cache hat getragen", `0 / 691`
-   heißt „kalter Prefix". Ein fehlender Wert ist `—` und niemals `0`: eine 0 ist
-   eine Aussage über den Cache, ein fehlendes Feld ist keine. Die Quote in der
-   Unterzeile ist abgeleitet (`cached / prompt`) und deshalb nicht im Payload;
-   die Probenzahl und die Raten stehen im Tooltip. */
+/* ── the server’s measurement (issue #98) ────────────────────────────────── */
+/* oMLX puts into every answer what it measured itself; `/healthz →
+   hosts[].usage` is the summary per node. The cell shows **one**
+   number: how many tokens of the last request came from the prefix cache, against
+   the prompt size — `689 / 694` means "the cache carried it", `0 / 691`
+   means "cold prefix". A missing value is `—` and never `0`: a 0 is
+   a statement about the cache, a missing field is none. The ratio in the
+   subline is derived (`cached / prompt`) and therefore not in the payload;
+   the sample count and the rates sit in the tooltip. */
 function cacheOf(x) {
   const u = (x && x.usage) || null;
   const last = (u && u.last) || {};
@@ -1915,25 +1934,25 @@ function cacheOf(x) {
   };
 }
 
-/* Ist dieses Modell auf diesem Knoten *jetzt* zu bedienen (Issue #116)?
-   `dispatch` beantwortet die weitere Frage („würde RIPPLE hierher senden?" — ein
-   Kaltstart zählt mit), und genau daraus wurde vorher die Verfügbarkeit
-   abgeleitet: ein gelistetes, aber nicht geladenes Modell stand als routbar neben
-   `loaded: false`. Das Backend schickt dafür `routable` (Residency, nicht Lock).
-   `phase === 'pp'` bleibt zusätzlich routbar: dort läuft bereits eine Anfrage,
-   der Kaltstart ist im Gange — das Abzeichen soll nicht bei jedem Laden blinken
-   (#18). Der Rückfall gilt nur für Payloads ohne das Feld (Fixtures). */
+/* Can this model be served on this node *now* (issue #116)?
+   `dispatch` answers the further question ("would RIPPLE send here?" — a
+   cold start counts), and exactly from that the availability was derived
+   before: a listed but not loaded model stood as routable next to
+   `loaded: false`. The backend sends `routable` for this (residency, not lock).
+   `phase === 'pp'` stays routable in addition: a request already runs there,
+   the cold start is underway — the badge should not blink on every load
+   (#18). The fallback applies only to payloads without the field (fixtures). */
 const routableNow = r => !!r && (r.phase === 'pp' || (r.routable !== undefined
   ? r.routable === true
   : r.dispatch !== false && r.loaded === true));
 
-/* Die Modelzelle fasst die Zeilen eines Modells zusammen, also antwortet sie
-   für das *Modell* — nicht für die erste Zeile, die der Server gerade oben
-   sortiert hat. Seit #243 ist diese Antwort die Stufe (`models[].level`), die
-   der Server aus `resident` und `eligible` über die ganze Flotte ableitet; die
-   Zelle liest sie und rechnet nichts nach. Ein Modell, das der zweite Knoten
-   geladen hat, ist nicht kalt, auch wenn die erste Zeile „nicht geladen“ sagt
-   (DeepSeek auf M5/M3, gemessen 2026-12-09). */
+/* The model cell summarizes the rows of a model, so it answers
+   for the *model* — not for the first row the server just sorted to the top.
+   Since #243 that answer is the level (`models[].level`) which
+   the server derives from `resident` and `eligible` across the whole fleet; the
+   cell reads it and recomputes nothing. A model the second node
+   loaded is not cold, even when the first row says "not loaded"
+   (DeepSeek on M5/M3, measured 2026-12-09). */
 
 /* The measured curve of one node (#210): the concurrency levels it has a decode
    rate for. A run of three or more levels reads as a range (`1–5`), a run of one
@@ -2034,23 +2053,23 @@ function renderFleet(h) {
       ? '<span class="site-warn">⚠ ' + esc(t('fleet.site_mismatch',
           {declared: x.site, derived: x.site_derived || '?'})) + '</span>'
       : '';
-    /* Rolle und Standort, ein Feld (#263): der Punkt gehört nur *zwischen*
-       zwei Werten. Ein Host ohne `site:` in `config.yaml` (alpha) trug
-       vorher ein „·“ ohne rechte Hälfte; jetzt steht dort nur die Rolle. */
+    /* Role and site, one field (#263): the dot belongs only *between*
+       two values. A host without `site:` in `config.yaml` (alpha) carried
+       a "·" without a right half before; now only the role stands there. */
     const roleSite = [x.role, x.site]
       .filter(v => v !== null && v !== undefined && String(v).trim() !== '')
       .map(esc).join(' · ');
-    /* Die eine Rate der Karte (#237): die Summe des Knotens, ihr Alter und ein
-       Wort, das sagt, was die Zahl ist. Die Rate je Anfrage ist von der Karte
-       verschwunden — `total / n` über Modelle hinweg mittelt ein DeepSeek mit
-       einem Qwen und beschreibt keins von beiden; sie steht in der Verteilung,
-       wo das Modell einen Namen hat. `flip` öffnet den Tip nach links, weil die
-       Zelle am rechten Kartenrand steht. */
+    /* The one rate of the card (#237): the node’s sum, its age and a
+       word that says what the number is. The rate per request is gone from the card
+       — `total / n` across models averages a DeepSeek with
+       a Qwen and describes neither; it sits in the distribution,
+       where the model has a name. `flip` opens the tip to the left because the
+       cell sits at the card’s right edge. */
     const state = rateState(x);
-    /* Der Zustand trägt seinen eigenen Satz; `n` steht **nur** im Tip („eine
-       dritte Nebenläufigkeitszahl neben `inflight` und `Thread-Slots` wäre die
-       Verwirrung, nicht das Heilmittel"), und das Alter steht dort, wo es
-       gelesen wird — in der Unterzeile. */
+    /* The state carries its own sentence; `n` stands **only** in the tip ("a
+       third concurrency number next to `inflight` and `Thread-Slots` would be
+       confusion, not the cure"), and the age stands where it
+       is read — in the subline. */
     const why = state.kind === 'busy' ? t('fleet.rate_busy_unknown_tip')
       : state.kind === 'unrated' ? t('fleet.rate_unrated_tip')
         : state.kind === 'held' ? t('fleet.rate_held_tip') : '';
@@ -2069,12 +2088,12 @@ function renderFleet(h) {
       cell(keys, '<div class="metric-lbl">' + label + '</div>' +
                  '<div class="metric-val num">' + value + '</div>' +
                  '<div class="metric-sub">' + sub + '</div>', flip, more, cls);
-    /* Woher der Knoten stammt (Issue #70): aus der handgeschriebenen
-       config.yaml oder aus dem Overlay, das die Seite selbst schreibt. Ohne
-       diese Marke sieht ein am Page hinzugefügter Knoten aus wie einer, den
-       jemand in der Datei vergessen hat. Der Tip nennt seine Quelle wie jeder
-       andere (`tipBody` baut `tip.<key>` + Quelle; hier steht der Satz direkt,
-       weil es keinen zweiten Satz zu übersetzen gibt). */
+    /* Where the node comes from (Issue #70): from the handwritten
+       config.yaml or from the overlay the page itself writes. Without
+       this mark a node added on the page looks like one
+       someone forgot in the file. The tip names its source like every
+       other (`tipBody` builds `tip.<key>` + source; here the sentence stands directly,
+       because there is no second sentence to translate). */
     const srcBadge = '<span class="host-src" data-src="' + esc(x.source || 'config') + '"' +
       ' data-tip="' + esc(t('fleet.source_tip') + '  ' + t('common.source') +
                            ': /healthz → hosts[].source') + '">' +
@@ -2221,7 +2240,7 @@ function renderFleet(h) {
   }).join('');
 }
 
-/* ── 2 Modelle ────────────────────────────────────────────────────────────── */
+/* ── 2 Models ────────────────────────────────────────────────────────────── */
 /* Loaded models are the answer to FA-22 point 2 (a matrix model × node with
    residency). The available-but-not-loaded ones are the same matrix with the
    answer "no": they cost disk, not memory, and there are twenty of them. They
@@ -2232,24 +2251,24 @@ function renderFleet(h) {
    collapses the twenty dimmed rows when an operator wants only the busy ones. */
 let showDim = true;
 
-/* ── Modell-Policy (Betreiberaktion, issue #11) ───────────────────────────── */
-/* Ein Zustand je (Knoten, Modell), vier Zielwerte, und er ist reiner
-   RIPPLE-Zustand (#257):
+/* ── Model policy (operator action, issue #11) ───────────────────────────── */
+/* One state per (node, model), four target values, and it is pure
+   RIPPLE state (#257):
 
-     in_service  geroutet und in /v1/models
-     disabled    nicht geroutet, bleibt in /v1/models  (pausiert)
-     hidden      nicht geroutet, nicht in /v1/models
-     unlisted    nicht zugelassen — der Anfangszustand jedes neuen Modells
+     in_service  routed and in /v1/models
+     disabled    not routed, stays in /v1/models  (paused)
+     hidden      not routed, not in /v1/models
+     unlisted    not permitted — the initial state of every new model
 
-   #256 hatte dafür zwei Mechanismen (Allow-List **und** Policy), also zwei
-   Bedienelemente, die sich UND-verknüpfen: 11 Knöpfe und 1 Auswahlfeld auf
-   einem Bildschirm, und der Knopf erzwang die Reihenfolge „erst in Betrieb,
-   dann aus der Liste". Seit #257 gibt es eine Tür: Default-Deny ist der
-   Anfangszustand, nicht eine zweite Liste. Das Bedienelement sitzt deshalb in
-   der Knotenzelle — eine Zeile ist ein (Modell, Knoten)-Paar, ein Zustand. */
-/* Der Zustand ist ein Token (er geht so an den Server), das Wort kommt aus
-   dem Katalog — `disabled` stand hier vorher als id und wurde deshalb im
-   deutschen Bild englisch angezeigt. */
+   #256 had two mechanisms for this (allow-list **and** policy), so two
+   controls that AND together: 11 buttons and 1 select field on
+   one screen, and the button forced the order "first in service,
+   then out of the list". Since #257 there is one door: default deny is the
+   initial state, not a second list. The control therefore sits in
+   the node cell — one row is one (model, node) pair, one state. */
+/* The state is a token (it goes to the server like that), the word comes from
+   the catalog — `disabled` stood here before as an id and was therefore shown
+   in English in the German view. */
 const POLICY_STATES = [['in_service', 'models.policy_active'],
                        ['disabled', 'models.policy_disabled'],
                        ['hidden', 'models.policy_hidden'],
@@ -2257,37 +2276,37 @@ const POLICY_STATES = [['in_service', 'models.policy_active'],
 
 const POLICY_LABEL = new Map(POLICY_STATES);
 
-/* Das Wort zu einem Zustand, oder `''` für einen Payload, der keinen nennt
-   (Seite gegen einen Server von vor #257: dort gibt es `policy` nicht). */
+/* The word for a state, or `''` for a payload that names none
+   (page against a server from before #257: `policy` does not exist there). */
 const policyWord = state => (POLICY_LABEL.has(state) ? t(POLICY_LABEL.get(state)) : '');
 
-/* Der Tooltip nennt den Zustand, den /healthz meldet, und die Quelle — der
-   Zustand selbst ist ein Datum, kein Dekor. Nennt der Payload keinen Zustand,
-   sagt der Tooltip auch keinen: „zurzeit in Betrieb" wäre für eine Zeile, von
-   der die Seite nichts weiß, eine Behauptung. */
+/* The tooltip names the state /healthz reports, and the source — the
+   state itself is a fact, not decoration. If the payload names no state,
+   the tooltip names none either: "currently in service" would be, for a row
+   the page knows nothing about, a claim. */
 const policyTip = word => tipBody(['policy']) +
   (word ? '\n' + t('models.policy_tip', {level: word}) : '');
 
 function policyControl(m, x, keyed) {
-  /* Ein oMLX-Builtin bekommt kein Auswahlfeld (issue #118): es steht in keiner
-     Liste, kein Zustand hätte dort eine Wirkung, und ein Feld, das sich nie
-     ändern lässt, sähe aus wie eine Entscheidung, die es nicht gibt. Die Zelle
-     bleibt ohne Feld; das Schloss daneben sagt, was das Modell ist. */
+  /* An oMLX builtin gets no select field (issue #118): it stands in no
+     list, no state would have an effect there, and a field that cannot
+     change would look like a decision that does not exist. The cell
+     stays without a field; the lock beside it says what the model is. */
   if (m.builtin) return '';
-  /* Fehlt `policy`, behauptet die Seite keinen Zustand: kein Eintrag ist
-     ausgewählt und ein leeres Feld steht davor. Ein Rückfall auf
-     „permitted ? in_service : disabled" wäre eine Erfindung — `permitted` sagt
-     nur, dass etwas nein gesagt hat, nicht wer. Dieselbe Regel wie beim
-     Payload ohne `allowed` in #243. */
+  /* Without `policy`, the page claims no state: no entry is
+     selected and an empty field stands in front. A fallback to
+     "permitted ? in_service : disabled" would be an invention — `permitted` says
+     only that something said no, not who. The same rule as for the
+     payload without `allowed` in #243. */
   const state = policyWord(x.policy) ? x.policy : '';
   const opts = POLICY_STATES.map(([value, label]) =>
     '<option value="' + value + '"' + (value === state ? ' selected' : '') + '>' +
     esc(t(label)) +
     '</option>').join('');
   const none = state ? '' : '<option value="" selected disabled>—</option>';
-  /* Ohne Schlüssel ist das Feld aus und die Tabelle sagt warum (keyHelp()) —
-     dieselbe Regel wie bei Calibrate und Wartung: der Schlüssel liegt in
-     sessionStorage['ripple_admin']. */
+  /* Without a key the field is off and the table says why (keyHelp()) —
+     the same rule as for Calibrate and maintenance: the key sits in
+     sessionStorage[’ripple_admin’]. */
   return '<select class="pol-sel" data-level="' + esc(state) + '"' +
     ' data-node="' + esc(x.host) + '" data-model="' + esc(m.id) + '"' +
     ' data-tip="' + esc(policyTip(policyWord(state))) + '"' +
@@ -2296,13 +2315,13 @@ function policyControl(m, x, keyed) {
     none + opts + '</select>';
 }
 
-/* Was ein Modell ist (issue #193): oMLX nennt den Typ in `/v1/models`, und
-   `/healthz → models[].type` trägt ihn bis hierher. Nur die beiden Klassen, die
-   nie einen Thread halten, bekommen ein Abzeichen — `llm` ist der Normalfall
-   und braucht keins, und ein fehlender Typ ist keine Behauptung, sondern ein
-   leeres Feld. Der Typ entscheidet auch die Währung des Verteilungsblocks
-   (`distKey`), nicht die Zahl der gerade belegten Slots: ein Chat-Modell ohne
-   warmen Thread kann morgen einen haben, ein Embedding-Modell nie. */
+/* What a model is (issue #193): oMLX names the type in `/v1/models`, and
+   `/healthz → models[].type` carries it up to here. Only the two classes that
+   never hold a thread get a badge — `llm` is the normal case
+   and needs none, and a missing type is not a claim but an
+   empty field. The type also decides the currency of the distribution block
+   (`distKey`), not the number of slots occupied right now: a chat model without
+   a warm thread can have one tomorrow, an embedding model never. */
 const TYPE_CHIP = {embedding: 'models.type_embedding',
                    reranker: 'models.type_reranker'};
 const modelType = m => String((m && m.type) || '').toLowerCase();
@@ -2312,15 +2331,15 @@ const typeChip = m => {
   return id ? '<span class="chip model-type">' + esc(t(id)) + '</span>' : '';
 };
 
-/* Wer ein Modell von einem Knoten weggenommen hat, und wann (issue #247).
-   `gone` trägt den ganzen Vorgang aus `/healthz → models[].hosts[].gone`:
-   `source` sagt, ob es RIPPLEs eigener Preload war (`preload`) oder der Knoten
-   selbst (`external` — oMLX' Prefill-Guard, die oMLX-Oberfläche, ein Client auf
-   :8000), `at` wann, `reason` den Satz des Knotens. Der ist `null`, solange
-   oMLX keinen liefert — dann wird auch keiner erfunden: die Seite sagt „der
-   Knoten hat es weggenommen", nicht warum. `evicted_by` bleibt der Rückfall für
-   eine Seite, die einen Payload von vor #247 hält (dieselbe Glyphe, wie
-   bisher). */
+/* Who took a model off a node, and when (issue #247).
+   `gone` carries the whole event from `/healthz → models[].hosts[].gone`:
+   `source` says whether it was RIPPLE’s own preload (`preload`) or the node
+   itself (`external` — oMLX’ prefill guard, the oMLX UI, a client on
+   :8000), `at` when, `reason` the node’s sentence. That is `null` as long as
+   oMLX delivers none — then none is invented either: the page says "the
+   node took it away", not why. `evicted_by` stays the fallback for
+   a page that holds a payload from before #247 (the same glyph, as
+   before). */
 const goneAge = g => {
   const at = g && g.at;
   const parsed = typeof at === 'string' ? Date.parse(at) : NaN;
@@ -2341,32 +2360,32 @@ function goneTip(x) {
   return x && x.evicted_by ? t('models.evicted_by', {model: x.evicted_by}) : null;
 }
 
-/* ── Prefill-Preis und warme Latenz je (Modell, Knoten) — issue #288 ──────── */
-/* Die Zelle trägt **zwei** Aussagen in **zwei** Einheiten, und sie werden nie
-   eine: den Preis eines Prefills (tok/s, kalt gemessen) und die Latenz, die der
-   Prefix-Cache kauft (Sekunden bis zum ersten Token). Eine Rate aus einer warmen
-   Minute wäre keine Kapazität: gemessen am 14.12.2026 auf M5 sind 4 540 Token in
-   0,11 s „41 000 tok/s", und die zwei nicht gecachten Token darin „18 tok/s" —
-   beides Overhead. Deshalb steht dort eine Zeit und sonst nichts.
+/* ── Prefill price and warm latency per (model, node) — issue #288 ───────── */
+/* The cell carries **two** statements in **two** units, and they never become
+   one: the price of a prefill (tok/s, measured cold) and the latency the
+   prefix cache buys (seconds to first token). A rate from a warm
+   minute would be no capacity: measured on 14.12.2026 on M5, 4 540 tokens in
+   0.11 s are "41 000 tok/s", and the two uncached tokens in it "18 tok/s" —
+   both overhead. Therefore a time stands there and nothing else.
 
-   Vier Zustände, ohne Hover unterscheidbar, weil sie vier verschiedene
-   Behauptungen sind:
-     calibration → `PP 4 543 tok/s · kalibriert`      (eine kalte 16k-Messung)
-     estimated   → `PP kalt 3 677 tok/s · gemessen`   (p90 über kalte Minuten)
-     operator    → `PP 4 000 tok/s · gesetzt`         (von Hand oder aus config.yaml)
-     sonst       → `—` und der Grund im Tooltip       (kein kalter Sample)
+   Four states, distinguishable without hover, because they are four different
+   claims:
+     calibration → `PP 4 543 tok/s · kalibriert`      (a cold 16k measurement)
+     estimated   → `PP kalt 3 677 tok/s · gemessen`   (p90 over cold minutes)
+     operator    → `PP 4 000 tok/s · gesetzt`         (by hand or from config.yaml)
+     else        → `—` and the reason in the tooltip  (no cold sample)
 
-   Gelesen wird die Auflösung des Routers: die Modellrate schlägt die des Knotens
-   (`cfg.load_key_rate`), und die **Herkunft kommt aus derselben Ebene** wie die
-   Zahl — sonst behauptete eine Rate die Quelle der anderen. Ein von Hand
-   gesetzter Preis ist keine Messung, aber er **ist** ein Preis: er stand bis
-   #293 als `—` da, demselben Zeichen wie „es gibt keinen Preis", während der
-   eigene Tooltip die Zahl nannte. Vier Herkünfte, vier Wörter — das Wort sagt
-   die Herkunft, der Tooltip die Zahl und dass sie die konfigurierte ist. */
+   What is read is the router’s resolution: the model rate beats the node’s
+   (`cfg.load_key_rate`), and the **origin comes from the same level** as the
+   number — otherwise one rate would claim the other’s source. A price set
+   by hand is no measurement, but it **is** a price: until
+   #293 it stood there as `—`, the same sign as "there is no price", while its
+   own tooltip named the number. Four origins, four words — the word says
+   the origin, the tooltip the number and that it is the configured one. */
 
-/* Der Zustand eines Paares: `calibrated` | `measured` | `operator` | `none`.
-   `curve` trägt die gemessene Prefill-Größenkurve, wenn es eine gibt (#290):
-   die Zelle bleibt, was `ppPair` vorher sagte, der Tooltip nennt sie. */
+/* The state of a pair: `calibrated` | `measured` | `operator` | `none`.
+   `curve` carries the measured prefill size curve when there is one (#290):
+   the cell stays what `ppPair` said before, the tooltip names it. */
 function ppPair(keys, model, host) {
   if (!keys) return {state: 'none', rate: null, source: null, curve: null};
   const curves = keys.models && keys.models[model] && keys.models[model].pp_curve;
@@ -2387,7 +2406,7 @@ function ppPair(keys, model, host) {
   return {state, rate, source, curve};
 }
 
-/* Der Tooltip des Preises: was gemessen wurde, und wo die Zahl herkommt. */
+/* The tooltip of the price: what was measured, and where the number comes from. */
 function ppTip(keys, model, host, pp) {
   const est = keys && keys.estimates && keys.estimates[model]
     && keys.estimates[model][host] && keys.estimates[model][host].pp;
@@ -2407,8 +2426,8 @@ function ppTip(keys, model, host, pp) {
   return line + '\n' + tipText('pp_price');
 }
 
-/* Der Tooltip der Latenz: der Median, die Minuten, die er trägt, und der Anteil,
-   den der Cache gehalten hat — dieselbe Auswahl von Minuten, keine zweite. */
+/* The tooltip of the latency: the median, the minutes it carries, and the share
+   the cache held — the same selection of minutes, no second one. */
 function ttftTip(w) {
   if (!w) return t('models.ttft_tip_none') + '\n' + tipText('warm_ttft');
   return t('models.ttft_tip', {n: nf(w.minutes), cached: nf(w.cached),
@@ -2435,94 +2454,111 @@ function modelRows(m, order, keyed, alias, keys, warm) {
   const hosts = [...byHost.values()]
     .sort((a, b) => (order.get(a.host) ?? 9) - (order.get(b.host) ?? 9));
   return hosts.map((x, i) => {
-    /* Zwei Dimmungen, und sie sind geordnet (#256/#257): `dim` heißt „nicht
-       geladen, aber erreichbar", `off` heißt „nicht zugelassen" — das ist die
-       leisere Aussage, deshalb steht `off` in der Klasse nach `dim` und das
-       Stylesheet malt sie zuletzt. Kein Amber: Amber ist die Farbe von `cold`
-       und heißt „eine Ladung könnte noch passieren", `off` heißt das Gegenteil.
-       Nur `unlisted` ist `off`: `disabled` und `hidden` sind Entscheidungen des
-       Betreibers über ein zugelassenes Modell, keine Absage — und ein Payload
-       ohne `policy` behauptet gar nichts, auch keine Dimmung. */
+    /* Two dimmings, and they are ordered (#256/#257): `dim` means "not
+       loaded, but reachable", `off` means "not permitted" — that is the
+       quieter statement, so `off` stands in the class after `dim` and the
+       stylesheet paints it last. No amber: amber is the colour of `cold`
+       and means "a load could still happen", `off` means the opposite.
+       Only `unlisted` is `off`: `disabled` and `hidden` are decisions of
+       the operator about a permitted model, not a refusal — and a payload
+       without `policy` claims nothing, not even a dimming. */
+    /* An oMLX builtin has no permission and no policy (#118, #346): the
+       level `unlisted` there is no no to a request but the list
+       that never existed for a builtin — and the operator cannot change it in the GUI.
+       Therefore no dimming: the node rows of a builtin look
+       the same, even when an old entry in the store carries a different level. */
     const cls = [i === 0 ? 'group-start' : '', x.loaded ? '' : 'dim',
-                 x.policy === 'unlisted' ? 'off' : ''].filter(Boolean).join(' ');
+                 (x.policy === 'unlisted' && !m.builtin) ? 'off' : ''].filter(Boolean).join(' ');
     const goneNote = goneTip(x);
     let out = '<tr class="' + cls + '" data-key="' + esc(m.id + '|' + x.host) + '">';
     if (i === 0) {
-      /* Die Zelle kürzt lange Namen mit „…“; das Zeichen der Stufe wird
-         mitgekürzt. Der `title` trägt die Stufe deshalb mit, sonst wäre sie
-         beim Überfahren eines gekürzten Namens verloren (#19). Über dem Namen
-         steht seit #23 das Schloss des Locks — in dieser Zelle, weil der Lock je
-         Modell gilt und die Zelle die Zeilen eines Modells zusammenfasst.
-         Der Lock verhindert das Entladen — er belegt nicht, dass geladen ist;
-         sein Tooltip sagt das (`lock.nowhere`). */
-      /* Die Zelle fasst die Zeilen eines Modells zusammen und antwortet deshalb
-         für das Modell, nicht für `hosts[0]` (#242): die Stufe kommt als
-         `models[].level` vom Server, der sie aus `resident` und `eligible` über
-         die ganze Flotte ableitet — die Zelle liest sie und rechnet nichts nach
-         (#243). Der Zustand *eines* Knotens bleibt in seiner Zeile: der Satz in
-         der Knotenzelle trägt ihn. */
+      /* The cell shortens long names with "…"; the level’s mark is
+         shortened along. The `title` therefore carries the level too, or it would be
+         lost when hovering a shortened name (#19). Above the name
+         stands the lock’s padlock since #23 — in this cell, because the lock applies per
+         model and the cell summarizes the rows of a model.
+         The lock prevents unloading — it does not prove that it is loaded;
+         its tooltip says so (`lock.nowhere`). */
+      /* The cell summarizes the rows of a model and therefore answers
+         for the model, not for `hosts[0]` (#242): the level comes as
+         `models[].level` from the server, which derives it from `resident` and `eligible` across
+         the whole fleet — the cell reads it and recomputes nothing
+         (#243). The state of *one* node stays in its row: the sentence in
+         the node cell carries it. */
       const lv = levelOf(m);
       const label = lv === null ? '' : ' · ' + t(LEVELS[lv]);
       out += '<td class="model-cell" rowspan="' + hosts.length + '" title="' + esc(m.id + label) + '">' +
              lockButton(m, keyed) +
-             /* Neben dem Schloss, nicht hinter dem Namen: das Schloss steht
-                ohnehin über dem Namen und kostet keine Zeilenhöhe — das Zeichen
-                hier erbt denselben Trick (#139). Es steht nur da, wenn der
-                Payload eine Stufe trägt. */
+             /* Beside the lock, not behind the name: the lock stands
+                above the name anyway and costs no line height — the mark
+                here inherits the same trick (#139). It stands there only when the
+                payload carries a level. */
              levelIcon(m) +
              '<span class="model-line"><span class="model-name">' + esc(m.id) + '</span>' +
              '</span>' + typeChip(m) + '</td>';
     }
     out += '<td class="node-cell" data-label="' + esc(t('models.th_node')) + '">' +
-           /* Der Knotenname trägt den Satz dieser Zeile (#243): was *dieser*
-              Knoten mit dem Modell tut, in der Reihenfolge der Tore. Er steht im
-              Tooltip und nicht als zweiter Text in der Zelle — die Spalte ist
-              schmal, und der Satz ist eine Erklärung, kein Wert. */
-           '<span class="node-name tip" data-tip="' + esc(hostTip(x)) + '">' + esc(x.host) + '</span>' +
-           /* Ein Modell, das ein Preload verdrängt hat (issue #119), bleibt im
-              Modell sichtbar: `evicted_by` nennt den Vorgang, der es gekostet
-              hat. Der Lock gewinnt die Eviction — verschwinden darf sie nicht.
-              Seit #247 trägt dieselbe Glyphe auch den Fall, den RIPPLE *nicht*
-              verursacht hat: `gone.source === 'external'` heißt „der Knoten hat
-              es selbst weggenommen" (oMLX' Prefill-Guard, die Oberfläche, ein
-              Client auf :8000), und der Tooltip sagt wer und wann. Eigene
-              Klasse, weil das nicht RIPPLEs Entscheidung war — `--down` statt
-              `--warn`. Der Satz steht im Tooltip, nie in einem `::after`: der
-              Layer `#tip-layer` ist der einzige, den `.table-wrap` nicht
-              abschneidet. */
+           /* The node name carries the sentence of this row (#243): what *this*
+              node does with the model, in the order of the gates. It stands in the
+              tooltip and not as a second text in the cell — the column is
+              narrow, and the sentence is an explanation, not a value. */
+           '<span class="node-name tip" data-tip="' + esc(hostTip(x, m)) + '">' + esc(x.host) + '</span>' +
+           /* A model a preload evicted (issue #119) stays visible in the
+              model: `evicted_by` names the event that cost it.
+              The lock wins the eviction — it must not disappear.
+              Since #247 the same glyph also carries the case RIPPLE did *not*
+              cause: `gone.source === 'external'` means "the node took
+              it away itself" (oMLX’ prefill guard, the UI, a
+              client on :8000), and the tooltip says who and when. Own
+              class, because that was not RIPPLE’s decision — `--down` instead of
+              `--warn`. The sentence stands in the tooltip, never in a `::after`: the
+              layer `#tip-layer` is the only one `.table-wrap` does not
+              clip. */
            (goneNote
              ? '<span class="evicted tip' +
                (x.gone && x.gone.source === 'external' ? ' gone-external' : '') +
                '" data-tip="' + esc(goneNote) + '">▼</span>'
              : '') +
            policyControl(m, x, keyed) + '</td>';
-    /* Der Punkt sagt seit #18 auch, was der Knoten mit dem Modell tut: `pp`
-       blinkt orange (Prefill — warten), `tg` blinkt grün (es fließt). Steht
-       keine Phase an, bleibt es der ruhige Punkt von vorher. Die Phase hängt an
-       beiden Punkten, auch am leeren: ein Modell, das gerade kalt geladen wird,
-       ist noch nicht `loaded`, wartet aber schon auf seinen ersten Token — genau
-       der Fall, für den die Seite da ist. Der `title` nennt Phase und Quelle,
-       damit die Farbe nie der einzige Träger ist.
+    /* Since #18 the dot also says what the node does with the model: `pp`
+       blinks orange (prefill — waiting), `tg` blinks green (it flows). If no
+       phase is active, it stays the quiet dot from before. The phase hangs on
+       both dots, also on the empty one: a model being cold-loaded right now
+       is not yet `loaded`, but already waits for its first token — exactly
+       the case the page is there for. The `title` names phase and source,
+       so the colour is never the only carrier.
 
-       Seit #149 hat das Laden Vorrang vor dem Prefill: solange der Knoten
-       *dieses* Modell lädt, blinkt der Punkt blau (`load`). `pp` wäre dort nur
-       ein Symptom — die Anfrage wartet, weil die Gewichte noch nicht da sind,
-       und ein 453-GB-Laden dauert Minuten, in denen der Punkt sonst wie ein
-       gewöhnlicher Prefill aussähe. Beide Fakten kommen aus `/healthz`, keiner
-       wird hier hergeleitet. */
+       Since #149 loading takes precedence over prefill: as long as the node
+       loads *this* model, the dot blinks blue (`load`). `pp` there would be only
+       a symptom — the request waits because the weights are not there yet,
+       and a 453 GB load takes minutes in which the dot would otherwise look like
+       an ordinary prefill. Both facts come from `/healthz`, neither
+       is derived here. */
     const ph = x.loading ? 'load' : (x.phase || null);
     const phaseAttr = ph ? ' data-phase="' + esc(ph) + '"' : '';
     const where = x.loading ? 'models[].hosts[].loading' : 'models[].hosts[].phase';
-    out += '<td class="num" data-label="' + esc(t('models.th_loaded')) + '">' +
+    /* #343: `geladen`, `running` and `threads` are momentary states — they sit
+       next to each other in one neutral `now` band (outer edges only); `tok/s`
+       follows them but stays outside the band (`tg_tps` is a process-lifetime
+       EMA, not a `now` value). */
+    out += '<td class="num now l" data-label="' + esc(t('models.th_loaded')) + '">' +
            '<span class="dot ' + (x.loaded ? 'on' : 'off') + '"' + phaseAttr +
            ' title="' + esc((x.loaded ? t('models.dot_loaded') : t('models.dot_available')) +
                             (ph ? ' · ' + phaseTip(ph, where) : '')) +
            '"></span></td>';
-    /* tok/s steht seit dem 21.11.2026 direkt hinter LOADED und in Fettdruck:
-       es ist die einzige Zahl der Zeile, die sich im Sekundentakt ändert, und
-       der Grund, warum man die Tabelle überhaupt aufschlägt. SIZE und CONTEXT
-       sind statisch und stehen deshalb am Ende — die Zeile liest sich von links
-       nach rechts als „was läuft, wie schnell, wie viel, wie groß".
+    out += '<td class="num now" data-label="' + esc(t('models.th_req')) + '">' +
+           T('running', nf(x.inflight)) + '</td>';
+    out += '<td class="num now r" data-label="' + esc(t('models.th_threads')) + '">' +
+           /* An embedding or rerank model never holds a thread (issue
+              #193): `0` would be no measurement here but a number that stays
+              the same forever. The dash says "does not apply here"; for a
+              chat model the 0 stays a real zero. */
+           (isUtilityModel(m) ? '—' : T('threads_m', nf(x.threads))) + '</td>';
+    /* tok/s stands behind LOADED in bold since 21.11.2026:
+       it is the only number in the row that changes every second, and
+       the reason you open the table at all. SIZE and CONTEXT
+       are static and therefore stand at the end — the row reads from left
+       to right as "what runs, how fast, how much, how big".
        One number, and it is the one measured for *this* (node, model) pair
        (#124). The rate oMLX reports per request and the service smooths
        (alpha 0.3) falls when requests run in parallel — it is not a property
@@ -2532,9 +2568,9 @@ function modelRows(m, order, keyed, alias, keys, warm) {
        An oMLX builtin is never routed (`builtin`, #118), so it never gets a
        measurement and keeps the dash.
 
-       The machine's calibrated capability (`tg_tps` from config.yaml, the
+       The machine’s calibrated capability (`tg_tps` from config.yaml, the
        AS-6 number `placement.py` decides with) is a different base and lives
-       only in the tooltip, explicitly labelled as the machine's — it must
+       only in the tooltip, explicitly labelled as the machine’s — it must
        never stand in the cell as if it described this model (#124). */
     const measured = !m.builtin && isNum(x.tg_tps);
     const cap = capability.get(x.host);
@@ -2547,17 +2583,17 @@ function modelRows(m, order, keyed, alias, keys, warm) {
                    ': ' + SRC.tps_cap
                  : t('models.tps_cap_none') + '  ' + t('common.source') + ': ' + SRC.tps_cap,
     ].join('\n');
-    /* `data-label` an jeder Wertzeile (#135): unter 700 px steht die Zeile als
-       Block, die Kopfzeile fällt weg — jeder Wert nennt sich dann selbst. Die
-       Wörter sind die der Kopfzeile (dieselben Katalog-Ids, kein neues Wort);
-       „tok/s" steht dort als Literal, weil es in keiner Sprache übersetzt wird.
-       Die Modellzelle trägt keinen Bezeichner: sie **ist** der Blockkopf. */
+    /* `data-label` on every value row (#135): below 700 px the row stands as a
+       block, the header drops away — every value then names itself. The
+       words are the header’s (the same catalog ids, no new word);
+       "tok/s" stands there as a literal, because it is translated in no language.
+       The model cell carries no label: it **is** the block header. */
     out += '<td class="num dtps" data-label="tok/s"><span class="tip" data-tip="' + esc(tip) + '">' +
            (measured ? nf(x.tg_tps, 1) : '—') + '</span></td>';
-    /* Preis und warme Latenz des Paares (#288), zwei Zeilen in einer Zelle: die
-       Einheiten sind zwei, die Aussage ist eine Zeile je Einheit. Die Zelle ist
-       `nowrap` wie jede Zahlenspalte — was nicht hineinpasst, wird gemessen und
-       die Spalte verbreitert, nicht das Wort gekürzt. */
+    /* Price and warm latency of the pair (#288), two lines in one cell: the
+       units are two, the statement is one line per unit. The cell is
+       `nowrap` like every number column — what does not fit is measured and
+       the column widened, not the word shortened. */
     const pp = ppPair(keys, m.id, x.host);
     const warmPair = warm && warm[m.id] ? warm[m.id][x.host] : null;
     const ppText = pp.state === 'calibrated'
@@ -2573,18 +2609,10 @@ function modelRows(m, order, keyed, alias, keys, warm) {
            '<span class="tip pp-line" data-tip="' + esc(ttftTip(warmPair)) + '">' +
              esc(warmPair ? t('models.ttft_warm', {v: nf(warmPair.ttft_s, 2)})
                           : t('models.ttft_none')) + '</span></td>';
-    out += '<td class="num" data-label="' + esc(t('models.th_req')) + '">' +
-           T('running', nf(x.inflight)) + '</td>';
-    out += '<td class="num" data-label="' + esc(t('models.th_threads')) + '">' +
-           /* Ein Embedding- oder Rerank-Modell hält nie einen Thread (issue
-              #193): `0` wäre hier keine Messung, sondern eine Zahl, die für
-              immer gleich bliebe. Der Strich sagt „gilt hier nicht"; bei einem
-              Chat-Modell bleibt die 0 eine echte Null. */
-           (isUtilityModel(m) ? '—' : T('threads_m', nf(x.threads))) + '</td>';
-    /* Der Trenner zwischen geschätzter und gemessener Größe stand im dunkelsten
-       Linienton und war auf dem Körper kaum zu sehen; er trägt jetzt die Farbe
-       der Zahlen neben sich (#19). Nur im Körper — die Kopfzeile schreibt ihn
-       als Text. */
+    /* The divider between estimated and measured size stood in the darkest
+       line tone and was barely visible on the body; it now carries the colour
+       of the numbers beside it (#19). Body only — the header writes it
+       as text. */
     /* The cell keeps the two numbers it had (estimated / measured) and adds
        the planned resident size only when the node publishes one that differs
        from the full checkpoint estimate (#320). `size_uncertain` is a `?`
@@ -2610,9 +2638,9 @@ function modelRows(m, order, keyed, alias, keys, warm) {
   }).join('');
 }
 
-/* Tabler `route-off` (outline, 24er Raster, Strichstärke 2 wie das Original) —
-   als Zeichen, nicht als Bild: `currentColor` nimmt die Farbe aus dem CSS, und
-   die Datei braucht keine zweite Anfrage. */
+/* Tabler `route-off` (outline, 24 grid, stroke width 2 like the original) —
+   as a glyph, not as an image: `currentColor` takes the colour from the CSS, and
+   the file needs no second request. */
 const ROUTE_OFF =
   '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor"' +
   ' stroke-width="2" stroke-linecap="round" stroke-linejoin="round"' +
@@ -2622,14 +2650,14 @@ const ROUTE_OFF =
   '<path d="M12 19h4.5c.71 0 1.372 -.212 1.924 -.576m1.545 -2.459a3.5 3.5 0 0 0 -3.469 -3.965h-.499m-4 0h-3.501a3.5 3.5 0 0 1 -2.477 -5.972m2.477 -1.028h3.5"/>' +
   '<path d="M3 3l18 18"/></svg>';
 
-/* Tabler `load-balancer` (outline, 24er Raster, Strichstärke 2, Pfade unverändert
-   aus dem Original, MIT) — das Zeichen für „zwei Knoten halten die Gewichte"
-   (issue #254). Es zeigt einen Punkt, von dem drei Wege ausgehen: Verkehr, der an
-   einer Stelle losgeht und an zwei ankommt. Das ist die Aussage der Stufe
-   `resilient`/`redundant`; `route` (ein Weg zwischen zwei Punkten) sagt nur, dass
-   es eine Verbindung gibt, nicht dass es eine zweite Kopie gibt.
-   `docs/routing-state.md` nennt dieses Zeichen seit #244 — der Code zeichnete
-   bis #254 das andere. */
+/* Tabler `load-balancer` (outline, 24 grid, stroke width 2, paths unchanged
+   from the original, MIT) — the glyph for "two nodes hold the weights"
+   (issue #254). It shows one point from which three paths leave: traffic that starts
+   at one place and arrives at two. That is the statement of the level
+   `resilient`/`redundant`; `route` (one path between two points) says only that
+   a connection exists, not that a second copy exists.
+   `docs/routing-state.md` names this glyph since #244 — the code drew
+   the other one until #254. */
 const LOAD_BALANCER =
   '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor"' +
   ' stroke-width="2" stroke-linecap="round" stroke-linejoin="round"' +
@@ -2644,11 +2672,11 @@ const LOAD_BALANCER =
   '<path d="M9.101 12.214l-6.075 -2.211"/>' +
   '<path d="M6.871 8.21l-3.845 1.793l1.793 3.845"/></svg>';
 
-/* `route-off` **gestrichelt** — die Stufe `cold` (issue #253). Sie und `blocked`
-   teilen sich das Zeichen, weil beide keine Kopie haben; sie unterscheiden sich
-   darin, ob ein Weg dorthin offen ist. Ein Strichmuster ist der Unterschied, der
-   auch in Graustufen und bei Rot-Grün-Schwäche bleibt (die Legende verlangt Form
-   vor Farbe), und es ist derselbe Pfad — kein zweites Zeichen erfunden. */
+/* `route-off` **dashed** — the level `cold` (issue #253). It and `blocked`
+   share the glyph, because both have no copy; they differ
+   in whether a path there is open. A dash pattern is the difference that
+   survives in grayscale and with red-green deficiency (the legend demands form
+   before colour), and it is the same path — no second glyph invented. */
 const ROUTE_OFF_DASHED =
   '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor"' +
   ' stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 3"' +
@@ -2658,56 +2686,56 @@ const ROUTE_OFF_DASHED =
   '<path d="M12 19h4.5c.71 0 1.372 -.212 1.924 -.576m1.545 -2.459a3.5 3.5 0 0 0 -3.469 -3.965h-.499m-4 0h-3.501a3.5 3.5 0 0 1 -2.477 -5.972m2.477 -1.028h3.5"/>' +
   '<path d="M3 3l18 18"/></svg>';
 
-/* Die Stufe des Modells (issue #243, `docs/routing-state.md`): `models[].level`
-   aus `/healthz`, `models[].resident` und `models[].eligible` daneben. Die Seite
-   rechnet die Stufe **nicht** nach — sie liest sie. Ein Prädikat im Browser wäre
-   die zweite Arithmetik neben der des Dispatchers, und genau die driftet weg
-   (#116, #242); sechs Etiketten, die auf dem Server aus zwei gemessenen Zahlen
-   folgen, können das nicht.
+/* The model’s level (issue #243, `docs/routing-state.md`): `models[].level`
+   from `/healthz`, `models[].resident` and `models[].eligible` beside it. The page
+   does **not** recompute the level — it reads it. A predicate in the browser would be
+   the second arithmetic next to the dispatcher’s, and exactly that drifts away
+   (#116, #242); six labels that follow on the server from two measured numbers
+   cannot do that.
 
-   Das Zeichen trägt die Zahl der Kopien, nicht die Stufe: `route` mit beiden
-   Endpunkten für zwei und mehr (dann lässt sich Last verteilen), der eine Knoten
-   desselben Zeichens für genau eine, `route-off` für keine. Drei Bilder für
-   sieben Stufen — die Zelle ist 100 px breit, und #139 hat dort schon einen
-   Kasten zu einem Zeichen geschrumpft. Was die Stufe heißt, sagt der Tooltip;
-   den Schutz trägt weiter das Schloss daneben. */
+   The glyph carries the number of copies, not the level: `route` with both
+   endpoints for two and more (then load can be distributed), the one node
+   of the same glyph for exactly one, `route-off` for none. Three pictures for
+   seven levels — the cell is 100 px wide, and #139 has already shrunk a
+   box to one glyph there. What the level means, the tooltip says;
+   protection is still carried by the lock beside it. */
 const LEVELS = {
   resilient: 'level.resilient', redundant: 'level.redundant',
   pinned: 'level.pinned', single: 'level.single',
   cold: 'level.cold', blocked: 'level.blocked',
 };
 
-/* Der Satz zu jeder Stufe. Als Tabelle und nicht als `'tip.level_' + lv`: die
-   Ids sind dann Literale, die der Katalog-Test sieht, und ein fehlender Satz
-   fällt beim Lesen auf, nicht erst im Browser. */
+/* The sentence for each level. As a table and not as `'tip.level_' + lv`: the
+   ids are then literals the catalog test sees, and a missing sentence
+   stands out while reading, not only in the browser. */
 const LEVEL_TIPS = {
   resilient: 'tip.level_resilient', redundant: 'tip.level_redundant',
   pinned: 'tip.level_pinned', single: 'tip.level_single',
   cold: 'tip.level_cold', blocked: 'tip.level_blocked',
 };
 
-/* Die Reihenfolge der Leiter: was oben steht, will der Betreiber zuerst sehen.
-   `blocked` steht hinter `cold` — beide haben keine Kopie, aber `cold` kann eine
-   laden und `blocked` nicht; ohne Stufe (`m = 0`, das Modell wird nirgends
-   angeboten) steht zuletzt. */
+/* The order of the ladder: what stands on top is what the operator wants to see first.
+   `blocked` stands behind `cold` — both have no copy, but `cold` can
+   load one and `blocked` cannot; without a level (`m = 0`, the model is offered
+   nowhere) it stands last. */
 const LEVEL_RANK = {resilient: 0, redundant: 1, pinned: 2, single: 3, cold: 4, blocked: 5};
 
-/* `level` ist der Vertrag; ein Payload von vor #243 hat es nicht, und dann gibt
-   es keine Stufe — keine geratene. */
+/* `level` is the contract; a payload from before #243 does not have it, and then
+   there is no level — none guessed. */
 const levelOf = m => (m && Object.prototype.hasOwnProperty.call(LEVELS, m.level)
                       ? String(m.level) : null);
 const levelRank = m => { const lv = levelOf(m); return lv === null ? 9 : LEVEL_RANK[lv]; };
 
-/* `route` (Tabler, outline) — der Weg vom Nachfrager zum Knoten, der es
-   bedient. Genau eine Kopie heißt: es gibt einen Weg, und nur einen (#243, #254,
-   Betreiberentscheidung 12.12.). Zwischen #243 und dem 12.12. stand hier ein
-   einzelner Punkt („eine Kopie ist ein Knoten, kein Weg") — der war falsch
-   gedacht: `route-off` in amber und rot sagt „es gibt derzeit keinen Weg vom
-   Nachfrager zu einem Knoten, der es bedienen kann", also ist der Weg vom
-   Nachfrager zum Modell gemeint und nicht Maschine→Maschine. Damit war der
-   Punkt eine zweite Familie für einen Zustand, den die Route schon ausdrückt —
-   und `route-off` negierte ein Zeichen, das es nicht mehr gab. Die Zahl der
-   Kopien trägt der Tooltip (`resident n/m`) und die Form: Hub gegen Weg. */
+/* `route` (Tabler, outline) — the path from the requester to the node that
+   serves it. Exactly one copy means: there is one path, and only one (#243, #254,
+   operator decision 12.12.). Between #243 and 12.12. a
+   single dot stood here ("one copy is a node, not a path") — that was wrongly
+   thought: `route-off` in amber and red says "there is currently no path from the
+   requester to a node that can serve it", so the path from the
+   requester to the model is meant and not machine→machine. Thus the
+   dot was a second family for a state the route already expresses —
+   and `route-off` negated a glyph that no longer existed. The number of
+   copies is carried by the tooltip (`resident n/m`) and the shape: hub versus path. */
 const ROUTE =
   '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor"' +
   ' stroke-width="2" stroke-linecap="round" stroke-linejoin="round"' +
@@ -2716,17 +2744,17 @@ const ROUTE =
   '<path d="M19 7a2 2 0 1 0 0 -4a2 2 0 0 0 0 4"/>' +
   '<path d="M11 19h5.5a3.5 3.5 0 0 0 0 -7h-8a3.5 3.5 0 0 1 0 -7h4.5"/></svg>';
 
-/* Wie viele Knoten die Gewichte halten — die Zahl, die das Zeichen malt. Sie
-   kommt aus `models[].resident`; fehlt sie in einem älteren Payload, sagt die
-   Stufe dasselbe (sie ist aus genau dieser Zahl abgeleitet), und nur dann wird
-   sie hier gelesen. */
+/* How many nodes hold the weights — the number the glyph paints. It
+   comes from `models[].resident`; if it is missing in an older payload, the
+   level says the same (it is derived from exactly this number), and only then is
+   it read here. */
 const levelCopies = m => {
   if (isNum(m.resident)) return m.resident;
   const rank = levelRank(m);
   return rank <= 1 ? 2 : (rank <= 3 ? 1 : 0);
 };
 
-/* Zustand, Zahl und Quelle in einem Satz — dieselbe Regel wie bei jeder Zahl. */
+/* State, number and source in one sentence — the same rule as for every number. */
 const levelTip = m => {
   const lv = levelOf(m);
   if (lv === null) return '';
@@ -2741,9 +2769,9 @@ const levelIcon = m => {
   const lv = levelOf(m);
   if (lv === null) return '';
   const n = levelCopies(m);
-  /* Keine Kopie heißt zweierlei (#253): `cold` hat einen offenen Weg (gestrichelt),
-     `blocked` keinen (durchgestrichen). Ohne den Unterschied wären die beiden
-     Stufen dieselben Pixel — und die Stufe wäre auf der Seite unsichtbar. */
+  /* No copy means two things (#253): `cold` has an open path (dashed),
+     `blocked` none (crossed out). Without the difference the two
+     levels would be the same pixels — and the level would be invisible on the page. */
   const svg = n >= 2 ? LOAD_BALANCER
     : (n === 1 ? ROUTE : (lv === 'cold' ? ROUTE_OFF_DASHED : ROUTE_OFF));
   const text = t(LEVELS[lv]) + ' · ' + levelTip(m);
@@ -2751,26 +2779,26 @@ const levelIcon = m => {
          '" data-tip="' + esc(text) + '">' + svg + '</span>';
 };
 
-/* Der Satz der Knotenzelle (issue #243): was **dieser** Knoten mit diesem Modell
-   tut. Die Reihenfolge ist die der Tore aus `docs/routing-state.md` — das erste,
-   das zutrifft, gewinnt:
+/* The sentence of the node cell (issue #243): what **this** node does with this model.
+   The order is that of the gates from `docs/routing-state.md` — the first
+   that applies wins:
 
-     lädt gerade → bedient (inflight/Phase) → hält es (routable) →
-     nicht zugelassen (permitted false) → available false (der Knoten listet es
-     nicht) → loadable false (passt nicht ohne Verdrängen) → loadable null
-     (keine Prognose) → kalt.
+     loading right now → serving (inflight/phase) → holds it (routable) →
+     not permitted (permitted false) → available false (the node does not list it)
+     → loadable false (does not fit without eviction) → loadable null
+     (no forecast) → cold.
 
-   Die beiden letzten sind zwei Sätze, nicht einer: „passt nicht" ist eine
-   Absage, „keine Prognose" eine offene Frage, und aus einer offenen Frage darf
-   die Seite kein Nein machen (#251). `permitted` und `available` sind ebenfalls
-   zwei Türen: die eine ist RIPPLEs Entscheidung, die andere die Liste des
-   Knotens — bis #116 stand für beide „der Knoten bietet es nicht an".
+   The last two are two sentences, not one: "does not fit" is a
+   refusal, "no forecast" an open question, and out of an open question the page
+   must not make a no (#251). `permitted` and `available` are likewise
+   two doors: one is RIPPLE’s decision, the other the node’s list — until
+   #116 both read "the node does not offer it".
 
-   Die Absage selbst hat seit #257 **einen** Satz je Zustand statt zweier Türen
-   (#256): `unlisted` ist die fehlende Zulassung, `disabled` und `hidden` sind
-   Entscheidungen des Betreibers über ein zugelassenes Modell. Welcher der drei
-   gilt, sagt `policy` — fehlt das Feld (Payload von vor #257), bleibt der
-   gemeinsame Satz von #243 stehen, statt einen Zustand zu raten. */
+   The refusal itself has **one** sentence per state since #257 instead of two doors
+   (#256): `unlisted` is the missing permission, `disabled` and `hidden` are
+   decisions of the operator about a permitted model. Which of the three
+   applies, `policy` says — without the field (payload from before #257), the
+   common sentence from #243 stays, instead of guessing a state. */
 const HOST_WHERE = {
   'models.host_loading': 'loading',
   'models.host_serving': 'inflight, phase',
@@ -2785,24 +2813,24 @@ const HOST_WHERE = {
   'models.nr_resident': 'loaded, routable',
 };
 
-/* Der Zustand, den `/healthz` meldet, und der Satz, der ihn erklärt (#257). */
+/* The state `/healthz` reports, and the sentence that explains it (#257). */
 const HOST_REFUSAL = {'unlisted': 'models.host_unlisted',
                       'disabled': 'models.host_disabled',
                       'hidden': 'models.host_hidden'};
 
-/* Hält dieser Knoten die Gewichte? `hosts[].routable` ist die Antwort des
-   Servers; ein Payload von vor #243 trägt sie nicht, dort entscheidet `loaded`
-   mit `dispatch` wie bisher. */
+/* Does this node hold the weights? `hosts[].routable` is the server’s
+   answer; a payload from before #243 does not carry it, there `loaded`
+   with `dispatch` decides as before. */
 const hostHolds = x => (x.routable !== undefined
   ? x.routable === true
   : (!!x.loaded && x.dispatch !== false));
 
-/* Darf RIPPLE das Modell hier tragen? Seit #257 ist das eine Frage, kein UND:
-   `permitted` ist `policy === 'in_service'`, und der Server schickt beides.
-   Fehlt `permitted`, entscheidet der Zustand; fehlt auch der (Payload von vor
-   #257), sagen die alten Felder dasselbe: die Allow-List und der Policy-Level.
-   `dispatch` gehört nicht in diesen Rückfall — es enthält auch die Liste des
-   Knotens, und die ist eine andere Tür. */
+/* May RIPPLE carry the model here? Since #257 that is one question, not an AND:
+   `permitted` is `policy === 'in_service'`, and the server sends both.
+   Without `permitted`, the state decides; without that too (payload from before
+   #257), the old fields say the same: the allow-list and the policy level.
+   `dispatch` does not belong in this fallback — it also contains the node’s
+   list, and that is another door. */
 const hostPermitted = x => (x.permitted !== undefined
   ? x.permitted === true
   : (x.policy === 'in_service' ? true
@@ -2814,9 +2842,9 @@ const hostSentence = x => {
   if ((isNum(x.inflight) && x.inflight > 0) || x.phase) return 'models.host_serving';
   if (hostHolds(x)) return 'models.host_resident';
   if (!hostPermitted(x)) {
-    /* Ein Satz je Zustand (#257): der Betreiber liest, welcher der vier gilt,
-       und was er ändern muss. Ein Payload ohne `policy` trägt keinen Zustand —
-       dort bleibt der gemeinsame Satz, statt einen zu erfinden. */
+    /* One sentence per state (#257): the operator reads which of the four applies,
+       and what he has to change. A payload without `policy` carries no state —
+       there the common sentence stays, instead of inventing one. */
     return HOST_REFUSAL[x.policy] || 'models.host_not_permitted';
   }
   if (x.available === false) return 'models.nr_unlisted';
@@ -2825,9 +2853,16 @@ const hostSentence = x => {
   return 'models.nr_resident';
 };
 
-/* Jeder Tooltip der Seite nennt seine Quelle — dieser auch, sonst ist der Satz
-   eine Behauptung ohne Adresse (`test_every_tooltip_names_its_source`). */
-const hostTip = x => {
+/* Every tooltip of the page names its source — this one too, or the sentence
+   is a claim without address (`test_every_tooltip_names_its_source`). */
+const hostTip = (x, m) => {
+  /* An oMLX builtin is no model with a level (#118, #346): it stands in
+     no list, every level would be without effect, and the operator cannot set it in the
+     GUI. The sentence therefore names the origin, not a state
+     nobody has set — and it is the same on every node. */
+  if (m && m.builtin) {
+    return t('models.host_builtin') + '  ' + t('common.source') + ': /healthz → models[].builtin';
+  }
   const id = hostSentence(x);
   return t(id) + '  ' + t('common.source') + ': /healthz → models[].hosts[].' + HOST_WHERE[id];
 };
@@ -2836,10 +2871,10 @@ function renderModels(h) {
   const keyed = !!adminKey();
   const order = new Map((h.hosts || []).map((x, i) => [x.name, i]));
   const models = (h.models || []).slice().sort((a, b) => {
-    /* Die Leiter zuerst (#243, `docs/routing-state.md`): `resilient` oben ist
-       der Zweck der Reihenfolge — es ist das, was der Betreiber zuerst sehen
-       will. Danach `loaded`, dann die Id; ein Payload ohne Stufe fällt auf die
-       alte Ordnung zurück, weil dann alle denselben Rang tragen. */
+    /* The ladder first (#243, `docs/routing-state.md`): `resilient` on top is
+       the purpose of the order — it is what the operator wants to see
+       first. Then `loaded`, then the id; a payload without a level falls back to the
+       old order, because then all carry the same rank. */
     const ra = levelRank(a), rb = levelRank(b);
     if (ra !== rb) return ra - rb;
     const la = a.hosts.some(x => x.loaded) ? 0 : 1;
@@ -2860,10 +2895,10 @@ function renderModels(h) {
     }
   }
 
-  /* Die zwei Blöcke, aus denen die Prefill-Zelle liest (#288): die effektive
-     Rate samt Herkunft, und die warme Latenz je Paar. Beide sind optional —
-     ein Server vor diesem Schritt trägt sie nicht, und dann sagt die Zelle
-     `—` mit dem Grund, statt zu raten. */
+  /* The two blocks the prefill cell reads from (#288): the effective
+     rate with its origin, and the warm latency per pair. Both are optional —
+     a server from before this step does not carry them, and then the cell says
+     `—` with the reason, instead of guessing. */
   const keys = (h.threads && h.threads.load_keys) || null;
   const warm = (h.threads && h.threads.warm_pp) || null;
 
@@ -2879,51 +2914,51 @@ function renderModels(h) {
     if (showDim) rows += dim.map(m => modelRows(m, order, keyed, alias, keys, warm)).join('');
   }
 
-  /* Ohne Schlüssel ist jedes Feld aus; der Satz darüber sagt warum, statt dass
-     ein Dutzend tote Auswahlfelder die Frage offen lassen. */
+  /* Without a key every field is off; the sentence above says why, instead of
+     a dozen dead select fields leaving the question open. */
   const why = keyed ? ''
     : '<div class="pol-why">' + esc(keyHelp()) + '</div>';
 
-  /* Neun Spalten in einem festen Raster. Die Knotenspalte trägt seit #11
-     zusätzlich das Policy-Auswahlfeld — und seit #257 dessen vier Zustände, von
-     denen „nicht zugelassen" in jeder Sprache das längste Wort ist. Gemessen
-     am 12.12.2026 im Browser über alle sechzehn Kataloge (Select mit `width:
-     auto`, dieselbe Schrift): Ungarisch „nincs engedélyezve" 138 px, Griechisch
-     „απενεργοποιημένο" 133, Deutsch „nicht zugelassen" 122, Polnisch 118,
-     Chinesisch 62. Dazu 16 px Zellenpolster und 2 px Rahmen — daher 156 px.
-     Vorher standen hier 108, das Feld hatte 90 und schnitt in allen Sprachen ab
-     außer Englisch und Chinesisch; auf dem Telefon fiel es nicht auf, weil die
-     Tabelle dort unter 700 px zu Karten wird und das Feld die Zeile bekommt.
+  /* Nine columns in a fixed grid. The node column carries, since #11,
+     also the policy select field — and since #257 its four states, of
+     which "not permitted" is the longest word in every language. Measured
+     on 12.12.2026 in the browser across all sixteen catalogs (select with `width:
+     auto`, same font): Hungarian "nincs engedélyezve" 138 px, Greek
+     "απενεργοποιημένο" 133, German "nicht zugelassen" 122, Polish 118,
+     Chinese 62. Plus 16 px cell padding and 2 px border — hence 156 px.
+     Before, 108 stood here, the field had 90 and clipped in all languages
+     except English and Chinese; on the phone it did not show, because the
+     table there becomes cards below 700 px and the field gets the row.
 
-     Den Platz gibt die Spalte „geladen": ihr Kopf braucht im längsten Katalog
-     56 px (Griechisch „φορτωμένο"), ihre Zelle höchstens 28 (eine Zahl oder ein
-     Punkt), also reichen 80 statt 108. Der Rest (20 px) kommt aus der
-     Modellspalte, die `auto` ist und den Rest ohnehin teilt.
+     The space comes from the "loaded" column: its header needs in the longest catalog
+     56 px (Greek "φορτωμένο"), its cell at most 28 (a number or a
+     dot), so 80 instead of 108 suffice. The rest (20 px) comes from the
+     model column, which is `auto` and shares the rest anyway.
 
-     Die neunte Spalte (Prefill-Preis und warme Latenz, #288) ist 186 px breit,
-     weil sie zwei einzeilige Sätze trägt — `PP 4.543 tok/s · kalibriert` und
-     `TTFT warm 0,80 s` — und keine Zahlenspalte umbrechen darf. Gemessen im
-     Browser bei 1440 px: Deutsch braucht 156 px, Englisch 161 (die längere
-     Form von „calibrated"), die Zelle gibt 186 - 16 = 170. Vorher standen hier
-     172, und die englische Zeile lief 5 px über (`scrollWidth 161` gegen
+     The ninth column (prefill price and warm latency, #288) is 186 px wide,
+     because it carries two one-line sentences — `PP 4.543 tok/s · kalibriert` and
+     `TTFT warm 0,80 s` — and no number column may wrap. Measured in the
+     browser at 1440 px: German needs 156 px, English 161 (the longer
+     form of "calibrated"), the cell gives 186 - 16 = 170. Before, 172 stood here,
+     and the English line overflowed by 5 px (`scrollWidth 161` against
      `clientWidth 156`). */
   return `
     ${why}
     <table>
       <colgroup>
         <col style="width:auto"><col style="width:156px"><col style="width:80px">
-        <col style="width:104px"><col style="width:186px"><col style="width:96px">
-        <col style="width:100px"><col style="width:122px"><col style="width:102px">
+        <col style="width:96px"><col style="width:100px"><col style="width:104px">
+        <col style="width:186px"><col style="width:122px"><col style="width:102px">
       </colgroup>
       <thead>
         <tr>
           <th><span class="th-main">${esc(t('models.th_model'))}</span><span class="th-sub">${esc(t('models.th_model_sub'))}</span></th>
           <th><span class="th-main">${esc(t('models.th_node'))}</span><span class="th-sub">${esc(t('models.th_node_sub'))}</span></th>
-          <th class="num"><span class="th-main">${T('loaded', esc(t('models.th_loaded')))}</span><span class="th-sub">${esc(t('models.th_loaded_sub'))}</span></th>
-          <th class="num"><span class="th-main">${T('tps_m', 'tok/s')}</span><span class="th-sub">${esc(t('models.th_tps_sub'))}</span></th>
+          <th class="num now l"><span class="th-main">${T('loaded', esc(t('models.th_loaded')))}</span><span class="th-sub">${esc(t('models.th_loaded_sub'))}</span></th>
+          <th class="num now"><span class="th-main">${T('running', esc(t('models.th_req')))}</span><span class="th-sub">${esc(t('models.th_req_sub'))}</span></th>
+          <th class="num now r"><span class="th-main">${T('threads_m', esc(t('models.th_threads')))}</span><span class="th-sub">${esc(t('models.th_threads_sub'))}</span></th>
+          <th class="num"><span class="th-main unit">${T('tps_m', 'tok/s')}</span><span class="th-sub">${esc(t('models.th_tps_sub'))}</span></th>
           <th class="num"><span class="th-main">${esc(t('models.th_pp'))}</span><span class="th-sub">${esc(t('models.th_pp_sub'))}</span></th>
-          <th class="num"><span class="th-main">${T('running', esc(t('models.th_req')))}</span><span class="th-sub">${esc(t('models.th_req_sub'))}</span></th>
-          <th class="num"><span class="th-main">${T('threads_m', esc(t('models.th_threads')))}</span><span class="th-sub">${esc(t('models.th_threads_sub'))}</span></th>
           <th class="num"><span class="th-main">${esc(t('models.th_size'))}</span><span class="th-sub">${esc(t('models.th_size_sub'))}</span></th>
           <th class="num"><span class="th-main">${T('ctx', esc(t('models.th_ctx')))}</span><span class="th-sub">${esc(t('models.th_ctx_sub'))}</span></th>
         </tr>
@@ -2932,33 +2967,33 @@ function renderModels(h) {
     </table>`;
 }
 
-/* ── Regeln ohne Tabellenzeile (issue #16) ────────────────────────────────── */
-/* Die Tabelle oben wird aus /healthz gebaut und kennt deshalb nur Modelle, die
-   ein Knoten **gerade** anbietet. Die Modelldatei kann aber eine Regel für ein
-   Modell halten, das der Knoten nicht mehr führt — nach einer geänderten
-   Aussaat, einem oMLX-Update oder einer gelöschten Modelldatei. Diese Regel
-   hätte keine Zeile, wäre also unsichtbar und nur über die Admin-Routen
-   zurücknehmbar. Deshalb liest der Betriebsblock `GET /admin/nodes/{n}/models`
-   und zeigt jede Regel mit `offered: false`.
+/* ── Rules without a table row (issue #16) ───────────────────────────────── */
+/* The table above is built from /healthz and therefore knows only models that
+   a node **currently** offers. The model file can, however, hold a rule for a
+   model the node no longer serves — after a changed seed, an oMLX update
+   or a deleted model file. This rule
+   would have no row, would thus be invisible and only reversible through the admin routes.
+   Therefore the operations block reads `GET /admin/nodes/{n}/models`
+   and shows every rule with `offered: false`.
 
-   Gelesen wird nur, was auch sichtbar ist: mit Admin-Schlüssel, beim Öffnen von
-   `Betrieb` und einmal im ersten Tick nach einer Änderung — nicht in jedem
-   2-s-Tick und ohne Schlüssel überhaupt nicht. Ein Admin-Request alle zwei
-   Sekunden wäre Last ohne Erkenntnis; ohne Schlüssel wäre er ein 401 im Log. */
+   Only what is visible is read: with an admin key, when opening
+   `Betrieb` and once in the first tick after a change — not in every
+   2 s tick and without a key not at all. An admin request every two
+   seconds would be load without insight; without a key it would be a 401 in the log. */
 const MODEL_FILE = '~/.ripple/models.yaml';
 
-let policyOrphans = null;   // null = noch nicht gelesen, [] = keine Regel ohne Zeile
-let policyError = '';       // eine Knotensicht war nicht lesbar
-let policyMsg = null;       // die letzte Rückmeldung einer Änderung
-let policyStale = false;    // eine Änderung: der nächste Tick liest einmal nach
+let policyOrphans = null;   // null = not read yet, [] = no rule without a row
+let policyError = '';       // a node view was not readable
+let policyMsg = null;       // the last feedback of a change
+let policyStale = false;    // a change: the next tick reads once more
 let policyBusy = false;
 
 const adminPolicyPath = node =>
   '/admin/nodes/' + encodeURIComponent(node) + '/models';
 
-/* Eine Zeile je Regel: Modell, Knoten, wann gesetzt, und dasselbe Bedienelement
-   wie in der Tabelle — `in Betrieb` nimmt die Regel zurück. Ein eigenes Feld
-   wäre eine zweite Bedienung desselben Zustands. */
+/* One row per rule: model, node, when set, and the same control
+   as in the table — `in Betrieb` takes the rule back. An own field
+   would be a second control of the same state. */
 function policyOrphanRow(r) {
   const when = r.since ? String(r.since).replace('T', ' ').slice(0, 16) : '—';
   const why = t('policy.orphan_why', {file: MODEL_FILE}) + '  ' + t('common.source') + ': ' +
@@ -2976,8 +3011,8 @@ function policyOrphanRow(r) {
 function renderPolicyPanel() {
   const parts = [];
   if (policyMsg) parts.push('<div class="' + policyMsg.cls + '">' + esc(policyMsg.text) + '</div>');
-  /* Ohne Schlüssel gibt es nichts zu lesen — also auch keine Anfrage und keine
-     Liste, sondern den Satz, der sagt warum. */
+  /* Without a key there is nothing to read — so no request and no
+     list either, but the sentence that says why. */
   if (!adminKey()) {
     parts.push(esc(t('panel.policy.idle')));
     parts.push('<div class="calib-line">' + t('policy.no_key') + '</div>');
@@ -3007,13 +3042,13 @@ function paintPolicy() {
   apply('policyPanel', renderPolicyPanel());
 }
 
-/* Eine Anfrage je Knoten, nur die Regeln ohne Zeile bleiben übrig. Ein Knoten,
-   der nicht antwortet, kostet seine Zeilen und wird genannt — eine leere Liste
-   wäre hier eine Behauptung, die niemand geprüft hat. */
+/* One request per node, only the rules without a row remain. A node
+   that does not answer costs its rows and is named — an empty list
+   here would be a claim nobody checked. */
 async function loadPolicyOrphans() {
   if (!adminKey() || policyBusy) return policyOrphans;
-  /* Öffnet jemand `Betrieb` vor dem ersten /healthz, ist noch kein Knoten
-     bekannt: dann liest der nächste Tick, statt dass die Anfrage ausfällt. */
+  /* If someone opens `Betrieb` before the first /healthz, no node is
+     known yet: then the next tick reads, instead of the request failing. */
   if (!last) { policyStale = true; return policyOrphans; }
   const hosts = ((last.h && last.h.hosts) || []).map(x => x.name);
   if (!hosts.length) return policyOrphans;
@@ -3043,8 +3078,8 @@ async function loadPolicyOrphans() {
   return policyOrphans;
 }
 
-/* Öffnen von `Betrieb` ist der Moment, in dem die Liste sichtbar wird — dann
-   wird sie gelesen, vorher nicht. */
+/* Opening `Betrieb` is the moment the list becomes visible — then
+   it is read, not before. */
 (function watchOps() {
   const ops = $('ops');
   if (!ops || typeof ops.addEventListener !== 'function') return;
@@ -3054,90 +3089,90 @@ async function loadPolicyOrphans() {
   });
 })();
 
-/* ── 2 Verteilung ─────────────────────────────────────────────────────────── */
-/* Ein Block **je Modell** (issue #73): der Modellname ist die Überschrift, die
-   Blöcke stehen nebeneinander (`#dist` ist das Raster, siehe dashboard.css) und
-   unter 900 px untereinander. Vorher standen alle Modelle untereinander in
-   einem Block — der Vergleich, um den es hier geht, lag damit zwei
-   Bildschirmhälften auseinander, und die Thread-Registry daneben machte die
-   Zeile so hoch, dass die Auslastung darunter eine Lücke ließ. */
-/* Zwei Währungen, zwei Spalten (issue #91). Der Slot-Anteil ist die
-   Routing-Größe und bleibt — aber er zählt **Threads**, nicht Arbeit: ein Modell
-   ohne warmen Thread hatte hier gar keine Zeile, obwohl es auf beiden Knoten
-   geladen war und Anfragen bediente. Deshalb steht die Überschrift jetzt
-   `thread share` (nicht `share`), daneben die Requests je (Knoten, Modell) im
-   selben Fenster wie der Verlauf, und eine Zeile ohne Slot sagt mit
-   `no warm thread`, warum ihr Balken fehlt. */
-/* D5 (issue #193): die zweite Währung für ein Modell, das **nie** einen Slot
-   hält. `embedding` und `reranker` belegen keinen Thread, also ist „Anteil an
-   den belegten Slots" für sie dauerhaft 0/0; gemessen wird stattdessen der
-   Anteil an den Anfragen im Fenster (`hosts[].requests_by_model`). Das Ziel
-   bleibt der Quotient der Gewichte, damit die Abweichung dieselbe Frage
-   beantwortet: „die Gewichte sagen 60/40, der Verkehr läuft 75/25".
+/* ── 2 Distribution ──────────────────────────────────────────────────────── */
+/* One block **per model** (issue #73): the model name is the heading, the
+   blocks stand side by side (`#dist` is the grid, see dashboard.css) and
+   stacked below 900 px. Before, all models stood stacked in
+   one block — the comparison this is about thus lay two
+   screen halves apart, and the thread registry beside it made the
+   row so tall that the load below left a gap. */
+/* Two currencies, two columns (issue #91). The slot share is the
+   routing quantity and stays — but it counts **threads**, not work: a model
+   without a warm thread had no row here at all, although it was loaded on both nodes
+   and served requests. Therefore the heading now reads
+   `thread share` (not `share`), beside it the requests per (node, model) in the
+   same window as the history, and a row without a slot says with
+   `no warm thread` why its bar is missing. */
+/* D5 (issue #193): the second currency for a model that **never** holds a slot.
+   `embedding` and `reranker` occupy no thread, so "share of
+   the occupied slots" is permanently 0/0 for them; instead the
+   share of requests in the window is measured (`hosts[].requests_by_model`). The target
+   stays the quotient of the weights, so the deviation answers the same question:
+   "the weights say 60/40, the traffic runs 75/25".
 
-   Diese eine Funktion ist die Naht für D5b (issue #202): der Betreiber schaltet
-   `dashboard.utility_share: work`, und der Block misst dann die **Token**, die
-   die Knoten selbst gerechnet und gemeldet haben (`hosts[].work_by_model`)
-   statt die Zahl der Anfragen — fünfzig Ein-Dokument-Reranks wiegen so nicht
-   mehr so viel wie fünf Fünfzig-Dokument-Reranks. Die Datenlage schaltet nie
-   von selbst: ohne den Schalter bleibt der Block bei `requests`, und ohne
-   Arbeitsdaten im Fenster fällt er dorthin zurück und sagt es (`distNote`). */
+   This one function is the seam for D5b (issue #202): the operator switches
+   `dashboard.utility_share: work`, and the block then measures the **tokens** the
+   nodes computed and reported themselves (`hosts[].work_by_model`)
+   instead of the number of requests — fifty one-document reranks thus no longer weigh
+   as much as five fifty-document reranks. The data situation never switches
+   by itself: without the switch the block stays at `requests`, and without
+   work data in the window it falls back there and says so (`distNote`). */
 const distKey = (m, work, wantWork) =>
   isUtilityModel(m) ? (wantWork && work > 0 ? 'work' : 'requests') : 'slots';
 
-/* Der Hinweis unter dem Block (D5b): die **Zahl** entscheidet `distKey`, hier
-   wird nur benannt, was sie bedeutet — die Arbeits-Währung selbst oder der
-   Rückfall, wenn der Betreiber `work` gewählt hat und dieses Modell im Fenster
-   keine Arbeit hat. Für die Slot-Währung wird sie nicht gerufen: dort bleiben
-   die drei Sätze von #91/#107, unverändert. */
+/* The note under the block (D5b): the **number** decides `distKey`, here
+   only what it means is named — the work currency itself or the
+   fallback when the operator chose `work` and this model in the window
+   has no work. For the slot currency it is not called: there the
+   three sentences from #91/#107 stay, unchanged. */
 function distNote(key, work, wantWork) {
   if (key === 'work') return {id: 'dist.note_work_key', vars: {n: nf(work)}};
   if (wantWork) return {id: 'dist.note_no_work', vars: {}};
   return {id: 'dist.note_requests_key', vars: {}};
 }
 
-/* Die Währung, in der **Ziel und Abweichung** eines Modellblocks stehen.
-   Ein Embedding- oder Rerank-Modell ist reine Prefill-Arbeit, ein Chat-Modell
-   Decode-Arbeit. `m.currency` kommt aus `/healthz → models[].currency`; der
-   Rückfall auf den Modelltyp hält eine ältere Antwort (und den Mockup) lesbar —
-   dieselbe Regel wie `distKey` daneben.
+/* The currency in which **target and deviation** of a model block stand.
+   An embedding or rerank model is pure prefill work, a chat model
+   decode work. `m.currency` comes from `/healthz → models[].currency`; the
+   fallback to the model type keeps an older answer (and the mockup) readable —
+   the same rule as `distKey` beside it.
 
-   Seit #287 trägt nur noch `tg` ein Ziel: ein Prefill wird gegen **keinen**
-   Anteil platziert, also gibt es keinen Prefill-Anteil, gegen den man messen
-   könnte (die Prefill-Spalte war auf beiden Knoten dauerhaft leer, weil
-   `hosts[].target_share_pp` nur existiert, wenn jemand `hosts[].pp_tps` von
-   Hand setzt). Ein Prefill-Modell steht deshalb wieder auf dem
-   Gewichtsquotienten — nicht auf einer erfundenen Ersatzgröße. Die
-   Prefill-Raten je Modell und Knoten stehen im Modell-Tab, wo die Raten sind. */
+   Since #287 only `tg` still carries a target: a prefill is placed against **no**
+   share, so there is no prefill share against which one could measure
+   (the prefill column was permanently empty on both nodes because
+   `hosts[].target_share_pp` exists only when someone sets `hosts[].pp_tps`
+   by hand). A prefill model therefore again stands on the
+   weight quotient — not on an invented substitute quantity. The
+   prefill rates per model and node stand in the model tab, where the rates are. */
 const distCurrency = m => (m && (m.currency === 'pp' || m.currency === 'tg'))
   ? m.currency : (isUtilityModel(m) ? 'pp' : 'tg');
 
-/* Die Zieltafel des **einen** Schlüssels, den dieser Block noch spricht:
-   `threads.target_share_tg` (issue #287). Fehlt sie — ein Server von vor #277
-   oder ein Modell ohne Decode-Schlüssel —, gilt `threads.target_share`, also
-   genau der Gewichtsquotient, den der Block vorher zeigte. Ohne Kalibrierung
-   sind die beiden Tafeln ohnehin derselbe Quotient; der Server rechnet den
-   Rückfall, nicht die Seite, damit Zelle und Platzierung nie zwei Meinungen
-   haben. */
+/* The target table of the **one** key this block still speaks:
+   `threads.target_share_tg` (issue #287). If it is missing — a server from before #277
+   or a model without decode key —, `threads.target_share` applies, thus
+   exactly the weight quotient the block showed before. Without calibration
+   the two tables are the same quotient anyway; the server computes the
+   fallback, not the page, so cell and placement never have
+   two opinions. */
 const distTargets = (th, keyed) => keyed && th.target_share_tg
   && typeof th.target_share_tg === 'object'
   ? th.target_share_tg : (th.target_share || {});
 
-/* Was die Zielspalte *ist*. `keyed` sagt, ob die Zahl aus dem Decode-Schlüssel
-   kommt — dann trägt die Spalte seinen Namen (`decode share`); sonst bleibt die
-   alte Unterschrift (`node weight`) stehen, denn dann ist sie der
-   Gewichtsquotient. Die Zahl selbst kommt aus der Zeile
-   (`models[].hosts[].target_share`), nicht aus einer zweiten Rechnung hier. */
+/* What the target column *is*. `keyed` says whether the number comes from the decode key
+   — then the column carries its name (`decode share`); otherwise the
+   old caption (`node weight`) stays, because then it is the
+   weight quotient. The number itself comes from the row
+   (`models[].hosts[].target_share`), not from a second computation here. */
 const distTargetLabel = keyed => keyed
   ? 'dist.th_target_tg' : 'dist.th_target_sub';
 
-/* Der Pfad, aus dem die Zielspalte kommt — für den Tooltip der Abweichung. */
+/* The path the target column comes from — for the deviation’s tooltip. */
 const distTargetSource = keyed => keyed
   ? 'models[].hosts[].target_share (tg)' : 'threads.target_share';
 
-/* Die zuletzt gelesene `/config`-Sicht (#202). `render()` reicht sie an
-   `renderDist` durch; der Rückfall hier ist für den direkten Aufruf (der
-   DOM-Stub rendert den Block einzeln) — die Regel selbst bleibt in `distKey`. */
+/* The last-read `/config` view (#202). `render()` passes it to
+   `renderDist`; the fallback here is for the direct call (the
+   DOM stub renders the block on its own) — the rule itself stays in `distKey`. */
 let distConfig = null;
 
 /* The two rates of one (host, model) pair, from **one** bucket (#237): the
@@ -3165,22 +3200,22 @@ function modelRates(host, model) {
           held: mark[i] === true, bucket: i};
 }
 
-/* Die zwei Raten der **Flotte** auf einem Knoten (issue #278). Bis dahin standen
-   sie als fester Strich mit dem Satz „die Flotte hat keine Rate" — richtig für
-   die Währung des Modells (eine Zeile trägt mehrere Modelle, also gibt es keine
-   Rate *des Modells*), falsch für die Zeile: das Ledger zählt je **Knoten**, und
-   beide Zahlen existieren dort.
+/* The two rates of the **fleet** on one node (issue #278). Until then they stood
+   as a fixed dash with the sentence "the fleet has no rate" — right for
+   the model’s currency (one row carries several models, so there is no
+   rate *of the model*), wrong for the row: the ledger counts per **node**, and
+   both numbers exist there.
 
-   `tok/s` = `completion_tokens / sampled_seconds` — was der Knoten je
-   Wanduhrsekunde geliefert hat, alle Modelle zusammen.
-   `÷ n`  = `completion_tokens / generation_seconds` — die Rate **eines** Streams,
-   während er generiert. Der Quotient der beiden ist die zeitlich gemittelte Zahl
-   der generierenden Streams, also genau das `n`, durch das `÷ n` im Modellblock
-   teilt; beide Blöcke sprechen damit eine Sprache.
+   `tok/s` = `completion_tokens / sampled_seconds` — what the node delivered per
+   wall-clock second, all models together.
+   `÷ n`  = `completion_tokens / generation_seconds` — the rate of **one** stream,
+   while it generates. The quotient of the two is the time-averaged number
+   of generating streams, thus exactly the `n` that `÷ n` divides by in the model block;
+   both blocks therefore speak one language.
 
-   Ohne gezählte Nutzung gibt es keine Rate: `—`, nie `0`. Deckt
-   `requests_without_usage` alle Anfragen des Knotens, hat er nichts gezählt —
-   dann wäre `0 / 7140 s` eine Messung von null statt keiner. */
+   Without counted usage there is no rate: `—`, never `0`. If
+   `requests_without_usage` covers all requests of the node, it counted nothing —
+   then `0 / 7140 s` would be a measurement of zero instead of none. */
 function fleetRates(load, name) {
   const rows = load && Array.isArray(load.hosts) ? load.hosts : [];
   const row = rows.filter(r => r && r.name === name)[0] || null;
@@ -3197,32 +3232,114 @@ function fleetRates(load, name) {
   return {tps: tps, per: per, why: tps === null && per === null};
 }
 
+/* The generation floor of the period rate (#264, #343): two tokens in 0.02 s
+   is noise, not a rate. One constant for 2.1 and §2 so the two columns that
+   carry the same number cannot disagree about when it is a number. */
+const RATE_FLOOR_S = 30;
+
+/* The ledger row of one node for the selected period (#343). The `load` block
+   is the same one 2.1 reads; §2 no longer needs a second source. */
+function loadHostRow(load, name) {
+  const rows = load && Array.isArray(load.hosts) ? load.hosts : [];
+  return rows.filter(r => r && r.name === name)[0] || null;
+}
+
+/* One (host, model) counter set for the period (#343): `load.hosts[].models`. */
+function periodModelRow(load, hostName, modelId) {
+  const row = loadHostRow(load, hostName);
+  const models = row && row.models && typeof row.models === 'object' ? row.models : null;
+  const m = models ? models[modelId] : null;
+  return m && typeof m === 'object' ? m : null;
+}
+
+/* Requests of one model in the period, summed over the nodes (#343). */
+function periodModelRequests(load, modelId) {
+  const rows = load && Array.isArray(load.hosts) ? load.hosts : [];
+  return rows.reduce((acc, r) => {
+    const m = r && r.models && typeof r.models === 'object' ? r.models[modelId] : null;
+    return acc + (m ? Number(m.requests || 0) : 0);
+  }, 0);
+}
+
+/* The period rate of one row (#343): completion tokens over generation seconds,
+   the rate of one request — not the sum over threads. Under RATE_FLOOR_S the
+   quotient is noise and reads `—`; a row whose requests all came without usage
+   has nothing counted and reads `—` too, never `0`. */
+function periodRateOf(row) {
+  if (!row) return null;
+  const reqs = Number(row.requests || 0);
+  const ctk = row.completion_tokens;
+  const gen = row.generation_seconds;
+  const noUse = row.requests_without_usage;
+  const counted = isNum(ctk) && ctk > 0 &&
+    !(isNum(reqs) && reqs > 0 && isNum(noUse) && noUse >= reqs);
+  if (!counted || !isNum(gen) || gen < RATE_FLOOR_S) return null;
+  return ctk / gen;
+}
+
+/* The node's `now` rates from `series_node` at its own `bucket` (#343):
+   `total[bucket]` and `total[bucket] / n[bucket]`. `n == 0` is a sampled idle
+   bucket — the total is a measured `0.0`, the quotient is undefined and reads
+   `—`, never `0.0` or `NaN`. A missing node or bucket is `—` in both. */
+function nodeNowRates(host) {
+  const node = host && host.series_node;
+  if (!node || !isNum(node.bucket)) return {total: null, per: null};
+  const i = node.bucket;
+  const total = Array.isArray(node.total) ? node.total[i] : null;
+  const n = Array.isArray(node.n) ? node.n[i] : null;
+  if (!isNum(total)) return {total: null, per: null};
+  return {total: total, per: isNum(n) && n > 0 ? total / n : null};
+}
+
 function renderDist(h, s, c) {
   const cfg = c || distConfig;
   const th = h.threads || {};
   const total = th.active || 0;
   const slotsTotal = (h.hosts || []).reduce((a, x) => a + (x.max_threads || 0), 0);
   const order = new Map((h.hosts || []).map((x, i) => [x.name, i]));
-  /* Der Streifen einer Zeile ist der ihres Knotens (#89) — dieselbe Zuordnung
-     wie auf der Karte und in der Thread-Zeile, aus derselben `node_id`. */
+  /* The strip of a row is its node’s (#89) — the same mapping
+     as on the card and in the thread row, from the same `node_id`. */
   const byName = hostsByName(h);
   const win = h.requests_window_seconds;
-  /* Requests dieses Modells auf diesem Knoten im Fenster (#91). Der Zähler
-     steht am **Knoten** (`hosts[].requests_by_model`, ein Modell → Zahl), nicht
-     an der Modellzeile — die kennt nur Threads. Der Zähler läuft ab dem Start;
-     das Fenster schneidet ihn auf denselben Zeitraum zu, den der Verlauf zeigt. */
+  /* #343: the period token arrives in the same `load` block 2.1 reads. Without
+     it (a server before the change) §2 stays on the 900 s deques exactly as
+     before: no period columns, no band, no period label. */
+  const period = LOAD_PERIODS.filter(p => p.token === ((h.load || {}).period))[0] || null;
+  const withPeriod = period !== null;
+  const periodLabel = period ? t(period.id) : '';
+  /* #343: a payload that names a period but carries no per-model counters yet
+     (a server between the two changes, or a test fixture) keeps the request
+     column on the 900 s deques; only a `models` object decides a zero. */
+  const hasModels = withPeriod && (h.load.hosts || []).some(
+    r => r && r.models && typeof r.models === 'object');
+  /* Requests of this model on this node in the window (#91). The counter
+     sits on the **node** (`hosts[].requests_by_model`, one model → number), not
+     on the model row — that one knows only threads. The counter runs from startup;
+     the window cuts it to the same period the history shows. */
   const nodeReq = new Map((h.hosts || []).map(x => [x.name, x.requests_by_model || {}]));
   const reqOf = (m, hostName) => Number((nodeReq.get(hostName) || {})[m.id] || 0);
-  const reqTip = t('dist.req_window_tip') + '  ' + t('common.source') +
-    ': /healthz → hosts[].requests_by_model';
-  /* Arbeit je (Knoten, Modell) im **selben** Fenster (D5b, issue #202): die
-     Token, die der Knoten selbst gerechnet und in `usage` gemeldet hat. Der
-     Flottenstand `healthz.work_by_model` ist dieselbe Summe; gezeichnet wird
-     je Zeile, also ist die Summe der Zeilen der Nenner des Blocks. */
+  /* #343: the period counts live in `load.hosts[].models`; the deques stay for
+     a payload without `load.period` (the fallback of the old server). */
+  const periodReq = (m, hostName) => {
+    const row = periodModelRow(h.load, hostName, m.id);
+    if (row) return Number(row.requests || 0);
+    return hasModels ? 0 : reqOf(m, hostName);
+  };
+  const periodReqsOf = m => hasModels ? periodModelRequests(h.load, m.id)
+    : m.hosts.reduce((a, x) => a + reqOf(m, x.host), 0);
+  const reqTip = (withPeriod
+    ? t('dist.req_period_tip', {p: periodLabel})
+    : t('dist.req_window_tip')) + '  ' + t('common.source') +
+    (withPeriod ? ': /healthz → load.hosts[].models'
+                : ': /healthz → hosts[].requests_by_model');
+  /* Work per (node, model) in the **same** window (D5b, issue #202): the
+     tokens the node computed itself and reported in `usage`. The
+     fleet value `healthz.work_by_model` is the same sum; what is drawn is
+     per row, so the sum of the rows is the block’s denominator. */
   const nodeWork = new Map((h.hosts || []).map(x => [x.name, x.work_by_model || {}]));
   const workOf = (m, hostName) => Number((nodeWork.get(hostName) || {})[m.id] || 0);
-  /* Der Schalter des Betreibers: `work` nur, wenn `/config` ihn trägt. Er
-     kommt mit dem Tick, den die Seite ohnehin holt — nichts wird neu geladen. */
+  /* The operator’s switch: `work` only when `/config` carries it. It
+     comes with the tick the page fetches anyway — nothing is reloaded. */
   const wantWork = (((cfg || {}).dashboard || {}).utility_share === 'work');
   /* Listed is who holds a slot, **or** served traffic in the window, **or** is
      loaded and routable on at least one node (#107). The third case is the
@@ -3241,29 +3358,30 @@ function renderDist(h, s, c) {
   const residentRoutable = m => (m.hosts || []).some(
     x => x.loaded === true && x.dispatch === true);
   const withWork = (h.models || []).filter(m =>
-    residentRoutable(m) || (m.hosts || []).some(
-      x => (x.threads || 0) > 0 || reqOf(m, x.host) > 0));
+    residentRoutable(m) || (m.hosts || []).some(x => (x.threads || 0) > 0) ||
+    (withPeriod ? periodReqsOf(m) > 0
+                : (m.hosts || []).some(x => reqOf(m, x.host) > 0)));
 
   if (!withWork.length) {
-    /* Ein Block ohne Nachbarn nimmt die ganze Zeile: eine halbe Spalte mit
-       einem Satz darin sähe aus wie ein fehlender Block. */
+    /* A block without neighbours takes the whole row: half a column with
+       one sentence in it would look like a missing block. */
     return '<div class="dist-block dist-note dist-solo">' + esc(t('dist.empty')) + '</div>';
   }
 
-  /* Die Flotte als **eigener Block** über den Modellen (#238, umgebaut am
-     08.12.2026). Vorher stand hier ein Satz mit zwei Prozentpaaren in fester
-     Reihenfolge — `Ist 66,7 % / 33,3 %` — ohne einen einzigen Knotennamen. Bei
-     zwei Knoten errät man die Zuordnung, bei fünf nicht; und die Klammer
-     „3 von 40 Slots" davor ließ das Ziel wie eine Slot-Rechnung aussehen, obwohl
-     es `host.weight / total_weight` ist und mit den Slots nichts zu tun hat.
-     Jetzt trägt sie dasselbe Raster wie jeder Modellblock: eine Zeile je Knoten,
-     jede Zahl unter ihrer Beschriftung, in derselben Schriftgröße — die Zahl, die
-     die Platzierung steuert, ist keine Fußnote. */
-  /* Die Währung in der Kopfzeile der Spalte „Ist" (issue #258). Sie hieß „Ist"
-     und nichts an der Zeile sagte, wovon — daneben stand „Anfragen", und der
-     Betreiber rechnete 116 zu 6 Anfragen und erwartete 95 %, während der Block
-     die Thread-Slots zeigte (3 : 3 = 50 %). Beides war richtig, nur nicht
-     dasselbe. Die Zahl bleibt, wie sie ist; ihr Nenner steht jetzt im Kopf. */
+  /* The fleet as its **own block** above the models (#238, rebuilt on
+     08.12.2026). Before, a sentence with two percentage pairs in fixed
+     order stood here — `Ist 66,7 % / 33,3 %` — without a single node name. With
+     two nodes you guess the mapping, with five not; and the bracket
+     "3 of 40 slots" before it made the target look like a slot calculation, although
+     it is `host.weight / total_weight` and has nothing to do with the slots.
+     Now it carries the same grid as every model block: one row per node,
+     every number under its label, in the same font size — the number that
+     steers placement is no footnote. */
+  /* The currency in the header of the column "Ist" (issue #258). It was called
+     "Ist" and nothing on the row said of what — beside it stood "Anfragen", and the
+     operator computed 116 to 6 requests and expected 95 %, while the block
+     showed the thread slots (3 : 3 = 50 %). Both were right, only not
+     the same. The number stays as it is; its denominator now stands in the header. */
   const actualHead = key => t('dist.th_actual') + ' (' +
     t(key === 'requests' ? 'dist.th_req'
       : key === 'work' ? 'dist.unit_work' : 'dist.unit_slots') + ')';
@@ -3274,88 +3392,80 @@ function renderDist(h, s, c) {
     const tgt = th.target_share || {};
     const fleetTip = t('dist.fleet_tip') + '  ' + t('common.source') +
       ': /healthz → threads.actual_share, threads.target_share';
-    /* Ein Tip für **beide** Rate-Spalten (#278): er nennt die zwei Nenner
-       (`sampled_seconds` gegen `generation_seconds`), damit die Zellen nicht als
-       dieselbe Größe gelesen werden. Die Quelle steht wie bei den Nachbarn in
-       der SRC-Tabelle. */
-    const rateTip = tipText('fleet_rate');
+    /* #343: two sources, two tips. The `now` columns are the node's own
+       `series_node` bucket (all models together); the period `⌀ tok/s` is the
+       ledger's completion_tokens / generation_seconds for the selected period —
+       the rate of one request, the counterpart of `je Anfrage` in the model
+       blocks. In the fallback (no period) the two cells keep the ledger rates
+       of #278 and their tip (`fleetRates`). */
+    const rateTip = t('dist.th_rate_sub') + '  ' + t('common.source') +
+      ': /healthz → hosts[].series_node.total[bucket]';
+    const perNowTip = t('fleet.series_per_thread') + ' = ' + t('fleet.series_total') +
+      ' ÷ n  ' + t('common.source') +
+      ': /healthz → hosts[].series_node.total[bucket], n[bucket]';
+    const periodRateTip = tipText('dist_rate_period');
+    const fleetReqTip = t('dist.requests_tip') + '  ' + t('common.source') +
+      (withPeriod ? ': /healthz → load.hosts[].requests' : ': /stats → by_host[].requests');
     const rows = hosts.map(x => {
       const a = act[x.name], tShare = tgt[x.name] ?? 0;
       const hasA = isNum(a);
-      const reqs = (h.models || []).reduce((acc, m) => acc + reqOf(m, x.name), 0);
-      /* Die zwei Raten dieser Zeile, aus dem Ledger des Knotens (#278). Der
-         Grund steht nur da, wo wirklich keine Zahl steht — ein Knoten ohne
-         gezählte Nutzung sagt, warum. */
-      const rate = fleetRates(h.load, x.name);
-      const rateWhy = rate.why ? t('dist.fleet_no_rate') : '';
-      const cellTip = [rateWhy, rateTip].filter(Boolean).join('\n');
-      const tpsTxt = isNum(rate.tps) ? nf(rate.tps, 1) : '—';
-      const perTxt = isNum(rate.per) ? nf(rate.per, 1) : '—';
-      /* Unter 820 px sind die zwei Spalten ausgeblendet (#237) — die Zahlen
-         bekommen dort dieselbe eigene Zeile wie in den Modellblöcken, statt
-         hinter einem Tip zu verschwinden, den man nicht treffen kann. */
-      const rateLine = rateWhy || (t('fleet.series_total') + ' ' + tpsTxt +
-        ' tok/s · ' + t('fleet.series_per_thread') + ' ' + perTxt);
+      const led = loadHostRow(h.load, x.name);
+      const reqs = withPeriod ? Number((led && led.requests) || 0)
+        : (h.models || []).reduce((acc, m) => acc + reqOf(m, x.name), 0);
+      const now = nodeNowRates(byName.get(x.name));
+      const nowTxt = isNum(now.total) ? nf(now.total, 1) : '—';
+      const nowPerTxt = isNum(now.per) ? nf(now.per, 1) : '—';
+      const pRate = periodRateOf(led);
+      const pRateTxt = isNum(pRate) ? nf(pRate, 1) : '—';
+      const pWhy = (led && isNum(led.requests) && led.requests > 0 &&
+          isNum(led.requests_without_usage) &&
+          led.requests_without_usage >= led.requests) ? t('dist.fleet_no_rate') : '';
+      const periodRateTip = tipText('dist_rate_period');
+      const periodRateSrc = [pWhy, periodRateTip + '  ' + t('common.source') +
+        ': /healthz → load.hosts[].completion_tokens / generation_seconds']
+        .filter(Boolean).join('\n');
+      const legacy = withPeriod ? null : fleetRates(h.load, x.name);
+      const legTps = legacy && isNum(legacy.tps) ? nf(legacy.tps, 1) : '—';
+      const legPer = legacy && isNum(legacy.per) ? nf(legacy.per, 1) : '—';
+      const rateWhy = legacy && legacy.why ? t('dist.fleet_no_rate') : '';
+      const nowCellTip = [rateWhy, rateTip].filter(Boolean).join('\n');
+      const perCellTip = [rateWhy, perNowTip].filter(Boolean).join('\n');
+      /* Below 820 px the two columns are hidden (#237) — the numbers
+         get the same own row there as in the model blocks, instead of
+         disappearing behind a tip you cannot hit. */
+      const rateLine = withPeriod
+        ? (t('fleet.series_total') + ' ' + nowTxt + ' tok/s · ' +
+           t('load.th_rate') + ' ' + pRateTxt)
+        : (rateWhy || (t('fleet.series_total') + ' ' + legTps +
+           ' tok/s · ' + t('fleet.series_per_thread') + ' ' + legPer));
       const track = hasA
         ? `<span class="dtrack">${hostStripe(x)}<i class="a" style="width:${(a * 100).toFixed(1)}%"></i><i class="tk" style="left:${(tShare * 100).toFixed(1)}%"></i></span>`
         : '<span class="dist-why">' + esc(t('dist.no_warm_thread')) + '</span>';
-      const d = a - tShare;      // Bruch wie in den Modellzeilen, `signed` rechnet in Prozent
+      const d = a - tShare;      // fraction like in the model rows, `signed` computes in percent
+      const nowCls = withPeriod ? ' now l' : '';
+      const perCls = withPeriod ? ' now r' : '';
+      const tpsCell = withPeriod ? nowTxt : legTps;
+      const perCell = withPeriod ? nowPerTxt : legPer;
       return `
         <div class="dist-row tip" data-tip="${esc(fleetTip)}">
           <span class="dist-host" title="${esc(x.name)}">${esc(x.name)}</span>
           ${track}
-          <span class="dval num tip drate ctx" data-tip="${esc(cellTip)}">${tpsTxt}</span>
-          <span class="dval num tip drate ctx" data-tip="${esc(cellTip)}">${perTxt}</span>
-          <span class="dval num tip dreq ctx" data-tip="${esc(t('dist.requests_tip') + '  ' + t('common.source') + ': /stats → by_host[].requests')}">${nf(reqs)}</span>
-          <span class="dc-band" aria-hidden="true"></span>
+          <span class="dval num tip drate ctx${nowCls}" data-tip="${esc(nowCellTip)}">${tpsCell}</span>
+          <span class="dval num tip drate ctx${perCls}" data-tip="${esc(perCellTip)}">${perCell}</span>
+          ${withPeriod ? `<span class="dval num tip dper ctx" data-tip="${esc(periodRateSrc)}">${pRateTxt}</span>` : ''}
+          <span class="dval num tip dreq ctx" data-tip="${esc(fleetReqTip)}">${nf(reqs)}</span>
           <span class="dc-group">
-            <span class="dval bal">${T('share_t', pct(tShare), true)}</span>
-            <span class="dval bal">${hasA ? pct(a) : '—'}</span>
-            <span class="dval bal">${hasA ? `<span class="delta ${Math.abs(d) > 0.1 ? 'off' : 'on'}">${signed(d)}</span>` : '—'}</span>
+            <span class="dval bal now l">${T('share_t', pct(tShare), true)}</span>
+            <span class="dval bal now">${hasA ? pct(a) : '—'}</span>
+            <span class="dval bal now r">${hasA ? `<span class="delta ${Math.abs(d) > 0.1 ? 'off' : 'on'}">${signed(d)}</span>` : '—'}</span>
           </span>
           <span class="drate-line">${esc(rateLine)}</span>
         </div>`;
     }).join('');
-    /* Die ehrliche Trennlinie des dominanten Modells (issue #331): eine Zeile
-       unter den Flottenzeilen, je Knoten Zielanteil mit Herkunft, Gewichts-
-       anteil, Ist-Anteil, 24-h-Arbeit, lebende Decode-Rate und warme TTFT.
-       Alle Zahlen kommen aus `threads.split`; die Seite rechnet nichts nach —
-       `pctP` und `nf` formatieren nur. Ein fehlendes Feld ist `null` und wird
-       `—`, nie `0`. Kein Equal-Time-Verhältnis: es mischte gebundene Threads
-       mit laufenden Strömen und stünde auf Kurven, denen heute nicht zu trauen
-       ist (#330). Ein Payload ohne `split` (älterer Server, keine gebundenen
-       Threads) malt die Zeile nicht. */
-    const split = th.split && th.split.model ? th.split : null;
-    const splitSrc = {estimated: 'dist.split_src_estimated',
-                      calibration: 'dist.split_src_calibration',
-                      operator: 'dist.split_src_operator',
-                      weight: 'dist.split_src_weight'};
-    const splitLine = !split ? '' : (() => {
-      const segs = Object.keys(split.target || {}).map(name => {
-        const tg = (split.target || {})[name] || {};
-        const w = (split.work || {})[name] || {};
-        const source = splitSrc[tg.source] ? t(splitSrc[tg.source]) : '—';
-        return t('dist.split_host', {
-          host: name,
-          target: pctP(tg.share),
-          source: source,
-          weight: pctP((split.weight_share || {})[name]),
-          actual: pctP((split.actual_share || {})[name]),
-          gen: nf(w.generation_seconds, 1),
-          tokens: nf(w.completion_tokens),
-          tps: nf((split.tg_tps || {})[name], 1),
-          ttft: nf((split.warm_ttft_s || {})[name], 2),
-        });
-      }).join(' · ');
-      return `
-        <div class="dist-split tip" data-tip="${esc(tipText('split'))}">
-          <span class="ds-label">${esc(t('dist.split', {model: split.model,
-            n: nf(split.n_active)}))}</span>
-          <span class="ds-hosts">${esc(segs)}</span>
-        </div>`;
-    })();
+    const fleetCls = 'dist-block dist-fleet';
+    const periodAttr = withPeriod ? ' data-period="' + esc(period.token) + '"' : '';
     return `
-      <div class="dist-block dist-fleet" data-key="__fleet">
+      <div class="${fleetCls}" data-key="__fleet"${periodAttr}>
         <div class="dist-head">
           <span class="dist-name tip" data-tip="${esc(fleetTip)}">${esc(t('sec.fleet'))}</span>
           <span class="dist-count">${T('slots_total', esc(t('dist.slots', {a: nf(total), b: nf(slotsTotal)})))}</span>
@@ -3363,45 +3473,46 @@ function renderDist(h, s, c) {
         <div class="dist-cols" aria-hidden="true">
           <span class="dc"><b>${esc(t('dist.th_node'))}</b><span class="key">${esc(t('dist.th_node_sub'))}</span></span>
           <span class="dc"><b>${esc(t('dist.th_share'))}</b><span class="key">${esc(t('dist.th_share_sub'))}</span></span>
-          <span class="dc num tip drate ctx" data-tip="${esc(rateTip)}"><b>${esc(t('dist.th_rate'))}</b><span class="key">${esc(t('dist.th_rate_now'))}</span></span>
-          <span class="dc num tip drate ctx" data-tip="${esc(rateTip)}"><b>${esc(t('fleet.series_per_thread'))}</b><span class="key">÷ n</span></span>
-          <span class="dc num tip ctx" data-tip="${esc(t('dist.requests_tip') + '  ' + t('common.source') + ': /stats → by_host[].requests')}"><b>${esc(t('dist.th_req'))}</b><span class="key">${esc(t('dist.th_req_sub', {n: nf(win)}))}</span></span>
-          <span class="dc-band" aria-hidden="true"></span>
+          <span class="dc num tip drate ctx${withPeriod ? ' now l' : ''}" data-tip="${esc(rateTip)}"><b class="unit">${esc(t('dist.th_rate'))}</b><span class="key">${esc(t('dist.th_rate_now'))}</span></span>
+          <span class="dc num tip drate ctx${withPeriod ? ' now r' : ''}" data-tip="${esc(perNowTip)}"><b>${esc(t('fleet.series_per_thread'))}</b><span class="key">÷ n</span></span>
+          ${withPeriod ? `<span class="dc num tip dper ctx" data-tip="${esc(periodRateTip)}"><b class="unit">${esc(t('load.th_rate'))}</b><span class="key">÷ n · ${esc(periodLabel)}</span></span>` : ''}
+          <span class="dc num tip dreq ctx" data-tip="${esc(fleetReqTip)}"><b>${esc(t('dist.th_req'))}</b><span class="key">${esc(withPeriod ? periodLabel : t('dist.th_req_sub', {n: nf(win)}))}</span></span>
           <span class="dc-group">
-            <span class="dc num bal"><b>${esc(t('dist.th_target'))}</b><span class="key">${esc(t('dist.th_target_sub'))}</span></span>
-            <span class="dc num bal"><b>${esc(actualHead('slots'))}</b><span class="key">%</span></span>
-            <span class="dc num bal"><b>${esc(t('dist.th_delta'))}</b><span class="key">${esc(t('dist.th_delta_sub'))}</span></span>
+            <span class="dc num bal now l"><b>${esc(t('dist.th_target'))}</b><span class="key">${esc(t('dist.th_target_sub'))}</span></span>
+            <span class="dc num bal now"><b>${esc(actualHead('slots'))}</b><span class="key">%</span></span>
+            <span class="dc num bal now r"><b>${esc(t('dist.th_delta'))}</b><span class="key">${esc(t('dist.th_delta_sub'))}</span></span>
           </span>
         </div>
         ${rows}
-        ${splitLine}
       </div>`;
   })();
 
-  return fleetBlock + withWork.map(m => {
+  const modelBlocks = withWork.map(m => {
     const threadsHere = m.hosts.reduce((a, x) => a + (x.threads || 0), 0);
-    /* Welche Währung dieser Block spricht (D5/D5b) und, für `requests`, der
-       Nenner: alle Anfragen dieses Modells im Fenster über die Knoten; für
-       `work` die Token desselben Fensters. */
-    const reqTotal = m.hosts.reduce((a, x) => a + reqOf(m, x.host), 0);
+    /* Which currency this block speaks (D5/D5b) and, for `requests`, the
+       denominator: all requests of this model in the window across the nodes; for
+       `work` the tokens of the same window. #343: with a period the denominator comes
+       from `load.hosts[].models`, without it as before from the 900 s series. */
+    const reqTotal = withPeriod ? periodReqsOf(m)
+      : m.hosts.reduce((a, x) => a + reqOf(m, x.host), 0);
     const workTotal = m.hosts.reduce((a, x) => a + workOf(m, x.host), 0);
     const key = distKey(m, workTotal, wantWork);
-    /* Ziel und Abweichung in der Währung **dieses Modells** (#277, seit #287 nur
-       noch Decode). Ein Chat-Modell wird nach dem Decode-Anteil platziert, also
-       misst sein Block gegen diesen Anteil; ein Embedding-Modell läuft in reinem
-       Prefill, und dafür gibt es **keinen** Anteil, gegen den platziert würde —
-       es steht deshalb auf dem Gewichtsquotienten (`node weight`). `keyed`
-       heißt: dieses Modell hat einen Decode-Schlüssel **und** mindestens eine
-       Knotenzeile trägt seinen gemessenen Zielanteil. */
+    /* Target and deviation in the currency of **this model** (#277, since #287 only
+       decode). A chat model is placed by the decode share, so
+       its block measures against that share; an embedding model runs in pure
+       prefill, and for that there is **no** share against which one would place —
+       it therefore stands on the weight quotient (`node weight`). `keyed`
+       means: this model has a decode key **and** at least one
+       node row carries its measured target share. */
     const keyed = distCurrency(m) === 'tg'
       && (m.hosts || []).some(x => isNum(x.target_share));
     const tgtTable = distTargets(th, keyed);
     const targetLabel = t(distTargetLabel(keyed));
     const targetSource = distTargetSource(keyed);
-    /* Ohne belegten Slot gibt es keinen Ist-Anteil: 0 / 0 ist keine Messung,
-       sondern eine Division durch null. Dann steht hier der Satz, der das sagt,
-       statt „Ist 100,0 %“ und „Ist 0,0 %“. Die Zeilen bleiben trotzdem stehen —
-       eine Zahl Requests ohne Slot ist der Grund, warum es den Block gibt. */
+    /* Without an occupied slot there is no actual share: 0 / 0 is no measurement,
+       but a division by zero. Then the sentence that says so stands here,
+       instead of "Ist 100,0 %" and
+       "Ist 0,0 %". The rows stay anyway — a number of requests without a slot is the reason the block exists. */
     /* One row per (model, node) — but a node that would neither dispatch this
        model nor served it has nothing to distribute there, and a row of zeros
        under "target share" would claim it does. So the row set is the nodes
@@ -3410,32 +3521,33 @@ function renderDist(h, s, c) {
        with `dispatch: false`. A model included by `residentRoutable` always
        has at least one such node, so `rows` is never empty. */
     const rows = m.hosts.filter(x => x.dispatch !== false ||
-        (x.threads || 0) > 0 || reqOf(m, x.host) > 0)
+        (x.threads || 0) > 0 ||
+        (withPeriod ? periodReq(m, x.host) > 0 : reqOf(m, x.host) > 0))
       .sort((a, b) => (order.get(a.host) ?? 9) - (order.get(b.host) ?? 9)).map(x => {
-      /* Das Ziel dieser Zeile (#287): der gemessene Zielanteil **nur** bei einem
-         Decode-Modell. Ein Prefill-Modell trägt in `x.target_share` seinen
-         Prefill-Anteil — genau die Zahl, die hier verschwunden ist —, also wird
-         sie für dieses Modell nicht gelesen; es steht auf dem
-         Gewichtsquotienten wie vor #277. */
+      /* The target of this row (#287): the measured target share **only** for a
+         decode model. A prefill model carries in `x.target_share` its
+         prefill share — exactly the number that has disappeared here —, so
+         it is not read for this model; it stands on the
+         weight quotient as before #277. */
       const tShare = keyed && isNum(x.target_share) ? x.target_share
         : tgtTable[x.host] ?? (th.target_share || {})[x.host] ?? 0;
-      /* Der Ist-Anteil dieses **Modells** (#238). Der Slot gehört dem Knoten,
-         aber die Frage des Blocks ist, wie dieses Modell verteilt ist — vorher
-         stand hier der Anteil der ganzen Flotte, und ein Modell mit 2:0 las
-         50:50, sobald die Flotte zufällig 20:20 stand. `model_share` rechnet mit
-         demselben Decay wie die Platzierung; `actual_share` bleibt der Rückfall
-         für einen älteren Payload. */
+      /* The actual share of this **model** (#238). The slot belongs to the node,
+         but the block’s question is how this model is distributed — before,
+         the whole fleet’s share stood here, and a model with 2:0 read
+         50:50 as soon as the fleet happened to stand 20:20. `model_share` computes with
+         the same decay as the placement; `actual_share` stays the fallback
+         for an older payload. */
       const perModel = (th.model_share || {})[m.id] || {};
       const aShare = isNum(perModel[x.host]) ? perModel[x.host]
         : ((th.actual_share || {})[x.host] ?? 0);
-      const reqs = reqOf(m, x.host);
+      const reqs = withPeriod ? periodReq(m, x.host) : reqOf(m, x.host);
       const work = workOf(m, x.host);
-      /* Der Ist-Anteil kommt aus der Währung des Blocks: bei `slots` aus dem
-         Slot-Anteil des Servers, bei `requests` aus diesem Knoten geteilt
-         durch alle Anfragen des Modells im Fenster, bei `work` aus den Token
-         dieses Knotens geteilt durch die Token des Modells (D5b). Das Ziel
-         steht in `tShare` — der Zielanteil des Schlüssels oder, wo es keinen
-         gibt, der Quotient der Gewichte. */
+      /* The actual share comes from the block’s currency: for `slots` from the
+         server’s slot share, for `requests` from this node divided
+         by all requests of the model in the window, for `work` from the tokens
+         of this node divided by the tokens of the model (D5b). The target
+         stands in `tShare` — the key’s target share or, where there is none,
+         the quotient of the weights. */
       const share = key === 'requests'
         ? (reqTotal > 0 ? reqs / reqTotal : 0)
         : key === 'work'
@@ -3445,21 +3557,21 @@ function renderDist(h, s, c) {
       const hasShare = key === 'requests'
         ? reqTotal > 0
         : key === 'work' ? workTotal > 0 : threadsHere > 0;
-      /* Der Balken ist der Ist-Anteil der Block-Währung: bei `slots` der Anteil
-         an den belegten Slots, bei `requests` der Anteil an den Anfragen, bei
-         `work` der Anteil an den Token im Fenster. Ohne eine Messung gibt es
-         nichts zu füllen: ein Slot-Modell sagt dann, warum; ein Slot-loses
-         Modell trägt den Strich. */
+      /* The bar is the actual share of the block currency: for `slots` the share
+         of occupied slots, for `requests` the share of requests, for
+         `work` the share of tokens in the window. Without a measurement there is
+         nothing to fill: a slot model then says why; a slot-less
+         model carries the dash. */
       const track = hasShare
         ? `<span class="dtrack">${hostStripe(byName.get(x.host) || {name: x.host})}<i class="a" style="width:${(share * 100).toFixed(1)}%"></i><i class="tk" style="left:${(tShare * 100).toFixed(1)}%"></i></span>`
         : key === 'slots'
           ? '<span class="dist-why">' + esc(t('dist.no_warm_thread')) + '</span>'
           : '<span class="dist-why">—</span>';
-      /* Der Tip nennt die Währung und ihre Quelle; für `work` ist es derselbe
-         Satz wie unter dem Block, damit Zelle und Hinweis nicht zwei Meinungen
-         über dieselbe Zahl haben. Nur im `work`-Zweig gerufen: ein Tip, der den
-         Katalog nach einer Währung fragt, die der Block nicht spricht, wäre ein
-         fehlender Eintrag ohne Anlass. */
+      /* The tip names the currency and its source; for `work` it is the same
+         sentence as under the block, so cell and note do not have two opinions
+         about the same number. Called only in the `work` branch: a tip that asks the
+         catalog for a currency the block does not speak would be a
+         missing entry without occasion. */
       const actualTip = key === 'requests'
         ? t('dist.note_requests_key') + '  ' + t('common.source') +
           ': /healthz → hosts[].requests_by_model'
@@ -3482,12 +3594,12 @@ function renderDist(h, s, c) {
         ? `<span class="delta ${Math.abs(d) > 0.1 ? 'off' : 'on'}"
             data-tip="${esc(deltaTip)}">${signed(d)}</span>`
         : '—';
-      /* Die zwei Raten dieses Modells auf diesem Knoten (#237), aus **einem**
-         Bucket: die Summe aus `total`, die Rate je Anfrage aus `per_thread`
-         desselben Index. Ein fehlender Eintrag und ein Fenster ohne Rate sind
-         zwei verschiedene Antworten, und der Tip nennt die richtige; `—` ist
-         keine 0. Die Marke `~` reist mit der Zahl — eine Zeile hat keine
-         Unterzeile, also trägt der Tip den Grund (gehalten, geschätzt). */
+      /* The two rates of this model on this node (#237), from **one**
+         bucket: the sum from `total`, the rate per request from `per_thread`
+         of the same index. A missing entry and a window without a rate are
+         two different answers, and the tip names the right one; `—` is
+         no 0. The mark `~` travels with the number — a row has no
+         subline, so the tip carries the reason (held, estimated). */
       const rates = modelRates(byName.get(x.host), m.id);
       const rateWhy = !rates ? t('fleet.no_sample')
         : !isNum(rates.total) ? t('fleet.series_no_rate') : '';
@@ -3496,52 +3608,73 @@ function renderDist(h, s, c) {
         ? (rates.held ? '~' : '') + nf(rates.total, 1) : '—';
       const perTxt = rates && isNum(rates.per_thread)
         ? (rates.held ? '~' : '') + nf(rates.per_thread, 1) : '—';
+      /* #343: in the new block `÷ n` moves into the tooltip of the now cell —
+         one rate column in the row, its per-request partner named beside it. */
       const rateTip = [rateWhy, t('dist.th_rate_sub'),
-        srcRate + 'total'].filter(Boolean).join('\n');
+        srcRate + 'total',
+        t('fleet.series_per_thread') + ' ' + perTxt + ' tok/s',
+        srcRate + 'per_thread, n = hosts[].series[].n'].filter(Boolean).join('\n');
       const perTip = [rateWhy,
         t('fleet.series_per_thread') + ' = ' + t('fleet.series_total') + ' ÷ n',
         srcRate + 'per_thread, n = hosts[].series[].n'].filter(Boolean).join('\n');
-      /* Die Zeile trägt beide Zahlen auch dann, wenn die zwei Spalten unter
-         700 px ausgeblendet sind: dort ist kein Platz für sie, aber der Hinweis
-         ist keiner. */
+      /* The period rate of this (host, model) pair (#343): the ledger row of
+         the selected period, same definition as 2.1's `⌀ tok/s`, 30 s floor.
+         A row whose requests all came without usage says why the cell is `—`. */
+      const led = withPeriod ? periodModelRow(h.load, x.host, m.id) : null;
+      const pRate = withPeriod ? periodRateOf(led) : null;
+      const pRateTxt = isNum(pRate) ? nf(pRate, 1) : '—';
+      const pWhy = (led && isNum(led.requests) && led.requests > 0 &&
+          isNum(led.requests_without_usage) &&
+          led.requests_without_usage >= led.requests) ? t('dist.fleet_no_rate') : '';
+      const periodRateSrc = [pWhy, tipText('dist_rate_period') + '  ' +
+        t('common.source') +
+        ': /healthz → load.hosts[].models[].completion_tokens / generation_seconds']
+        .filter(Boolean).join('\n');
+      /* The row carries both numbers also when the two columns are hidden
+         below 700 px: there is no room for them there, and the hint
+         is no substitute. */
       const rowTip = [rateWhy || (t('fleet.series_total') + ' ' + rateTxt + ' tok/s · ' +
-          t('fleet.series_per_thread') + ' ' + perTxt),
+          (withPeriod ? t('load.th_rate') + ' ' + pRateTxt
+                      : t('fleet.series_per_thread') + ' ' + perTxt)),
         srcRate + 'total, per_thread'].join('\n');
-      /* Unter 820 px sind die zwei Rate-Spalten ausgeblendet (#237) — sechs Spuren
-         passen, acht nicht. Ein Tooltip ist dort aber keine Auskunft: man muss auf
-         eine Stelle tippen, die keinen eigenen Tip hat, und die versteckten Zellen
-         sind mit `display:none` gar nicht mehr zu treffen (am Telefon gemessen,
-         08.12.2026: 24 von 24 Raten-Zellen unsichtbar, der Zeilen-Tip nur über die
-         Knoten-Zelle erreichbar). Die zwei Zahlen bekommen deshalb eine eigene
-         Zeile unter der Modellzeile: im DOM immer vorhanden, bei breitem Fenster
-         `display:none`, wo die Spalten stehen. */
+      /* Below 820 px the two rate columns are hidden (#237) — six tracks
+         fit, eight do not. A tooltip there is no answer, though: you have to tap
+         a spot that has no own tip, and the hidden cells
+         cannot be hit at all with `display:none` (measured on the phone,
+         08.12.2026: 24 of 24 rate cells invisible, the row tip reachable only via the
+         node cell). The two numbers therefore get an own
+         row under the model row: always present in the DOM, hidden with `display:none`
+         on a wide window, where the columns stand. */
       const rateLine = rateWhy || (t('fleet.series_total') + ' ' + rateTxt +
-        ' tok/s · ' + t('fleet.series_per_thread') + ' ' + perTxt);
+        ' tok/s · ' + (withPeriod
+          ? t('load.th_rate') + ' ' + pRateTxt
+          : t('fleet.series_per_thread') + ' ' + perTxt));
       return `
         <div class="dist-row tip" data-tip="${esc(rowTip)}">
           <span class="dist-host" title="${esc(x.host)}">${esc(x.host)}</span>
           ${track}
-          <span class="dval num tip drate ctx" data-tip="${esc(rateTip)}">${rateTxt}</span>
-          <span class="dval num tip drate ctx" data-tip="${esc(perTip)}">${perTxt}</span>
+          <span class="dval num tip drate ctx${withPeriod ? ' now both' : ''}" data-tip="${esc(rateTip)}">${rateTxt}</span>
+          ${withPeriod
+            ? `<span class="dval num tip dper ctx" data-tip="${esc(periodRateSrc)}">${pRateTxt}</span>`
+            : `<span class="dval num tip drate ctx" data-tip="${esc(perTip)}">${perTxt}</span>`}
           <span class="dval num tip dreq ctx" data-tip="${esc(reqTip)}">${nf(reqs)}</span>
-          <span class="dc-band" aria-hidden="true"></span>
           <span class="dc-group">
-            <span class="dval bal">${T('share_t', pct(tShare), true)}</span>
-            <span class="dval bal">${actual}</span>
-            <span class="dval bal">${delta}</span>
+            <span class="dval bal now l">${T('share_t', pct(tShare), true)}</span>
+            <span class="dval bal now">${actual}</span>
+            <span class="dval bal now r">${delta}</span>
           </span>
           <span class="drate-line">${esc(rateLine)}</span>
         </div>`;
     }).join('');
 
-    const reqLine = m.hosts.map(x => {
-      const n = ((s.by_host || {})[x.host] || {}).requests;
-      const all = s.requests_total;
-      return esc(x.host) + ' ' + nf(n) + ' (' + nf(all ? n / all * 100 : 0, 1) + ' %)';
-    }).join(' · ');
-
     const note = distNote(key, workTotal, wantWork);
-    return `
+    /* #343: "hide models without traffic" folds a block when it has no request
+       in the period, no bound thread anywhere and is not loading. A model that
+       holds a slot is never folded; the fleet block is never folded either. */
+    const loading = (m.hosts || []).some(x => x.loading === true);
+    const idle = withPeriod && threadsHere === 0 && !loading &&
+      periodReqsOf(m) === 0;
+    const html = `
       <div class="dist-block" data-key="${esc(m.id)}">
         <div class="dist-head">
           <span class="dist-name" title="${esc(m.id)}">${esc(m.id)}</span>
@@ -3553,19 +3686,19 @@ function renderDist(h, s, c) {
           <span class="dc"><b>${esc(t(key === 'requests' ? 'dist.th_share_requests'
                                             : key === 'work' ? 'dist.th_share_work'
                                                              : 'dist.th_share'))}</b><span class="key">${esc(t('dist.th_share_sub'))}</span></span>
-          <span class="dc num tip drate ctx" data-tip="${esc(t('dist.th_rate_sub') + '  ' + t('common.source') + ': /healthz → hosts[].series[].total')}"><b>${esc(t('dist.th_rate'))}</b><span class="key">${esc(t('dist.th_rate_now'))}</span></span>
-          <span class="dc num drate ctx"><b>${esc(t('fleet.series_per_thread'))}</b><span class="key">÷ n</span></span>
-          <span class="dc num tip ctx" data-tip="${esc(reqTip)}"><b>${esc(t('dist.th_req'))}</b><span class="key">${esc(t('dist.th_req_sub', {n: nf(win)}))}</span></span>
-          <span class="dc-band" aria-hidden="true"></span>
+          <span class="dc num tip drate ctx${withPeriod ? ' now both' : ''}" data-tip="${esc(t('dist.th_rate_sub') + '  ' + t('common.source') + ': /healthz → hosts[].series[].total')}"><b class="unit">${esc(t('dist.th_rate'))}</b><span class="key">${esc(t('dist.th_rate_now'))}</span></span>
+          ${withPeriod
+            ? `<span class="dc num tip dper ctx" data-tip="${esc(tipText('dist_rate_period'))}"><b class="unit">${esc(t('load.th_rate'))}</b><span class="key">÷ n · ${esc(periodLabel)}</span></span>`
+            : `<span class="dc num drate ctx"><b>${esc(t('fleet.series_per_thread'))}</b><span class="key">÷ n</span></span>`}
+          <span class="dc num tip dreq ctx" data-tip="${esc(reqTip)}"><b>${esc(t('dist.th_req'))}</b><span class="key">${esc(withPeriod ? periodLabel : t('dist.th_req_sub', {n: nf(win)}))}</span></span>
           <span class="dc-group">
-            <span class="dc num bal"><b>${esc(t('dist.th_target'))}</b><span class="key">${esc(targetLabel)}</span></span>
-            <span class="dc num bal"><b>${esc(actualHead(key))}</b><span class="key">%</span></span>
-            <span class="dc num bal"><b>${esc(t('dist.th_delta'))}</b><span class="key">${esc(t('dist.th_delta_sub'))}</span></span>
+            <span class="dc num bal now l"><b>${esc(t('dist.th_target'))}</b><span class="key">${esc(targetLabel)}</span></span>
+            <span class="dc num bal now"><b>${esc(actualHead(key))}</b><span class="key">%</span></span>
+            <span class="dc num bal now r"><b>${esc(t('dist.th_delta'))}</b><span class="key">${esc(t('dist.th_delta_sub'))}</span></span>
           </span>
         </div>
         ${rows}
-        <div class="dist-note tip" data-tip="${esc(t('dist.requests_tip') + '  ' + t('common.source') + ': /stats → by_host[].requests')}">
-          ${esc(t('dist.requests_since', {list: reqLine}))}<br>
+        <div class="dist-note tip" data-tip="${esc(reqTip)}">
           ${key === 'slots'
             ? (threadsHere === 0
                 ? t('dist.note_noslot')
@@ -3575,30 +3708,96 @@ function renderDist(h, s, c) {
             : esc(t(note.id, note.vars))}
         </div>
       </div>`;
-  }).join('');
+    return {id: m.id, idle: idle, html: html};
+  });
+
+  /* #343: the filter is off by default (#107: a resident model called rarely
+     would blink out). On, the idle blocks fold into one line at the bottom of
+     `#dist`; clicking the line expands them for this view (not persisted) and
+     the line stays above them. */
+  const hideIdle = withPeriod && distHideIdle;
+  const shown = hideIdle ? modelBlocks.filter(b => !b.idle) : modelBlocks;
+  const folded = hideIdle ? modelBlocks.filter(b => b.idle) : [];
+  const foldedHtml = folded.map(b => b.html).join('');
+  const idleLine = folded.length
+    ? '<button type="button" class="btn dist-idle-line" onclick="distShowIdle()" aria-expanded="' +
+      (distIdleOpen ? 'true' : 'false') + '">' +
+      esc(t('dist.idle_line', {n: nf(folded.length)})) + '</button>'
+    : '';
+  return fleetBlock + shown.map(b => b.html).join('') + idleLine +
+    (distIdleOpen ? foldedHtml : '');
 }
 
-/* ── 4 Thread-Registry (issue #73: ein eigener Tab) ───────────────────────── */
-/* Die Restzeit eines Threads (#34): `idle_seconds` wurde zum Zeitpunkt des
-   Abrufs gemessen, also endet die Bindung bei
-   `fetch_time + ttl_seconds − idle_seconds`. `fetch_time` ist die `server_time`
-   dieses Payloads — dieselbe Uhr, gegen die die Seite zählt. */
-/* Der letzte Griff auf einen Thread, der nicht durchging (#35): der Grund steht
-   als Zeile im Block selbst. Der Block hat kein eigenes Panel wie Betrieb oder
-   Richtlinien, und eine stille Absage wäre von einem Klick ohne Wirkung nicht zu
-   unterscheiden. */
+/* ── The period bar at the head of §2 (issue #343) ──────────────────────────
+   The selector governs §2 and 2.1, so it sits in the shared wrapper above both
+   (see `ripple/dashboard.py`) and sticks from §2 until the end of 2.1. The
+   toggle "hide models without traffic" belongs to §2's block and lives in the
+   same bar; its state is a view, not a server fact — `localStorage`, off by
+   default because a resident model called rarely would blink out (#107). */
+const DIST_HIDE_IDLE_KEY = 'ripple_dist_hide_idle';
+let distHideIdle = (() => {
+  try { return localStorage.getItem(DIST_HIDE_IDLE_KEY) === '1'; } catch (e) { return false; }
+})();
+let distIdleOpen = false;   // expanded folded blocks, ephemeral for this view
+
+function renderPeriodBar(h) {
+  const ld = (h && h.load) || {};
+  const period = LOAD_PERIODS.filter(p => p.token === ld.period)[0] || null;
+  if (!period) return '';
+  return '<div class="period-row">' +
+    '<span class="load-tools" role="group" aria-label="' + esc(t('load.period')) +
+    '" data-tip="' + esc(tipText('load_period')) + '">' +
+    '<span class="tip period-label">' + esc(t('load.period')) + '</span>' +
+    LOAD_PERIODS.map(p =>
+      '<button class="btn load-toggle" type="button" data-period="' + p.token +
+      '" aria-pressed="' + (p.token === period.token ? 'true' : 'false') +
+      '" onclick="loadSetPeriod(\'' + p.token + '\')">' + esc(t(p.id)) +
+      '</button>').join('') +
+    '</span>' +
+    '<button class="btn load-toggle dist-hide-idle" type="button" aria-pressed="' +
+    (distHideIdle ? 'true' : 'false') + '" onclick="distToggleHideIdle()" title="' +
+    esc(t('tip.dist_hide_idle')) + '">' + esc(t('dist.hide_idle')) + '</button>' +
+    '</div>';
+}
+
+const repaintDist = () => {
+  if (!last) return;
+  apply('dist', renderDist(last.h, last.s, last.c));
+  apply('periodBar', renderPeriodBar(last.h));
+};
+
+function distToggleHideIdle() {
+  distHideIdle = !distHideIdle;
+  distIdleOpen = false;
+  try { localStorage.setItem(DIST_HIDE_IDLE_KEY, distHideIdle ? '1' : '0'); } catch (e) { /* privater Modus */ }
+  repaintDist();
+}
+
+/* The line under the blocks: clicking expands the folded blocks for this view;
+   the line stays and the blocks appear below it. */
+function distShowIdle() { distIdleOpen = true; repaintDist(); }
+
+/* ── 4 Thread registry (issue #73: an own tab) ───────────────────────────── */
+/* The remaining time of a thread (#34): `idle_seconds` was measured at the time of
+   the fetch, so the binding ends at
+   `fetch_time + ttl_seconds − idle_seconds`. `fetch_time` is the `server_time`
+   of this payload — the same clock the page counts against. */
+/* The last action on a thread that did not go through (#35): the reason stands
+   as a line in the block itself. The block has no own panel like operations or
+   policy, and a silent refusal would not be distinguishable from a click
+   without effect. */
 let threadError = '';
 
-/* Der Quellen-Chip nennt die Herkunft, nicht das Alter (#103). `source` wird
-   einmal bei der Geburt des Threads geschrieben und nie wieder: ein Thread, der
-   ohne Affinity-Header ankommt, steht für immer als `new` im Register — auch
-   nach 62 Turns, wenn an ihm nichts mehr neu ist. Das Log liest dieselbe
-   Tatsache aus dem Schlüssel (`_thread_source()` in proxy.py: kein `sid:`-
-   Präfix = `fp`) und ist damit die ehrlichere der beiden Sprachen. Deshalb
-   benennt `new` hier nur die Geburt, und nur solange sie eine ist: ab dem
-   zweiten Turn zeigt der Chip `fp`. Die übrigen Werte (`header`,
-   `fingerprint`, `prefix_match`) sind keine Altersangabe und bleiben, wie sie
-   sind — die volle Angleichung an das Log ist nicht Teil von #103. */
+/* The source chip names the origin, not the age (#103). `source` is
+   written once at the birth of the thread and never again: a thread that
+   arrives without an affinity header stands forever as `new` in the registry — even
+   after 62 turns, when nothing about it is new any more. The log reads the same
+   fact from the key (`_thread_source()` in proxy.py: no `sid:`
+   prefix = `fp`) and is thus the more honest of the two languages. Therefore
+   `new` here names only the birth, and only as long as it is one: from the
+   second turn on the chip shows `fp`. The remaining values (`header`,
+   `fingerprint`, `prefix_match`) are no age indication and stay as they
+   are — the full alignment with the log is not part of #103. */
 function threadSource(source, turns) {
   return source === 'new' && Number(turns) > 1 ? 'fp' : source;
 }
@@ -3631,30 +3830,39 @@ function renderThreads(h) {
   const reg = (h.threads || {}).registry || [];
   const fetched = typeof h.server_time === 'number' ? h.server_time : pageNow();
   const keyed = !!adminKey();
-  /* Der Streifen einer Thread-Zeile ist der des Knotens aus `threads[].host`
-     (#89): die Zeile nennt den Namen weiter im Text, der Streifen macht nur das
-     Scannen schneller. Ein Knoten, der nicht mehr in `hosts[]` steht (gerade
-     entfernt), behält seinen Streifen über den Namen. */
+  /* The strip of a thread row is that of the node from `threads[].host`
+     (#89): the row still names the name in the text, the strip only makes
+     scanning faster. A node no longer in `hosts[]` (just
+     removed) keeps its strip via the name. */
   const byName = hostsByName(h);
   const notice = threadError ? '<div class="maint-why">' + esc(threadError) + '</div>' : '';
   const rows = reg.length
     ? reg.map(th => {
       const at = fetched + Number(th.ttl_seconds) - Number(th.idle_seconds);
       const text = deadlineText('thread', at - pageNow());
-      /* Die TTL selbst steht im Tooltip: die Zeile zählt herunter, sie
-         wiederholt die feste Zahl nicht. */
+      /* The TTL itself stands in the tooltip: the row counts down, it
+         does not repeat the fixed number. */
       const tip = tipBody(['th_remaining', 'th_ttl']) + '\n' +
         t('threads.ttl', {n: nf(th.ttl_seconds)});
-      /* Der Löschknopf (#35): ohne Schlüssel aus und mit dem Grund im `title`,
-         mit einem laufenden Request aus und mit `threads.delete_active` — ein
-         Griff, der den Slot unter einer laufenden Anfrage wegzieht, ist genau
-         das, was die Reservierung verhindert. Der Knopf steht *neben* der
-         Frist, nicht darin: der 1-s-Takt schreibt nur den Text des
-         `data-deadline`-Elements und muss dessen Knoten behalten (#34). */
-      /* Der Zustand steht im Markup, nicht in einem Handler (#69): der 2-s-Patch
-         ersetzt den ganzen Knoten, ein nachträglich gesetztes Attribut wäre beim
-         nächsten Tick wieder weg. `data-busy` fehlt bei einem ruhenden Thread —
-         ein Attribut mit `false` wäre eine zweite Wahrheit. */
+      /* The context size (#347): `prompt_tokens` is the value with which the
+         migration decision prices the prefill (`last_prompt_tokens / pp_tps`)
+         — an estimate of the *whole* request (chars/4), not the node’s
+         number. The tip names it in full and, if the node reported one,
+         that one too (`usage.last.prompt_tokens`). */
+      const ctxTip = tipText('th_ctx') + '\n' +
+        t('threads.ctx_tip', {n: nf(th.prompt_tokens)}) +
+        ((th.usage && th.usage.last && Number(th.usage.last.prompt_tokens) > 0)
+          ? '\n' + t('threads.ctx_reported', {n: nf(th.usage.last.prompt_tokens)}) : '');
+      /* The delete button (#35): off without a key and with the reason in the `title`,
+         off with a running request and with `threads.delete_active` — a
+         action that pulls the slot out from under a running request is exactly
+         what the reservation prevents. The button stands *beside* the
+         deadline, not inside it: the 1 s tick writes only the text of the
+         `data-deadline` element and must keep its node (#34). */
+      /* The state stands in the markup, not in a handler (#69): the 2 s patch
+         replaces the whole node, an attribute set afterwards would be gone on the
+         next tick. `data-busy` is missing on an idle thread —
+         an attribute with `false` would be a second truth. */
       const busy = Number(th.active || 0) > 0;
       /* The silence (#93): a thread past the threshold gets the word, not just
          the absence of `data-busy` — `active: 0` also describes a thread that
@@ -3680,6 +3888,7 @@ function renderThreads(h) {
         <div class="th-meta">
           <span>${esc(th.host)}</span>
           <span>${T('th_turns', esc(t('threads.turns', {n: nf(th.turns)})))}</span>
+          <span class="tip" data-tip="${esc(ctxTip)}">${esc(t('threads.ctx', {n: fmtTok(th.prompt_tokens)}))}</span>
           <span>${busy ? T('th_idle', esc(t('threads.busy')))
                        : T('th_idle', esc(t('threads.idle', {t: ageText(Number(th.idle_seconds))})))}</span>
           ${silent ? '<span class="chip th-silent tip" data-tip="' +
@@ -3693,10 +3902,10 @@ function renderThreads(h) {
   return notice + rows;
 }
 
-/* Ein Thread hält den Slot seines Knotens bis zum TTL (1800 s) — der Knopf
-   beendet das vorher (#35). Eine Rückfrage, ein Aufruf über `adminApi()`, danach
-   derselbe Tick wie nach jeder anderen Admin-Aktion; ein Abbruch der Rückfrage
-   schickt nichts. Der Schlüssel im Pfad ist das `label`, das die Seite zeigt. */
+/* A thread holds its node’s slot until the TTL (1800 s) — the button
+   ends that earlier (#35). A confirmation, a call via `adminApi()`, then
+   the same tick as after every other admin action; cancelling the confirmation
+   sends nothing. The key in the path is the `label` the page shows. */
 async function threadDelete(btn) {
   const key = btn && btn.getAttribute ? btn.getAttribute('data-key') : '';
   if (!key) return;
@@ -3714,50 +3923,50 @@ async function threadDelete(btn) {
 
 const repaintThreads = () => { if (last) apply('threads', renderThreads(last.h)); };
 
-/* ── 2.1 Last (Knoten, API, Modelle) (#33, #208, #240) ───────────────────── */
-/* Was die Knoten getan haben, seit RIPPLE läuft — nicht was RIPPLE ihnen
-   geschickt hat. Drei kompakte Tabellen untereinander, und die Sektion heißt
-   seit #240 nach allen drei:
+/* ── 2.1 Load (nodes, API, models) (#33, #208, #240) ─────────────────────── */
+/* What the nodes did since RIPPLE runs — not what RIPPLE sent them.
+   Three compact tables stacked, and the section is named
+   after all three since #240:
 
-   (a) Zeit: fünf *exklusive* Zustände je Knoten. Jeder Probe-Takt (10 s) wird
-       genau einem zugeordnet, also addieren sie sich auf das abgetastete
-       Fenster — die zweite Zeile jeder Zelle ist der Anteil daran. `loading`
-       ist ein eigener Zustand: ein 453-GB-Kaltstart dauert zwei Minuten und ist
-       weder Leerlauf noch Decode.
-   (b) Arbeit: Anfragen, Prefill- und Decode-Sekunden aus dem `usage`, das oMLX
-       selbst misst, daneben `client` — RIPPLEs eigene Uhr von der Auslieferung
-       bis zum letzten Byte. Die beiden stehen nebeneinander und nicht
-       untereinander, weil sie verschiedene Dinge messen: was der Client gewartet
-       hat, ist nicht die Zeit, die der Knoten gearbeitet hat.
-   (c) Je Aufrufer (#208) und je Modell (#240): dieselben Zähler über dieselbe
-       Antwort, nur anders geschnitten — jede Antwort hat einen Autor und ein
-       Modell. Kein Balken in beiden: die Zeit ist eine des Knotens.
+   (a) Time: five *exclusive* states per node. Every probe tick (10 s) is
+       assigned to exactly one, so they add up to the sampled window —
+       the second line of each cell is the share of it. `loading` is
+       its own state: a 453 GB cold start takes two minutes and is
+       neither idle nor decode.
+   (b) Work: requests, prefill and decode seconds from the `usage` oMLX
+       measures itself, beside it `client` — RIPPLE’s own clock from dispatch
+       to the last byte. The two stand side by side and not stacked, because
+       they measure different things: what the client waited for is not
+       the time the node worked.
+   (c) Per caller (#208) and per model (#240): the same counters over the same
+       answer, only cut differently — every answer has an author and a
+       model. No bar in either: the time is the node’s.
 
-   Darunter die eigene Zählung der Knoten (SQLite) als Gegenprobe — für die
-   zwei Zeiträume, die der Knoten auch beantworten kann (#268): die Lücke zur
-   RIPPLE-Zählung ist der Verkehr, der an RIPPLE vorbei ging. Und die eine
-   Aktion des Blocks — zurücksetzen — hinter dem
-   Admin-Schlüssel, wie jeder andere Schreibgriff der Seite. */
-/* Der eine Schreibgriff des Blocks: `loadBusy` hält den zweiten Klick ab,
-   `loadError` ist die letzte Absage (Schlüssel fehlt oder der Endpunkt sagt nein). */
+   Below it the nodes’ own count (SQLite) as a cross-check — for the
+   two periods the node can also answer (#268): the gap to the
+   RIPPLE count is the traffic that passed RIPPLE by. And the one
+   action of the block — reset — behind the admin key, like every
+   other write action of the page. */
+/* The one write action of the block: `loadBusy` holds off the second click,
+   `loadError` is the last refusal (key missing or the endpoint says no). */
 let loadBusy = false;
 let loadError = '';
-/* Der eine Lesegriff des Blocks (#39): mit ausgeblendetem Leerlauf rechnen die
-   Anteile nur noch über die Zeit unter Last — Fenster minus Leerlauf. Reine
-   Ansichtssache, kein Serverzustand: der Umschalter zeichnet den Block neu. */
+/* The one read action of the block (#39): with idle hidden, the
+   shares compute only over the time under load — window minus idle. Pure
+   view matter, no server state: the toggle redraws the block. */
 let loadHideIdle = false;
 
-/* Der Zeitraum des Blocks (#259): eine Wahl für alle drei Tabellen. Bis dahin
-   antworteten die zwei Ledger-Tabellen für „seit dem letzten Reset" und die
-   Modelltabelle für die 900-s-Serie — zwei Zeiträume in einem Block, und der
-   Tooltip behauptete, es sei derselbe. Die Wahl liegt in `localStorage`, weil
-   sie eine Ansicht ist und keinen Serverzustand beschreibt; der Server bekommt
-   sie als `?period=` und antwortet mit dem Zeitraum, den er angewandt hat
-   (`load.period`) — daran hängt auch, ob die Seite den Umschalter überhaupt
-   zeichnet: ein Server ohne die Angabe bekommt den Block von vorher.
-   Die ids stehen als Literale in der Tabelle, nicht zusammengesetzt: der
-   Katalog-Test liest Literale im Skript, und ein zusammengebauter id wäre für
-   ihn unsichtbar. */
+/* The period of the block (#259): one choice for all three tables. Until then
+   the two ledger tables answered for "since the last reset" and the
+   model table for the 900 s series — two periods in one block, and the
+   tooltip claimed it was the same. The choice sits in `localStorage`, because
+   it is a view and describes no server state; the server gets
+   it as `?period=` and answers with the period it applied
+   (`load.period`) — on that also hangs whether the page draws the toggle at all:
+   a server without the field gets the block from before.
+   The ids stand as literals in the table, not assembled: the
+   catalog test reads literals in the script, and an assembled id would be invisible to
+   it. */
 const LOAD_PERIODS = [
   {token: '15m', id: 'load.period_15m'},
   {token: '24h', id: 'load.period_24h'},
@@ -3767,9 +3976,9 @@ const LOAD_PERIODS = [
 ];
 const LOAD_PERIOD_KEY = 'ripple_load_period';
 const loadPeriodTokens = () => LOAD_PERIODS.map(p => p.token);
-/* Ein unbekannter Wert im Speicher (oder ein privater Modus, in dem es kein
-   `localStorage` gibt) fällt auf `reset` zurück — der Zeitraum, den die Seite
-   vor #259 immer zeigte. */
+/* An unknown value in storage (or a private mode in which there is no
+   `localStorage`) falls back to `reset` — the period the page
+   always showed before #259. */
 function storedLoadPeriod() {
   try {
     const v = localStorage.getItem(LOAD_PERIOD_KEY);
@@ -3778,9 +3987,9 @@ function storedLoadPeriod() {
 }
 let loadPeriod = storedLoadPeriod() || 'reset';
 
-/* Anzeigereihenfolge (#44): `mixed` steht zwischen den beiden Zustaenden, die es
-   verbindet. Am Ende gelesen war es ein Rest am rechten Rand; zwischen Prefill
-   und Decode liest der Balken als eine Bewegung — nichts, laden, prefill,
+/* Display order (#44): `mixed` stands between the two states it
+   connects. Read at the end it was a remainder at the right edge; between prefill
+   and decode the bar reads as one movement — nothing, loading, prefill,
    prefill+decode, decode. */
 const LOAD_STATES = [
   {id: 'load.idle', field: 'idle', tip: 'load_idle'},
@@ -3789,45 +3998,45 @@ const LOAD_STATES = [
   {id: 'load.mixed', field: 'mixed', tip: 'load_mixed'},
   {id: 'load.decode', field: 'decode', tip: 'load_decode'},
 ];
-/* Die Arbeitsspalten: Katalog-id der Überschrift, Feld im Payload, Tooltip-id
-   und ob die Zahl eine Sekunden- oder eine Stückzahl ist. */
-/* Die Arbeitstabelle trägt nur, was der Balken nicht sagt: wie viele Anfragen,
-   und wie viele Tokens sie bewegt haben — in Millionen, weil sechsstellige
-   Zahlen in einer Spalte niemand liest. Die Sekunden von Prefill und Decode
-   stehen im Balken als Anteil und im Tooltip als Dauer; als eigene Spalten
-   wären sie eine zweite Skala neben der ersten (#38). */
+/* The work columns: catalog id of the heading, field in the payload, tooltip id
+   and whether the number is a seconds or a count value. */
+/* The work table carries only what the bar does not say: how many requests,
+   and how many tokens they moved — in millions, because nobody reads six-digit
+   numbers in a column. The seconds of prefill and decode
+   stand in the bar as a share and in the tooltip as a duration; as own columns
+   they would be a second scale next to the first (#38). */
 const LOAD_WORK = [
   {id: 'load.requests', field: 'requests', tip: 'load_requests', unit: 'n'},
   {id: 'load.prompt_tokens', field: 'prompt_tokens', tip: 'load_prompt_tokens', unit: 'mtok'},
   {id: 'load.completion_tokens', field: 'completion_tokens',
    tip: 'load_completion_tokens', unit: 'mtok'},
 ];
-/* Die Einheit unter dem Kürzel (#37): Symbole, keine Wörter — dieselbe Regel wie
-   bei `h`/`min`/`s` in `loadDur`. Eine Stückzahl trägt keine. */
+/* The unit under the abbreviation (#37): symbols, not words — the same rule as
+   for `h`/`min`/`s` in `loadDur`. A count value carries none. */
 const LOAD_UNIT = {n: '', s: 's', mtok: 'Mtok'};
 
-/* Die vierte Tabelle des Blocks (#265): die eigenen Zähler der Flotte, ein Feld
-   je Spalte aus `load.fleet`. Acht Stückzahlen, also keine Einheit unter der
-   Überschrift; jede trägt ihren Tip, weil `503` und `507` allein nichts
-   erklären und `Rebind` zwei Ereignisse in einer Zahl ist.
-   Die Reihenfolge ist die der Frage, nicht die des Payloads: erst was die
-   Flotte beantwortet hat (requests, errors), dann was sie selbst abgelehnt hat
-   (503, 507), dann was ihr Thread-Cache getan hat (Treffer, neu, verdrängt,
-   umgehängt).
+/* The fourth table of the block (#265): the fleet’s own counters, one field
+   per column from `load.fleet`. Eight counts, so no unit under the
+   heading; each carries its tip, because `503` and `507` alone explain
+   nothing and `Rebind` is two events in one number.
+   The order is that of the question, not that of the payload: first what the
+   fleet answered (requests, errors), then what it refused itself
+   (503, 507), then what its thread cache did (hits, new, evicted,
+   rebound).
 
-   Die beiden 5xx-Kacheln heißen seit #271 `of which 503` / `of which 507`:
-   der Proxy zählt jede Antwort >= 400 in `errors`, die beiden Absagen sind
-   also ein **Teil** davon und keine zweite Summe daneben. Drei Kacheln
-   nebeneinander lesen sich sonst wie eine Addition; das Label sagt es, und
-   `tip.fleet_errors` sagt es noch einmal.
+   The two 5xx tiles are called `of which 503` / `of which 507` since #271:
+   the proxy counts every answer >= 400 in `errors`, the two refusals are
+   thus a **part** of it and no second sum beside it. Three tiles
+   side by side otherwise read like an addition; the label says it, and
+   `tip.fleet_errors` says it once more.
 
-   Fünf der acht Beschriftungen behalten ihre `kpi.`-Id aus dem Streifen: es
-   sind dieselben Wörter, und sie stehen in allen sechzehn Katalogen übersetzt
-   da (`Thread-Treffer`, `Nová vlákna`). Eine Umbenennung auf `load.fleet_*`
-   hiesse, fünf Wörter in vierzehn Sprachen neu zu übersetzen, damit kein Leser
-   etwas anderes sieht — und die Glossar-Köpfe hängen an genau diesen Ids
-   (`tests/test_glossary.py`, `HEAD_IDS`). Die Bedeutung trägt der Tip, nicht
-   die Id. */
+   Five of the eight labels keep their `kpi.` id from the strip: they
+   are the same words, and they stand translated in all sixteen catalogs
+   (`Thread-Treffer`, `Nová vlákna`). A renaming to `load.fleet_*`
+   would mean retranslating five words in fourteen languages so no reader
+   sees something else — and the glossary headings hang on exactly these ids
+   (`tests/test_glossary.py`, `HEAD_IDS`). The meaning is carried by the tip, not
+   the id. */
 const FLEET_COLS = [
   {id: 'kpi.requests', field: 'requests', tip: 'fleet_requests'},
   {id: 'kpi.errors', field: 'errors', tip: 'fleet_errors'},
@@ -3839,21 +4048,21 @@ const FLEET_COLS = [
   {id: 'kpi.rebind', field: 'threads_rebind', tip: 'k_rebind'},
 ];
 
-/* Ein Wert der Arbeitstabelle in seiner Einheit. `Mtok` teilt durch 1e6 und
-   schreibt zwei Stellen — 522 105 Tokens sind 0,52 Mtok, nicht 522.105. */
+/* A value of the work table in its unit. `Mtok` divides by 1e6 and
+   writes two places — 522 105 tokens are 0,52 Mtok, not 522.105. */
 const loadValue = (value, unit) => {
   const n = Number(value || 0);
   if (unit === 'mtok') {
     if (n === 0) return nf(0, 0);
-    /* Eine frische Zählung liegt unter 0,005 Mtok; „0,00" wäre dann nicht falsch,
-       aber unlesbar — also die Schranke nennen, statt eine Null zu behaupten. */
+    /* A fresh count lies below 0,005 Mtok; "0,00" would then not be wrong,
+       but unreadable — so name the bound, instead of claiming a zero. */
     return n / 1e6 < 0.005 ? '<' + nf(0.01, 2) : nf(n / 1e6, 2);
   }
   return nf(n, 0);
 };
 
-/* Dauer in der Einheit, die die Zahl lesbar hält. Die Einheiten sind Symbole
-   (`h`, `min`, `s`) wie `ms` im Entscheidungsstrom — sie werden nicht übersetzt. */
+/* Duration in the unit that keeps the number readable. The units are symbols
+   (`h`, `min`, `s`) like `ms` in the decision stream — they are not translated. */
 const loadDur = v => {
   if (v === null || v === undefined || Number.isNaN(Number(v))) return '—';
   const s = Number(v);
@@ -3862,10 +4071,10 @@ const loadDur = v => {
   return nf(s, 0) + ' s';
 };
 
-/* Dieselbe Dauer für die Spanne des Blocks (#259): über zwei Tagen in Tagen —
-   `168.0 h` für eine Woche ist eine Zahl, die niemand in Tagen liest —, und
-   ganze Stunden ohne Nachkommastelle (`24 h`, nicht `24.0 h`). `d` ist wie
-   `h`/`min`/`s` ein Symbol und wird nicht übersetzt. */
+/* The same duration for the block’s span (#259): above two days in days —
+   `168.0 h` for a week is a number nobody reads in days —, and
+   whole hours without a decimal (`24 h`, not `24.0 h`). `d` is, like
+   `h`/`min`/`s`, a symbol and is not translated. */
 const loadSpanDur = v => {
   if (v === null || v === undefined || Number.isNaN(Number(v))) return '—';
   const s = Number(v);
@@ -3875,8 +4084,8 @@ const loadSpanDur = v => {
   return nf(s, 0) + ' s';
 };
 
-/* Wann das Fenster begann: Uhrzeit, und der Tag nur wenn er nicht heute ist —
-   ein Reset von gestern soll nicht wie einer von vor zehn Minuten aussehen. */
+/* When the window began: time, and the day only when it is not today —
+   a reset from yesterday should not look like one from ten minutes ago. */
 const loadWhen = ts => {
   const d = new Date(Number(ts) * 1000);
   const hhmm = String(d.getHours()).padStart(2, '0') + ':' +
@@ -3892,22 +4101,28 @@ const loadWhen = ts => {
 const loadShare = (part, whole) =>
   (whole > 0 ? nf(Number(part || 0) / whole * 100, 1) + ' %' : '—');
 
-/* Der Balken ist die Anzeige, nicht die Zahlenreihe (#38): fünf Zustände als ein
-   waagerechter Balken je Knoten, Breite = Anteil am abgetasteten Fenster. Ein
-   Zustand mit 0 s bekommt kein Segment — ein 0-%-Strich sähe nach Messung aus.
-   Jedes Segment trägt Dauer und Prozentzahl im Tooltip; beides ist aus derselben
-   Zahl gerechnet wie der Balken selbst. */
-/* Das Rechenfenster einer Zeile: das abgetastete Fenster, oder — wenn der
-   Leerlauf ausgeblendet ist — nur die Zeit unter Last (#39). */
+/* The bar is the display, not the number series (#38): five states as one
+   horizontal bar per node, width = share of the sampled window. A
+   state with 0 s gets no segment — a 0 % dash would look like a measurement.
+   Every segment carries duration and percentage in the tooltip; both are computed from the same
+   number as the bar itself. */
+/* The states the bar shows: all, or without idle. */
+const loadStates = () => (loadHideIdle ? LOAD_STATES.filter(c => c.field !== 'idle')
+                                       : LOAD_STATES);
+
+/* The computation window of a row: the sampled window, or — when idle
+   is hidden — the sum of the states shown (#344). Before,
+   it was `sampled − idle`; the five states did not cover `sampled_seconds`
+   exactly (lost ticks), so the bars with idle hidden added up to
+   99,62 % (24 h alpha), 98,93 % (24 h beta),
+   99,46 / 97,54 % (7 d), 99,74 / 98,68 % (30 d) and at 15 min with a 0 s gap
+   to 100 %. With idle everything stays as before: the denominator is
+   `sampled_seconds`, the sum of the five states thus 99,9 % instead of 100 %. */
 const loadWindow = row => {
   const sampled = Number(row.sampled_seconds || 0);
   if (!loadHideIdle) return sampled;
-  return Math.max(0, sampled - Number(row.idle || 0));
+  return loadStates().reduce((acc, col) => acc + Number(row[col.field] || 0), 0);
 };
-
-/* Die Zustände, die der Balken zeigt: alle, oder ohne Leerlauf. */
-const loadStates = () => (loadHideIdle ? LOAD_STATES.filter(c => c.field !== 'idle')
-                                       : LOAD_STATES);
 
 const loadBar = row => {
   const window = loadWindow(row);
@@ -3916,10 +4131,10 @@ const loadBar = row => {
     const value = Number(row[col.field] || 0);
     if (!(value > 0)) return '';
     const pct = value / window * 100;
-    /* `toFixed` für die Breite: `nf()` schreibt im Deutschen ein Komma, und ein
-       Komma in `style="width:…%"` ist keine Länge. */
-    /* Die Werte dieser Zeile über der Quelle: `tipText` erklärt das Segment und
-       nennt die Quelle, die zweite Zeile nennt Dauer und Anteil. */
+    /* `toFixed` for the width: `nf()` writes a comma in German, and a
+       comma in `style="width:…%"` is no length. */
+    /* The values of this row above the source: `tipText` explains the segment and
+       names the source, the second line names duration and share. */
     return '<span class="seg seg-' + col.field + '" style="width:' + pct.toFixed(3) + '%"' +
       ' data-tip="' + esc(tipText('load_seg') + '\n' +
         t('load.seg_tip', {state: t(col.id), t: loadDur(value), pct: nf(pct, 1)})) +
@@ -3928,15 +4143,15 @@ const loadBar = row => {
   return '<span class="loadbar">' + segs + '</span>';
 };
 
-/* Die führende Zahl neben dem Balken: welcher Zustand die Zeile beherrscht. Ohne
-   sie müsste man für jede Zeile über den Balken fahren, um zu wissen, was er
-   sagt — und bei einem Balken, der zu 100 % aus einem Zustand besteht, ist das
-   die einzige Information, die es gibt. */
+/* The leading number beside the bar: which state dominates the row. Without
+   it you would have to hover the bar for every row to know what it
+   says — and for a bar that is 100 % one state, that is
+   the only information there is. */
 const loadLead = row => {
   const window = loadWindow(row);
-  /* Unter Last und trotzdem nichts zu verteilen: der Knoten war im ganzen
-     Fenster leer. Ein leerer Balken ohne Wort wäre von „keine Daten" nicht zu
-     unterscheiden, also sagt die Zeile es. */
+  /* Under load and still nothing to distribute: the node was empty in the whole
+     window. An empty bar without a word would not be distinguishable from "no data",
+     so the row says it. */
   if (!(window > 0)) return loadHideIdle ? esc(t('load.noload')) : '';
   let best = null;
   for (const col of loadStates()) {
@@ -3946,21 +4161,21 @@ const loadLead = row => {
   }
   if (best === null) return '';
   const pct = best.value / window * 100;
-  /* Auch diese Zahl braucht eine Quelle — sie ist aus demselben Fenster gerechnet
-     wie der Balken und würde sonst als nackte Zahl dastehen. */
+  /* This number needs a source too — it is computed from the same window
+     as the bar and would otherwise stand as a bare number. */
   return '<span class="tip" data-tip="' + esc(tipText('load_lead')) + '">' +
     '<b>' + nf(pct, 1) + ' %</b> ' + esc(t(best.col.id)) + '</span>';
 };
 
-/* Eine Zeile: Name, Balken, führende Zahl. Die Summenzeile bekommt dieselbe
-   Form, damit sie nicht als Fußnote unter der Tabelle hängt. */
-/* Die Summenzeile trägt eine Achse über die volle Zeilenbreite (#106). Sie ist
-   der erste Sohn der Zeile, steht aber absolut (`left:0;right:0` im
-   `position:relative` der Zeile) und damit außerhalb des Grids: als
-   `grid-column:1/-1`-Kind würde sie eine zweite Rasterreihe samt `gap`
-   aufmachen und die Zeile um 15 px wachsen lassen. Absolut sitzt sie im
-   8-px-Abstand, den `margin-top` bezahlt. `aria-hidden`, weil sie nichts sagt,
-   was der Text nicht schon sagt. */
+/* One row: name, bar, leading number. The sum row gets the same
+   shape, so it does not hang as a footnote under the table. */
+/* The sum row carries an axis across the full row width (#106). It is
+   the first child of the row, but stands absolute (`left:0;right:0` in the
+   `position:relative` of the row) and thus outside the grid: as a
+   `grid-column:1/-1` child it would open a second grid row plus `gap`
+   and grow the row by 15 px. Absolute it sits in the
+   8 px distance that `margin-top` pays. `aria-hidden`, because it says nothing
+   the text does not already say. */
 const loadRow = (row, kind) =>
   '<div class="loadrow' + (row.name ? '' : ' total') + '" data-key="' + kind + '-' +
   esc(row.name || 'total') + '">' +
@@ -3970,25 +4185,43 @@ const loadRow = (row, kind) =>
   '<span class="lr-lead">' + loadLead(row) + '</span>' +
   '</div>';
 
-/* Eine Legende für den ganzen Block statt fünf Spaltenköpfen: die Farbe allein
-   trägt nie die Bedeutung (Design §3) — jeder Eintrag nennt den Zustand und
-   erklärt ihn im Tooltip. */
+/* One legend for the whole block instead of five column headers: colour alone
+   never carries the meaning (design §3) — every entry names the state and
+   explains it in the tooltip. */
 const loadLegend = () =>
   '<div class="loadlegend">' + LOAD_STATES.map(col =>
     '<span class="lg tip" data-tip="' + esc(tipText(col.tip)) + '">' +
     '<i class="seg-' + col.field + '"></i>' + esc(t(col.id)) + '</span>').join('') +
   '</div>';
 
+/* The hint above 2.1 names the period (#344): the catalog text alone
+   read as if the numbers applied to the moment. The period words are those
+   of the bar (`load.period_*`: `15 min`, `24 h`, `7 Tage`, `seit Reset`) — an
+   inserted "for the last 7 days" would not work for `seit Reset`.
+   Without `load.period` (older server) the bare hint stays; a
+   language switch resets the node via `data-i18n`, `fillShell()` and
+   every `renderLoad` restore the composition. */
+function paintLoadHint(h) {
+  const el = $('loadHint');
+  if (!el) return;
+  const ld = (h && h.load) || {};
+  const period = LOAD_PERIODS.filter(p => p.token === ld.period)[0] || null;
+  el.textContent = period
+    ? t('sec.load.hint') + ' · ' + t('sec.load.hint_period', {period: t(period.id)})
+    : t('sec.load.hint');
+}
+
 function renderLoad(h) {
   const ld = (h && h.load) || {};
+  paintLoadHint(h);
   const rows = ld.hosts || [];
   if (!rows.length) return '';
   const total = ld.total || {};
   const keyed = !!adminKey();
-  /* Ohne Schlüssel ist der Knopf aus und sagt warum — dieselbe Regel wie bei
-     Calibration und Maintenance: der Schlüssel liegt in
-     sessionStorage['ripple_admin'], die Beschriftung ist ein Tooltip mit Quelle,
-     die Erklärung des Griffs steht im `title`. */
+  /* Without a key the button is off and says why — the same rule as for
+     Calibration and Maintenance: the key sits in
+     sessionStorage[’ripple_admin’], the label is a tooltip with source,
+     the explanation of the action stands in the `title`. */
   const resetBtn = '<button class="btn load-reset" onclick="loadReset()"' +
     (keyed && !loadBusy ? '' : ' disabled') +
     ' title="' + esc(keyed ? t('load.reset_tip') : keyHelp()) + '">' +
@@ -3996,47 +4229,49 @@ function renderLoad(h) {
   const why = keyed ? '' : '<div class="maint-why">' + esc(keyHelp()) + '</div>';
   const trouble = loadError ? '<div class="maint-why">' + esc(loadError) + '</div>' : '';
 
-  /* Der Zeitraum, den der Server angewandt hat (#259). Fehlt er, ist es ein
-     Server von vor der Änderung: kein Umschalter, keine Spanne in den
-     Unterzeilen, und die Modelltabelle rechnet wie bisher über die Serie. */
+  /* The period the server applied (#259). If it is missing, it is a
+     server from before the change: no toggle, no span in the
+     sublines, and the model table computes over the series as before. */
   const period = LOAD_PERIODS.filter(p => p.token === ld.period)[0] || null;
 
-  /* Die Knotenspalte hat eine feste Breite, weil die Tabelle `table-layout:fixed`
-     erbt und die Spalte sonst den Rest gleichmaessig teilt: Ungarisch
-     "Csomópont" braucht 90 px, bekam in der schmalen Spalte von 2.1 aber 69 und
-     lief in die RQ-Spalte (#53). 96 px deckt alle sechzehn Sprachen.
-     Die erste Kopfzelle ist ein Parameter, seit es zwei Arbeitstabellen gibt
-     (#208): die Knotentabelle nennt den Knoten, die Schlüsseltabelle den
-     Schlüssel. Dieselben 96 px in beiden, damit die drei Zahlenspalten
-     untereinander stehen und nicht um 4 px gegeneinander verrutschen. Seit
-     #240 ist auch die Breite ein Parameter: die Modelltabelle nennt ein
-     Modell (`DeepSeek-V4.1-Flash-1017-oQ4e-mtp`), und 96 px sind die Breite
-     eines Knotennamens, nicht die einer Modell-id. */
+  /* The node column has a fixed width, because the table inherits
+     `table-layout:fixed` and the column would otherwise share the rest evenly: Hungarian
+     "Csomópont" needs 90 px, got 69 in the narrow column of 2.1 and
+     ran into the RQ column (#53). 96 px covers all sixteen languages.
+     The first header cell is a parameter since there are two work tables
+     (#208): the node table names the node, the key table the
+     key. The same 96 px in both, so the three number columns
+     stand under each other and do not slip by 4 px. Since
+     #240 the width is a parameter too: the model table names a
+     model (`DeepSeek-V4.1-Flash-1017-oQ4e-mtp`), and 96 px are the width
+     of a node name, not that of a model id. */
   const head = (labelId, cells, width) => '<thead><tr><th style="width:' +
     (width || '96px') + '"><span class="th-main">' +
     esc(t(labelId)) + '</span></th>' + cells + '</tr></thead>';
-  /* Kopfzelle: Kürzel oben, Einheit darunter (#37). Die Einheiten sind Symbole
-     (`s`, `Tok`) wie `h`/`min` in `loadDur` — sie werden nicht übersetzt.
-     Seit 21.11.2026 trägt auch der Kopf den Tooltip: `PTK`, `CTK` und `RQ`
-     erschließen sich nur dem, der die Abkürzung schon kennt, und die Erklärung
-     stand bisher allein an der Zahl darunter (Betreiber-Fund). Es ist derselbe
-     Text wie an der Zelle — keine zweite Quelle, kein zweiter Satz, der altern
-     kann. */
-  const th = (id, unit, tipKey) => '<th class="num' + (tipKey ? ' tip' : '') + '"' +
+  /* Header cell: abbreviation on top, unit below (#37). The units are symbols
+     (`s`, `Tok`) like `h`/`min` in `loadDur` — they are not translated.
+     Since 21.11.2026 the header also carries the tooltip: `PTK`, `CTK` and `RQ`
+     reveal themselves only to someone who already knows the abbreviation, and the
+     explanation stood so far only at the number below (operator find). It is the
+     same text as on the cell — no second source, no second sentence that can
+     age. */
+  const th = (id, unit, tipKey, headUnit, cls) => '<th class="num' + (cls ? ' ' + cls : '') +
+    (tipKey ? ' tip' : '') + '"' +
     (tipKey ? ' data-tip="' + esc(tipText(tipKey)) + '"' : '') +
-    '><span class="th-main" style="white-space:normal">' + esc(t(id)) + '</span>' +
+    '><span class="th-main' + (headUnit ? ' unit' : '') + '" style="white-space:normal">' +
+    esc(t(id)) + '</span>' +
     (unit ? '<span class="th-sub">' + esc(unit) + '</span>' : '') + '</th>';
 
-  /* `group-start` zieht die Trennlinie über die Summenzeile — die eine
-     Auszeichnung, die die Tabelle braucht, und sie steht schon im Style Sheet. */
-  /* Eine Zeile der Arbeitstabelle: Name, dann die drei Arbeitszahlen. Beide
-     Tabellen gehen durch diese eine Funktion (#208) — die Spalten sind
-     `LOAD_WORK`, nicht eine zweite Liste daneben, sonst hätte die
-     Schlüsseltabelle beim nächsten Spaltenzuwachs vier Zellen und die
-     Knotentabelle fünf. `label` ist der Text der ersten Zelle, `slug` der Anker
-     in `data-key` (die beiden namenlosen Zeilen der Schlüsseltabelle — „ohne
-     Schlüssel" und die Summe — hießen sonst beide `key-total`), `last` setzt
-     `group-start` auf der Summenzeile. */
+  /* `group-start` draws the divider across the sum row — the one
+     mark the table needs, and it already sits in the style sheet. */
+  /* One row of the work table: name, then the three work numbers. Both
+     tables go through this one function (#208) — the columns are
+     `LOAD_WORK`, not a second list beside it, or the
+     key table would have four cells at the next column growth and the
+     node table five. `label` is the text of the first cell, `slug` the anchor
+     in `data-key` (the two nameless rows of the key table — "no
+     key" and the sum — would otherwise both be called `key-total`), `last` sets
+     `group-start` on the sum row. */
   const workRow = (row, kind, label, slug, last) =>
     '<tr' + (last ? ' class="group-start"' : '') + ' data-key="' + kind + '-' +
     esc(slug) + '"><td>' + esc(label) + '</td>' + LOAD_WORK.map(col =>
@@ -4045,10 +4280,10 @@ function renderLoad(h) {
   const barRows = rows.concat([{...total, name: null}])
     .map(row => loadRow(row, 'time')).join('');
 
-  /* Der Umschalter über den Balken (#39): eine Ansicht, kein Schreibgriff —
-     deshalb ein Knopf mit `aria-pressed` und ohne Rückfrage. Die Beschriftung
-     wechselt mit dem Zustand, damit man nicht am Balken ablesen muss, worauf
-     die Prozente sich gerade beziehen. */
+  /* The toggle above the bar (#39): a view, no write action —
+     hence a button with `aria-pressed` and without confirmation. The label
+     changes with the state, so you do not have to read off the bar what
+     the percentages currently refer to. */
   const idleToggle = '<span class="load-tools">' +
     '<button class="btn load-toggle" onclick="loadToggleIdle()" aria-pressed="' +
     (loadHideIdle ? 'true' : 'false') + '" title="' + esc(tipText('load_hide_idle')) +
@@ -4057,49 +4292,49 @@ function renderLoad(h) {
     workRow(row, 'work', row.name || t('load.total'), row.name || 'total',
             !row.name)).join('');
 
-  /* Die Arbeitstabelle ein zweites Mal, je Aufrufer (#208): der Betreiber hat
-     für 2.2 nach der Zahl je API-Schlüssel gefragt — RQ, PTK und CTK sind die
-     Zahlen, nach denen er Schlüssel vergibt, und sie lassen sich je Aufrufer
-     ehrlich messen, weil jede Antwort genau einen Autor hat. Der Balken links
-     bleibt beim Knoten: Leerlauf, Laden, Prefill und Decode sind Zustände eines
-     Knotens über die Zeit, und eine Aufteilung von Knoten-Leerlauf auf einen
-     Aufrufer gäbe es nur als erfundene Zahl. Deshalb hier eine Tabelle und kein
-     zweiter Balken — die Auslassung ist eine Entscheidung, keine Lücke.
-     `keys_total` steht als letzte Zeile darunter, weil die Tabelle sonst keinen
-     Bezug zu `total` darüber hätte und der Leser die Zeilen selbst addieren
-     müsste; sie trägt dieselbe `group-start`-Linie wie die Summenzeile der
-     Knotentabelle.
-     Ein Server ohne `keys` bekommt weder Beschriftung noch Tabelle: der Block
-     muss ohne die Angabe genau so aussehen wie vorher (#208 ist ein Zusatz,
-     keine Umstellung), eine leere Überschrift über einer leeren Tabelle wäre
-     die schlechtere Antwort auf einen Server, der das Feld noch nicht kennt.
-     Die Zeile ohne Schlüssel heißt `no key` und nicht `total`: `name: null`
-     sind die Anfragen über Loopback, also die ohne Aufrufer — sie sind eine
-     Zeile wie jede andere, keine Summe, und stehen deshalb an ihrem sortierten
-     Platz und ohne Trennlinie. */
+  /* The work table a second time, per caller (#208): the operator asked
+     for 2.2 for the number per API key — RQ, PTK and CTK are the
+     numbers by which he grants keys, and they can be measured honestly per caller
+     because every answer has exactly one author. The bar on the left
+     stays with the node: idle, loading, prefill and decode are states of a
+     node over time, and a split of node idle onto a
+     caller would exist only as an invented number. Therefore a table here and no
+     second bar — the omission is a decision, not a gap.
+     `keys_total` stands as the last row below, because the table would otherwise have no
+     reference to `total` above and the reader would have to add the rows
+     himself; it carries the same `group-start` line as the sum row of the
+     node table.
+     A server without `keys` gets neither label nor table: the block
+     must look exactly as before without the field (#208 is an addition,
+     no conversion), an empty heading over an empty table would be
+     the worse answer to a server that does not know the field yet.
+     The row without key is called `no key` and not `total`: `name: null`
+     are the requests over loopback, that is those without caller — they are a
+     row like any other, not a sum, and therefore stand at their sorted
+     place and without a divider. */
   const keys = ld.keys || [];
   const keyRows = keys.map(row => workRow(row, 'key',
     row.name === null ? t('load.no_key') : row.name,
     row.name === null ? 'nokey' : row.name, false)).join('');
-  /* Die Unterzeile einer Tabelle (#240): seit die Sektion drei Tabellen trägt,
-     ist keine von ihnen mehr der Titel der Sektion — jede nennt in einer Zeile,
-     was sie zeigt. Sie sitzt auf `.dist-note`, der Kleinschrift, die der Block
-     schon für die Gegenprobe benutzt — eine eigene Klasse gäbe es nur mit einer
-     zweiten Regel im Style Sheet, und die Kleinschrift dieses Blocks ist bereits
-     benannt. Der Tooltip trägt die Quelle: bei einer Tabelle ohne Balken ist
-     „woher kommt das?" die erste Frage, und `load-tokens`/`load-models` sind
-     die Anker für die Messungen — drei Tabellen derselben Bauform in einem
-     Block lassen sich sonst nur über die Reihenfolge unterscheiden. */
+  /* The subline of a table (#240): since the section carries three tables,
+     none of them is the section’s title any more — each names in one line
+     what it shows. It sits on `.dist-note`, the small print the block
+     already uses for the cross-check — an own class would exist only with a
+     second rule in the style sheet, and the small print of this block is already
+     named. The tooltip carries the source: for a table without a bar,
+     "where does this come from?" is the first question, and `load-tokens`/`load-models` are
+     the anchors for the measurements — three tables of the same build in one
+     block can otherwise be told apart only by their order. */
   const note = (id, tipKey, more) => '<div class="dist-note tip" data-tip="' +
     esc(tipText(tipKey)) + '">' + esc(t(id)) + (more ? ' · ' + more : '') + '</div>';
-  /* Die Spanne in der Unterzeile jeder Tabelle (#259). Sie ist der gewählte
-     Zeitraum, in demselben Wort wie sein Knopf („24 h", „7 Tage"); beginnt er
-     vor den Daten, kommt „Daten seit …" dazu — ein 30-Tage-Blick auf eine drei
-     Tage alte Installation ist nicht kaputt, er ist jung, und ohne den Zusatz
-     sähe er wie ein Datenverlust aus. Bei `reset` ist die Spanne das Ledger
-     selbst, also seine eigene Formulierung („seit …"). Ein Server ohne
-     `load.period` bekommt keine Spanne: sein Block ist der von vorher, und der
-     hatte keine. */
+  /* The span in the subline of every table (#259). It is the chosen
+     period, in the same word as its button ("24 h", "7 Tage"); if it starts
+     before the data, "data since …" is added — a 30-day view of a three
+     day old installation is not broken, it is young, and without the addition
+     it would look like data loss. For `reset` the span is the ledger
+     itself, thus its own phrasing ("since …"). A server without
+     `load.period` gets no span: its block is the one from before, and that
+     had none. */
   const spanStart = Number(ld.since || 0);
   const dataSince = Number(ld.data_since || 0);
   const young = dataSince > 0 && spanStart > 0 && dataSince > spanStart + 1;
@@ -4119,37 +4354,37 @@ function renderLoad(h) {
       '</tbody></table>'
     : '';
 
-  /* ── Die dritte Tabelle: die Last je Modell (#240, Ledger seit #259) ──────
-     Der Betreiber hat für 2.1 nach einer Last-Statistik je Modell gefragt. Bis
-     #259 summierte die Seite dafür `hosts[].requests_by_model` und
-     `hosts[].tokens_by_model` über die 900-s-Serie, während die zwei Tabellen
-     darüber das Ledger seit dem letzten Reset zeigten: drei Tabellen, zwei
-     Zeiträume, und der Tooltip behauptete, es sei derselbe. Jetzt lesen RQ,
-     Tokens **und die Rate** `load.models[]` — dieselben acht Felder wie eine
-     Schlüsselzeile, für denselben Zeitraum wie die zwei Tabellen darüber.
-     Die Rate ist seit #264 die **Decode-Rate über den gewählten Zeitraum**
-     (`Σ completion_tokens / Σ generation_seconds`), nicht mehr der neueste
-     5-s-Bucket der Serie: eine Spalte, ein Zeitraum. Vorher standen zwei
-     Bedeutungen derselben Zahl („jetzt" hier, „über den Zeitraum" daneben) auf
-     einer Seite, und der Leser konnte sie nicht auseinanderhalten.
+  /* ── The third table: the load per model (#240, ledger since #259) ───────
+     The operator asked for 2.1 for a load statistic per model. Until
+     #259 the page summed `hosts[].requests_by_model` and
+     `hosts[].tokens_by_model` over the 900 s series for it, while the two tables
+     above showed the ledger since the last reset: three tables, two
+     periods, and the tooltip claimed it was the same. Now RQ,
+     tokens **and the rate** read `load.models[]` — the same eight fields as a
+     key row, for the same period as the two tables above.
+     Since #264 the rate is the **decode rate over the chosen period**
+     (`Σ completion_tokens / Σ generation_seconds`), no longer the newest
+     5 s bucket of the series: one column, one period. Before, two
+     meanings of the same number ("now" here, "over the period" beside it) stood on
+     one page, and the reader could not tell them apart.
 
-     Die Spalte heißt `Tokens` und trägt Prompt **plus** Completion. Das Ledger
-     zählt die Aufteilung je Modell (die alte Begründung „weiß niemand" gilt
-     nicht mehr), aber die Frage dieser Tabelle ist, welches Modell die Last
-     trägt — eine Spalte, die Summe; die zwei Hälften stehen im Tooltip.
+     The column is called `Tokens` and carries prompt **plus** completion. The ledger
+     counts the split per model (the old reasoning "nobody knows" no longer
+     applies), but the question of this table is which model carries the load
+     — one column, the sum; the two halves stand in the tooltip.
 
-     Aus demselben Grund steht hier kein Balken: Leerlauf, Laden, Prefill und
-     Decode sind Zustände eines **Knotens** über die Zeit (siehe die
-     Schlüsseltabelle oben), und eine Aufteilung von Knoten-Zeit auf ein Modell
-     gäbe es nur als Schätzung. Die Rate ist die einzige Zeitaussage, die je
-     Modell gemessen wird; sie steht als Zahl da, und ihr Tooltip nennt die
-     Probe, aus der sie kommt.
+     For the same reason there is no bar here: idle, loading, prefill and
+     decode are states of a **node** over time (see the
+     key table above), and a split of node time onto a model
+     would exist only as an estimate. The rate is the only time statement measured
+     per model; it stands as a number there, and its tooltip names the
+     sample it comes from.
 
-     Summe über die Knoten statt einer Zeile je (Modell, Knoten): die Frage des
-     Blocks ist, welches Modell die Last trägt, und ein Modell läuft auf beiden
-     Knoten — zwei Zeilen je Modell wären zwei halbe Antworten. Ein Modell ohne
-     Anfragen im Zeitraum bekommt keine Zeile — abwesend, nicht 0, dieselbe
-     Regel wie in der Verteilung. */
+     Sum over the nodes instead of one row per (model, node): the question of the
+     block is which model carries the load, and a model runs on both
+     nodes — two rows per model would be two half answers. A model without
+     requests in the period gets no row — absent, not 0, the same
+     rule as in the distribution. */
   const ledgerModels = Array.isArray(ld.models) ? ld.models : null;
   const fleetHosts = (h && h.hosts) || [];
   const byModel = new Map();
@@ -4163,16 +4398,16 @@ function renderLoad(h) {
     return row;
   };
   if (ledgerModels) {
-    /* Das Ledger je Modell (#259): RQ und die zwei Tokenhälften, vom Server
-       schon über die Knoten summiert. `requests_without_usage` sind Anfragen
-       ohne `usage` — ihre Tokens sind unbekannt und werden nicht geschätzt,
-       also tragen sie nichts zu `tokens` bei. `generation_seconds` ist die Zeit,
-       in der das Modell tatsächlich generiert hat: der Nenner der Rate (#264). */
+    /* The ledger per model (#259): RQ and the two token halves, already
+       summed over the nodes by the server. `requests_without_usage` are requests
+       without `usage` — their tokens are unknown and are not estimated,
+       so they contribute nothing to `tokens`. `generation_seconds` is the time
+       the model actually generated: the denominator of the rate (#264). */
     ledgerModels.forEach(row => {
       const id = row && row.name;
       if (!id) return;
       const n = Number(row.requests || 0);
-      if (!(n > 0)) return;                  // abwesend, nicht 0
+      if (!(n > 0)) return;                  // absent, not 0
       const r = modelRow(id);
       r.requests = n;
       r.tokens = Number(row.prompt_tokens || 0) + Number(row.completion_tokens || 0);
@@ -4185,59 +4420,58 @@ function renderLoad(h) {
       const reqs = (host && host.requests_by_model) || {};
       Object.keys(reqs).forEach(id => {
         const n = Number(reqs[id] || 0);
-        if (!(n > 0)) return;                // abwesend, nicht 0
+        if (!(n > 0)) return;                // absent, not 0
         modelRow(id).requests += n;
       });
     });
-    /* `tokens_by_model`, nicht `work_by_model`: die Arbeitsreihe zählt nur
-       Embedding und Rerank (das ist ihr Zweck im Arbeitsanteil), die Lasttabelle
-       listet die Chat-Modelle und stand deshalb bei jedem von ihnen auf `—`. */
+    /* `tokens_by_model`, not `work_by_model`: the work series counts only
+       embedding and rerank (that is its purpose in the work share), the load table
+       lists the chat models and therefore stood at `—` for every one of them. */
     fleetHosts.forEach(host => {
       const tokens = (host && host.tokens_by_model) || {};
       Object.keys(tokens).forEach(id => {
-        if (!byModel.has(id)) return;        // nur Modelle mit Anfragen im Fenster
+        if (!byModel.has(id)) return;        // only models with requests in the window
         const row = byModel.get(id);
         row.tokens += Number(tokens[id] || 0);
-        row.counted = true;                  // ein Knoten hat Tokens gemeldet
+        row.counted = true;                  // a node reported tokens
       });
     });
   }
-  /* Die Rate dieser Spalte ist die **Kapazität des Clusters für dieses
-     Modell** (seit #309 so gemessen): die Summe der Raten `tok/s now`, die die
-     Verteilung für die Knoten druckt, die es anbieten — `hosts[].series[].total`
-     im neuesten Bucket mit einer Zahl, gelesen über `modelRates()`, damit Zelle
-     und Verteilungszeile nie zwei Zahlen für denselben Bucket zeigen.
+  /* The rate of this column is the **capacity of the cluster for this
+     model** (measured this way since #309): the sum of the `tok/s now` rates the
+     distribution prints for the nodes that offer it — `hosts[].series[].total`
+     in the newest bucket with a number, read via `modelRates()`, so cell
+     and distribution row never show two numbers for the same bucket.
 
-     Bis #309 stand hier die Summe der `tg_tps` je Knoten: die per-Request-
-     Decode-Rate-EMA (alpha 0,3), also „ein Stream pro Knoten, addiert". Live
-     las die Zelle 58,1, während die beiden Karten 83,4 (n = 3) und 61,6
-     (n = 2) meldeten — der Cluster lieferte ≈145 tok/s für das Modell. `tg_tps`
-     bleibt, wo es hingehört (die Zelle `tok/s` am Modell und `÷ n` in der
-     Verteilung): die Rate eines Threads auf einem Knoten, gut zur Kalibrierung,
-     keine Kapazitätsmarke.
+     Until #309 the sum of `tg_tps` per node stood here: the per-request
+     decode rate EMA (alpha 0,3), that is "one stream per node, added". Live
+     the cell read 58,1, while the two cards reported 83,4 (n = 3) and 61,6
+     (n = 2) — the cluster delivered ≈145 tok/s for the model. `tg_tps`
+     stays where it belongs (the `tok/s` cell on the model and `÷ n` in the
+     distribution): the rate of one thread on a node, good for calibration,
+     no capacity mark.
 
-     Eine `null`-Rate ist **unbekannt, nicht 0**: der Knoten hat für dieses
-     Modell in diesem Bucket nichts gemessen (kalter Knoten, frisch geladen,
-     Embedding). Sie geht nicht in die Summe ein, und wenn kein Knoten gemessen
-     hat, steht `—` in der Zelle — nie `0`. Ein Knoten mit n = 0 trägt dagegen
-     `0.0` bei; die Verteilung druckt dort ebenfalls eine gemessene Null.
-     Dieselbe Regel wie überall in dieser Tabelle: abwesend, nicht null.
+     A `null` rate is **unknown, not 0**: the node measured nothing for this
+     model in this bucket (cold node, freshly loaded,
+     embedding). It does not enter the sum, and if no node measured,
+     `—` stands in the cell — never `0`. A node with n = 0 contributes
+     `0.0` instead; the distribution prints a measured zero there too.
+     The same rule as everywhere in this table: absent, not null.
 
-     Die gelieferte Rate geht nicht verloren, sie wandert in den Tooltip: was
-     der Cluster kann und was er im Zeitraum tatsächlich geliefert hat, sind
-     zwei Zahlen, und der Abstand zwischen beiden ist die Erklärung, nicht ein
-     Fehler. */
-  const RATE_FLOOR_S = 30;
+     The delivered rate is not lost, it moves into the tooltip: what
+     the cluster can do and what it actually delivered in the period are
+     two numbers, and the distance between them is the explanation, not a
+     mistake. */
   const modelRows = Array.from(byModel.values()).sort((a, b) =>
     (b.tokens - a.tokens) || (b.requests - a.requests) ||
     (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  /* Die Kapazität eines Modells: `null`, wenn kein Knoten im aktuellen Bucket
-     eine Rate gemessen hat — sonst die Summe und die Beiträge je Knoten, damit
-     der Tooltip sie einzeln nennen kann. Gelesen wird `hosts[].series[].total`
-     über `modelRates()` — genau die Zahl, die die Verteilungszeile als
-     `tok/s now` druckt, kein zweiter Leseweg. `isNum` und nicht `Number(x)`:
-     `Number(null)` ist `0` und würde aus „unbekannt" eine gemessene Null
-     machen. */
+  /* The capacity of a model: `null` when no node in the current bucket
+     measured a rate — otherwise the sum and the contributions per node, so
+     the tooltip can name them individually. Read is `hosts[].series[].total`
+     via `modelRates()` — exactly the number the distribution row prints as
+     `tok/s now`, no second reading path. `isNum` and not `Number(x)`:
+     `Number(null)` is `0` and would turn "unknown" into a measured
+     zero. */
   const capacityOf = id => {
     const entry = id ? ((h && h.models) || []).find(m => m && m.id === id) : null;
     if (!entry) return null;
@@ -4247,7 +4481,7 @@ function renderLoad(h) {
     (entry.hosts || []).forEach(x => {
       const rates = modelRates(byName.get(x && x.host), id);
       const rate = rates && isNum(rates.total) ? rates.total : null;
-      if (rate === null) return;             // unbekannt, nicht 0
+      if (rate === null) return;             // unknown, not 0
       sum += rate;
       parts.push(x.host + ' ' + nf(rate, 1));
     });
@@ -4257,19 +4491,19 @@ function renderLoad(h) {
     const c = capacityOf(row.id);
     return c === null ? '—' : nf(c.sum, 1);
   };
-  /* Die **gelieferte** Rate im Zeitraum (#264), dieselbe Rechnung wie vorher:
-     `Σ completion_tokens / Σ generation_seconds` aus `load.models[]`. Sie
-     steht jetzt im Tooltip, nicht mehr in der Spalte. Unter 30 s Generierung
-     ist die Zahl Rauschen (zwei Tokens in 0,02 s), also `—`. */
+  /* The **delivered** rate in the period (#264), the same computation as before:
+     `Σ completion_tokens / Σ generation_seconds` from `load.models[]`. It
+     stands now in the tooltip, no longer in the column. Below 30 s generation
+     the number is noise (two tokens in 0,02 s), so `—`. */
   const deliveredRate = row => {
     const gen = Number(row.generation || 0);
     if (!(gen >= RATE_FLOOR_S)) return '—';
     return nf(Number(row.completion || 0) / gen, 1);
   };
-  /* Der Tooltip der Zelle nennt beides: die Kapazität mit ihren Beiträgen je
-     Knoten, die gelieferte Rate mit ihrer Probe (Anfragen und Sekunden) und
-     die Definition der Spalte samt Quelle. Eine Zahl ohne ihren Nenner ist
-     nicht nachprüfbar; zwei Zahlen ohne ihre Namen wären zwei Fremde. */
+  /* The cell’s tooltip names both: the capacity with its contributions per
+     node, the delivered rate with its sample (requests and seconds) and
+     the definition of the column with source. A number without its denominator is
+     not verifiable; two numbers without their names would be two strangers. */
   const capacityTip = row => {
     const c = capacityOf(row.id);
     const cap = c === null ? '—' :
@@ -4280,19 +4514,42 @@ function renderLoad(h) {
                              t: loadDur(row.generation || 0)}) + '\n' +
       tipText('load_capacity');
   };
+  /* The tokens column is prompt **plus** completion (#259); the two tables
+     above show the same two halves separately. Whoever compares the sum rows
+     sees the gap (exactly the CTK column) and takes it for a
+     calculation error — therefore the cell’s tooltip names the split the
+     number comes from: `PTK 4.671,59 + CTK 30,13 = 4.701,72 Mtok`. The two abbreviations
+     are those of the neighbouring tables (`load.prompt_tokens` / `load.completion_tokens`,
+     present in all 16 catalogs) — no new id, no second number. The
+     row carries `tokens` (sum) and `completion`; `prompt` is the difference. */
+  const tokenSplit = row => {
+    const total = Number(row.tokens || 0);
+    const completion = Number(row.completion || 0);
+    const prompt = Math.max(0, total - completion);
+    return t('load.prompt_tokens') + ' ' + loadValue(prompt, 'mtok') + ' + ' +
+           t('load.completion_tokens') + ' ' + loadValue(completion, 'mtok') + ' = ' +
+           loadValue(total, 'mtok') + ' Mtok';
+  };
+  const tokenTip = row => row.counted
+    ? tokenSplit(row) + '\n' + tipText('load_tokens')
+    : tipText('load_tokens');
+  const tokenCell = row =>
+    '<td class="num tip" data-tip="' + esc(tokenTip(row)) + '">' +
+    (row.counted ? loadValue(row.tokens, 'mtok') : '—') + '</td>';
   const modelCells = row =>
     '<td class="num">' + T('load_requests_model', loadValue(row.requests, 'n')) + '</td>' +
-    '<td class="num">' + T('load_tokens', row.counted ? loadValue(row.tokens, 'mtok') : '—') +
-    '</td>' +
-    '<td class="num tip" data-tip="' + esc(capacityTip(row)) + '">' +
+    tokenCell(row) +
+    /* #345: `Σ tok/s` is the current 5-s bucket — a now value, so the cell
+       carries the neutral band like `geladen/running/threads` in #models. */
+    '<td class="num tip now both" data-tip="' + esc(capacityTip(row)) + '">' +
     modelCapacity(row) + '</td>';
-  /* Die Summenzeile: RQ und Tokens sind Summen der Zeilen (wie `keys_total`
-     über der Schlüsseltabelle). Die **Kapazität** ist keine Summe über Zeilen:
-     zwei Modelle teilen sich dieselben Knoten, ihre Raten addiert zu addieren
-     behauptete einen Durchsatz, den die Maschinen nicht gleichzeitig liefern.
-     Die Zelle der Summenzeile steht deshalb auf `—` (`row.id` fehlt, also
-     findet `capacityOf` kein Modell); die gelieferte Rate des Zeitraums steht
-     in ihrem Tooltip. */
+  /* The sum row: RQ and tokens are sums of the rows (like `keys_total`
+     above the key table). The **capacity** is no sum over rows:
+     two models share the same nodes, adding their rates would
+     claim a throughput the machines do not deliver at the same time.
+     The cell of the sum row therefore stands at `—` (`row.id` is missing, so
+     `capacityOf` finds no model); the delivered rate of the period stands
+     in its tooltip. */
   const modelTotal = modelRows.reduce((a, row) => ({
     requests: a.requests + row.requests,
     tokens: a.tokens + (row.counted ? row.tokens : 0),
@@ -4300,11 +4557,11 @@ function renderLoad(h) {
     generation: a.generation + (row.counted ? row.generation : 0),
     counted: a.counted || row.counted,
   }), {requests: 0, tokens: 0, completion: 0, generation: 0, counted: false});
-  /* Die Summenzeile ist `load.models_total` — die Zahl, die der Server schon
-     addiert hat, wie `keys_total` über der Schlüsseltabelle. Sie trägt
-     `completion_tokens` und `generation_seconds` als Spaltensummen, also
-     derselbe Quotient aus denselben Zeilen. Fehlt `models_total`, bleibt es
-     bei der Summe der Zeilen. */
+  /* The sum row is `load.models_total` — the number the server already
+     added, like `keys_total` above the key table. It carries
+     `completion_tokens` and `generation_seconds` as column sums, thus
+     the same quotient from the same rows. Without `models_total` it stays
+     at the sum of the rows. */
   const modelsTotal = (ld.models_total && typeof ld.models_total === 'object' &&
                        ld.models_total.requests !== undefined) ? ld.models_total : null;
   if (modelsTotal) {
@@ -4320,45 +4577,45 @@ function renderLoad(h) {
       '<table class="load-work load-models">' +
       head('load.th_model', [
         th('load.requests', LOAD_UNIT.n, 'load_requests_model'),
-        th('load.tokens', LOAD_UNIT.mtok, 'load_tokens'),
-        th('load.th_capacity', '', 'load_capacity'),
+        th('load.tokens', t('load.prompt_tokens') + '+' + t('load.completion_tokens') +
+           ' · ' + LOAD_UNIT.mtok, 'load_tokens'),
+        th('load.th_capacity', '', 'load_capacity', true, 'now both'),
       ].join(''), '200px') +
       '<tbody>' + modelRows.map(row =>
         '<tr data-key="model-' + esc(row.id) + '"><td title="' + esc(row.id) + '">' +
         esc(row.id) + '</td>' + modelCells(row) + '</tr>').join('') +
       '<tr class="group-start" data-key="model-total"><td>' + esc(t('load.total')) +
       '</td><td class="num">' + T('load_requests_model', loadValue(modelTotal.requests, 'n')) +
-      '</td><td class="num">' +
-      T('load_tokens', modelTotal.counted ? loadValue(modelTotal.tokens, 'mtok') : '—') +
-      '</td><td class="num tip" data-tip="' + esc(capacityTip(modelTotal)) + '">' +
+      '</td>' + tokenCell(modelTotal) +
+      '<td class="num tip now both" data-tip="' + esc(capacityTip(modelTotal)) + '">' +
       modelCapacity(modelTotal) + '</td></tr>' +
       '</tbody></table>'
     : '';
 
-  /* ── Der vierte Block: die eigenen Zähler der Flotte (#265) ────────────────
-     Bis #265 standen diese acht Zahlen als Streifen am Ende von §1 und lasen
-     `/stats`: Prozesslaufzeit neben Karten, deren Zahlen für ein Fenster
-     gelten. Hier antworten sie für denselben Zeitraum wie die drei Tabellen
-     darüber, aus `load.fleet` — der Server kopiert `requests` und `errors` aus
-     `load.total`, damit diese Zeile und die Summenzeile derselben Seite nicht
-     zwei Zahlen für eine Sache zeigen.
+  /* ── The fourth block: the fleet’s own counters (#265) ────────────────────
+     Until #265 these eight numbers stood as a strip at the end of §1 and read
+     `/stats`: process uptime next to cards whose numbers apply to a window.
+     Here they answer for the same period as the three tables
+     above, from `load.fleet` — the server copies `requests` and `errors` from
+     `load.total`, so this row and the sum row of the same page do not show
+     two numbers for one thing.
 
-     Acht Kacheln statt einer Tabellenzeile, und das ist gemessen, nicht
-     Geschmack: eine Tabelle mit neun Spalten (`Flotte` + acht Zahlen) teilt bei
-     1440 px 1327 px auf neun Zellen, also 154 px je Zahl. Die längste
-     **unbrechbare** Überschrift der sechzehn Kataloge ist das russische
-     `Перепривязка` mit 147 px (gemessen im Kopfzeilen-Font, mit Sperrung); mit
-     der Zellpolsterung braucht sie 159 px. Acht Spalten bräuchten 1368 px, das
-     sind 41 px mehr als die Seite hergibt — eine Kopfzelle liefe in die
-     Nachbarspalte (die Klasse Fehler von #53) oder die Tabelle bekäme bei 1440
-     einen waagerechten Balken. Eine Kachel trägt ihr Label über der Zahl und
-     darf umbrechen; `auto-fit minmax(280px,1fr)` gibt ihr bei 1440 px 332 px
-     (vier je Reihe), bei 900 px zwei und auf dem Telefon eine — in jeder der
-     sechzehn Sprachen ohne Überlauf und ohne Balken.
-     Es ist außerdem die Form, die der Streifen schon hatte (Label oben, Zahl
-     darunter): die Lesegewohnheit des Betreibers zieht mit, nur der Zeitraum ist
-     neu. Die Typografie bleibt die des Blocks — Label in `th-main`-Manier
-     (12 px, versal, gesperrt), Zahl rechtsbündig und tabellarisch. */
+     Eight tiles instead of one table row, and that is measured, not
+     taste: a table with nine columns (`Flotte` + eight numbers) divides at
+     1440 px 1327 px onto nine cells, that is 154 px per number. The longest
+     **unbreakable** heading of the sixteen catalogs is the Russian
+     `Перепривязка` at 147 px (measured in the header font, with tracking); with
+     the cell padding it needs 159 px. Eight columns would need 1368 px, that
+     is 41 px more than the page gives — a header cell would run into the
+     neighbouring column (the class of errors from #53) or the table would get at 1440
+     a horizontal bar. A tile carries its label above the number and
+     may wrap; `auto-fit minmax(280px,1fr)` gives it 332 px at 1440 px
+     (four per row), two at 900 px and one on the phone — in every one of the
+     sixteen languages without overflow and without a bar.
+     It is also the shape the strip already had (label on top, number
+     below): the operator’s reading habit carries over, only the period is
+     new. The typography stays that of the block — label in `th-main` manner
+     (12 px, uppercase, tracked), number right-aligned and tabular. */
   const fleetRow = (ld.fleet && typeof ld.fleet === 'object') ? ld.fleet : null;
   const fleetBlock = fleetRow
     ? '<div class="load-fleet-block">' +
@@ -4372,35 +4629,35 @@ function renderLoad(h) {
       '</div></div>'
     : '';
 
-  /* `since` trägt beides: den Anfang des Fensters und seine Länge. Zwei Zahlen
-     in einem Satz statt einer zweiten Beschriftung, die es in acht Sprachen
-     nicht gibt. Seit #259 ist die Länge der gewählte Zeitraum — dieselbe Zahl,
-     die in den Unterzeilen der drei Tabellen steht. */
+  /* `since` carries both: the start of the window and its length. Two numbers
+     in one sentence instead of a second label that does not exist in eight languages.
+     Since #259 the length is the chosen period — the same number
+     that stands in the sublines of the three tables. */
   const since = loadWhen(ld.since || ld.started_at || 0) + ' · ' +
                 loadSpanDur(ld.window_seconds);
   const noUsage = Number(total.requests_without_usage || 0);
 
-  /* Die Gegenprobe: die Beschriftung der drei Zahlen einmal oben, darunter je
-     Knoten ein Tripel und die Summe. Dieselben Wörter wie die Spaltenköpfe
-     darüber — es sind dieselben drei Größen. */
+  /* The cross-check: the label of the three numbers once on top, below it per
+     node a triple and the sum. The same words as the column headers
+     above — they are the same three quantities. */
   const cross = ld.cross || {};
   const crossRows = cross.hosts || [];
   const triple = row => nf(row.requests) + ' · ' + loadDur(row.prefill_seconds) +
     ' · ' + loadDur(row.generation_seconds);
-  /* Die Gegenprobe (#268): die eigene SQLite der Knoten, für den Zeitraum, den
-     sie auch beantworten kann. Der Knoten kennt `today`, `7d` und `30d` und
-     antwortet auf alles andere mit 422; `today` beginnt um Mitternacht und ist
-     weder rollend noch der Reset-Zeitpunkt. Nur `7d` und `30d` sind deshalb
-     derselbe Zeitraum wie der Block — alles andere bekommt einen Satz statt
-     einer Zahl, die wie der Zähler des Blocks aussieht (#268).
+  /* The cross-check (#268): the nodes’ own SQLite, for the period they
+     can also answer. The node knows `today`, `7d` and `30d` and
+     answers everything else with 422; `today` begins at midnight and is
+     neither rolling nor the reset instant. Only `7d` and `30d` are therefore
+     the same period as the block — everything else gets a sentence instead of
+     a number that looks like the block’s counter (#268).
 
-     Die dritte Antwort (#269): der Knoten hat die Spanne, das Buch nicht.
-     `data_since` liegt im Fenster — die Buckets begannen, als die Funktion
-     kam, und ein Reset verschiebt `data_since`, ohne die Datenbank des Knotens
-     anzufassen. Dann zählt der Knoten 168 h und der Block 4,2 h. Der Satz nennt
-     beide Zahlen und sagt, dass die Lücke fehlende Historie ist und nicht
-     Verkehr an RIPPLE vorbei; `cross_book` und `cross_same_span` stehen in
-     diesem Zustand nicht, weil beide zum Vergleich einladen. */
+     The third answer (#269): the node has the span, the book does not.
+     `data_since` lies in the window — the buckets began when the feature
+     came, and a reset shifts `data_since` without touching the node’s database.
+     Then the node counts 168 h and the block 4,2 h. The sentence names
+     both numbers and says that the gap is missing history and not
+     traffic past RIPPLE; `cross_book` and `cross_same_span` do not stand
+     in this state, because both invite comparison. */
   const crossTable = crossRows.length
     ? [t('load.requests'), t('load.prefill_s'), t('load.decode_s')]
         .map(word => esc(word)).join(' · ') + '<br>' +
@@ -4428,35 +4685,18 @@ function renderLoad(h) {
           crossTable + '</div>'
         : '';
 
-  /* Der Balken über die volle Breite, die drei Tabellen als **Reihe von
-     Gleichrangigen** darunter (#240, umgebaut 08.12.2026). Vorher standen sie
-     gestapelt in einer schmalen rechten Spalte neben einem 135 px hohen Balken:
-     links 590 px Nichts, rechts 723 px Tabelle. Die drei Tabellen schneiden
-     dieselbe Last auf drei Arten — Knoten, Schlüssel, Modell —, also stehen sie
-     nebeneinander und nicht hintereinander; der Balken ist eine Zeitreihe und
-     will die Breite, die ihm die Spalte vorher wegnahm. */
-  /* Der Umschalter des Zeitraums (#259): eine Zeile über dem Block, rechts —
-     die Wahl gilt für alle drei Tabellen und beide Summenzeilen. `aria-pressed`
-     wie beim Leerlauf-Umschalter: es ist eine Ansicht, kein Schreibgriff. Ein
-     Server ohne `load.period` bekommt die Zeile nicht und zeigt den Block von
-     vorher. Die Zeile ist eine `.load-legendrow` ohne Trennlinie: dieselbe
-     Bauform wie die Legendenzeile, ein Haarstrich weniger. */
-  const periodBar = period === null ? '' :
-    '<div class="load-legendrow" style="border-bottom:0;padding-bottom:0">' +
-    '<span class="load-tools" role="group" aria-label="' + esc(t('load.period')) +
-    '" data-tip="' + esc(tipText('load_period')) +
-    '" style="margin-left:auto;flex-wrap:wrap;gap:4px">' +
-    '<span class="tip" style="align-self:center;margin-right:4px">' +
-    esc(t('load.period')) + '</span>' +
-    LOAD_PERIODS.map(p =>
-      '<button class="btn load-toggle" type="button" data-period="' + p.token +
-      '" aria-pressed="' + (p.token === period.token ? 'true' : 'false') +
-      '" onclick="loadSetPeriod(\'' + p.token + '\')">' + esc(t(p.id)) +
-      '</button>').join('') +
-    '</span></div>';
+  /* The bar across the full width, the three tables as a **row of
+     equals** below (#240, rebuilt 08.12.2026). Before they stood
+     stacked in a narrow right column beside a 135 px high bar:
+     590 px of nothing on the left, 723 px of table on the right. The three tables cut
+     the same load three ways — node, key, model —, so they stand
+     side by side and not one behind the other; the bar is a time series and
+     wants the width the column used to take from it. */
+  /* The period toggle (#259) stands at the head of §2 since #343, no
+     longer here: the choice applies to §2 and 2.1, so it sticks above both (see
+     `renderPeriodBar`). 2.1 keeps only the span in its sublines. */
 
   return `
-    ${periodBar}
     <div class="load-split">
       <div class="load-main">
         <div class="loadbars">${barRows}</div>
@@ -4485,13 +4725,13 @@ function renderLoad(h) {
     ${crossLine}`;
 }
 
-/* Die Rückfrage vor dem Reset (#270): der Knopf sitzt am rechten Ende der
-   Fußzeile, eine Zeile unter dem Zeitraum-Umschalter, und ein Klick, der dem
-   Zeitraum galt, trifft ihn. Der Satz nennt, was verschwindet, mit den Zahlen,
-   die im Block schon stehen — `nf`, `loadValue` und `loadSpanDur` sind dieselben
-   Formatierer wie in den Tabellen und in der Fußzeile, keine zweite Schreibweise
-   für dieselbe Größe. Ein leeres Ledger bekommt den anderen Satz: dort ist
-   nichts zu verlieren, nur der Beginn des Fensters verschiebt sich. */
+/* The confirmation before the reset (#270): the button sits at the right end of the
+   footer, one line under the period toggle, and a click meant for the
+   period hits it. The sentence names what disappears, with the numbers
+   that already stand in the block — `nf`, `loadValue` and `loadSpanDur` are the same
+   formatters as in the tables and in the footer, no second spelling
+   for the same quantity. An empty ledger gets the other sentence: there is
+   nothing to lose, only the start of the window shifts. */
 const loadResetAsk = ld => {
   const total = (ld && ld.total) || {};
   const since = loadWhen((ld && (ld.since || ld.data_since)) ||
@@ -4508,10 +4748,10 @@ const loadResetAsk = ld => {
   });
 };
 
-/* Ohne Schlüssel sagt der Knopf warum; mit Schlüssel fragt er erst und setzt
-   dann die Zählung auf null und liest sie gleich wieder — sonst stünden für bis
-   zu zwei Sekunden die alten Zahlen unter dem neuen `since`. Ein „nein" lässt
-   die Seite, wie sie war: kein Spinner, kein Neulesen, keine Meldung. */
+/* Without a key the button says why; with a key it asks first and then sets
+   the count to zero and reads it again at once — otherwise for up to
+   two seconds the old numbers would stand under the new `since`. A "no" leaves
+   the page as it was: no spinner, no reread, no message. */
 async function loadReset() {
   if (loadBusy) return;
   if (!adminKey()) { loadError = keyHelp(); repaintLoad(); return; }
@@ -4532,27 +4772,28 @@ async function loadReset() {
 
 const repaintLoad = () => { if (last) apply('load', renderLoad(last.h)); };
 
-/* Der Leerlauf-Umschalter: kein Serveraufruf, nur ein neues Zeichnen mit anderem
-   Rechenfenster. */
+/* The idle toggle: no server call, only a new drawing with a different
+   computation window. */
 function loadToggleIdle() { loadHideIdle = !loadHideIdle; repaintLoad(); }
 
-/* Der Umschalter des Zeitraums (#259): Ansicht, kein Schreibgriff. Er merkt
-   sich die Wahl und liest den Block neu — die Zahlen kommen vom Server, also
-   ein Tick und keine Umrechnung im Browser. Ein unbekannter Token wird
-   abgewiesen: der Server antwortet darauf mit 400, und ein 400 im 2-s-Takt
-   wäre eine kaputte Seite. */
+/* The period toggle (#259): view, no write action. It remembers
+   the choice and reads the block again — the numbers come from the server, so
+   a tick and no conversion in the browser. An unknown token is
+   rejected: the server answers it with 400, and a 400 in the 2 s tick
+   would be a broken page. */
 function loadSetPeriod(period) {
   if (loadPeriodTokens().indexOf(period) < 0) return;
   loadPeriod = period;
+  distIdleOpen = false;
   try { localStorage.setItem(LOAD_PERIOD_KEY, period); } catch (e) { /* privater Modus */ }
   tick();
 }
 
-/* Derselbe Zustand ohne Zeichnen — für Messungen, die den Block als Zeichenkette
-   prüfen wollen (dieselbe Rolle wie `setDim`). */
+/* The same state without drawing — for measurements that want to check the block as a
+   string (the same role as `setDim`). */
 const loadSetHideIdle = value => { loadHideIdle = !!value; };
 
-/* ── 4 Entscheidungen ─────────────────────────────────────────────────────── */
+/* ── 4 Decisions ─────────────────────────────────────────────────────────── */
 /* The filter state (issue #101) is module scope, not DOM: the bar itself lives
    in the shell above `#log`, so the 2 s patch of the log cannot reach the field
    the operator is typing in. `logSetFilter` is the only writer; `renderLog`
@@ -4654,16 +4895,16 @@ function renderLog(s) {
 
   const rows = d.map(x => {
     const cls = x.status >= 500 ? 'bad' : (x.status >= 400 ? 'warn' : '');
-    /* Der Grund ist ein Token (`thread`, `rebind`, …) und bleibt als Token
-       stehen; `reason.<token>` erklärt ihn. Ein unbekanntes Token fällt auf
-       sich selbst zurück. */
+    /* The reason is a token (`thread`, `rebind`, …) and stays as a token;
+       `reason.<token>` explains it. An unknown token falls back to
+       itself. */
     const whyId = 'reason.' + x.reason;
     const why = t(whyId) === whyId ? x.reason : t(whyId);
-    /* `data-label` an jeder Zelle (#134): unter 700 px steht die Zeile als
-       Block, die Kopfzeile ist dann fort — jeder Wert trägt seinen Bezeichner
-       selbst, aus demselben Katalog wie `thead` (`log.th_*`), keine neuen Ids.
-       Die Zeit ist `log.th_time`, nicht die Unterzeile `th_time_sub`
-       („Ortszeit"): im Block ist „Zeit" die Beschriftung, die trägt. */
+    /* `data-label` on every cell (#134): below 700 px the row stands as a
+       block, the header is then gone — every value carries its label
+       itself, from the same catalog as `thead` (`log.th_*`), no new ids.
+       The time is `log.th_time`, not the subline `th_time_sub`
+       ("local time"): in the block "Zeit" is the label that carries. */
     return `<tr data-key="${esc([x.time, x.model, x.host, x.reason, x.duration_ms, x.status, x.thread].join('|'))}">
       <td class="t num" data-label="${esc(t('log.th_time'))}">${T('d_time', esc(logTime(x)))}</td>
       <td class="m" data-label="${esc(t('log.th_model'))}" title="${esc(x.model)}">${T('d_model', esc(x.model))}</td>
@@ -4777,14 +5018,14 @@ function paramsMessage(e) {
    survives the 2 s patch until the next write. */
 let paramsErr = null;
 
-/* Die Scope-Zelle trägt links den Knoten-Streifen (#131): in der Flottenkarte
-   steht er am Kartenrand, hier im Textfluss vor dem Namen. Beide Zeilenarten
-   bekommen denselben 6-px-Platz — eine Knotenzeile den Streifen, `global`,
-   `placement`, `affinity` & Co. einen leeren Slot gleicher Breite. Ohne den
-   leeren Slot würde der Text der Nicht-Knoten-Zeilen um genau diese Breite
-   springen, und die Spalte wäre keine Spalte mehr. Der Streifen ist
-   `aria-hidden` und trägt keinen Text: er ist eine Marke, keine Auskunft — den
-   Namen liest man daneben. */
+/* The scope cell carries the node strip on the left (#131): in the fleet card
+   it stands at the card edge, here in the text flow before the name. Both row kinds
+   get the same 6 px slot — a node row the strip, `global`,
+   `placement`, `affinity` & Co. an empty slot of the same width. Without the
+   empty slot the text of the non-node rows would jump by exactly this width,
+   and the column would no longer be a column. The strip is
+   `aria-hidden` and carries no text: it is a mark, not an answer — you read the
+   name beside it. */
 function paramsSlot(host) {
   return host ? hostStripe(host) : '<i class="pslot" aria-hidden="true"></i>';
 }
@@ -4839,11 +5080,11 @@ function paramsRow(scope, label, value, o) {
     : '';
 
   const key = (path || String(label)) + '|' + String(o.raw) + '|' + (o.over ? 'page' : 'file');
-  /* `data-label` an jeder Zelle (#134): unter 700 px ist die Zeile ein Block,
-     und die Spaltenüberschrift, die den Wert erklärt hätte, ist dann weg. Jede
-     Zelle trägt ihren Bezeichner selbst — dieselben Wörter wie `thead`, aus
-     demselben Katalog, keine neuen Ids. Die Klassen (`pname`, `pv`, `ps`, `pr`)
-     sind der Griff, an dem das Block-Styling die Zeilen formt. */
+  /* `data-label` on every cell (#134): below 700 px the row is a block,
+     and the column header that would have explained the value is gone. Every
+     cell carries its label itself — the same words as `thead`, from
+     the same catalog, no new ids. The classes (`pname`, `pv`, `ps`, `pr`)
+     are the handle by which the block styling shapes the rows. */
   return '<tr data-key="' + esc(key) + '">' +
          '<td class="pscope" data-label="' + esc(t('params.th_scope')) + '">' +
          paramsSlot(o.host) + esc(scope) + '</td>' +
@@ -4861,17 +5102,17 @@ function paramsTableLive(c, overrides, editable, nullable) {
   const keyed = !!adminKey();
   const onoff = b => b ? t('common.on') : t('common.off');
   const yesno = b => b ? t('common.yes') : t('common.no');
-  /* Der erklärende Satz kommt aus dem Config-Schema (`GET /config → help`,
-     #139): dort steht er neben dem Feld, das er beschreibt, und kann beim
-     Umbenennen eines Feldes nicht still falsch werden. Host-Pfade tragen den
-     Knotennamen, die Tabelle führt sie mit `*` — deshalb die zweite Suche. */
+  /* The explanatory sentence comes from the config schema (`GET /config → help`,
+     #139): there it stands beside the field it describes, and cannot silently
+     become wrong when a field is renamed. Host paths carry the
+     node name, the table lists them with `*` — hence the second lookup. */
   const helpMap = c.help || {};
-  /* Der Satz zu einer Zeile (#144): erst der Katalog (`params.help.<pfad>`,
-     für Knotenzeilen `params.help.hosts.*.<feld>`), dann der englische Text, den
-     `/config` mit dem Schema mitschickt. Der Rückfall ist der Grund, warum die
-     Sätze überhaupt übersetzbar sind: ein Feld, das im Schema eine Erklärung
-     hat, steht auch dann erklärt da, wenn diese Sprache den Satz noch nicht
-     kennt — und ein neues Feld kann nicht ohne Satz ausgeliefert werden. */
+  /* The sentence for a row (#144): first the catalog (`params.help.<path>`,
+     for node rows `params.help.hosts.*.<field>`), then the English text that
+     `/config` sends along with the schema. The fallback is the reason the
+     sentences are translatable at all: a field that has an explanation in the schema
+     stands explained even when this language does not yet
+     know the sentence — and a new field cannot ship without a sentence. */
   const helpOf = path => {
     if (!path) return '';
     const wild = String(path).replace(/^hosts\.[^.]+\./, 'hosts.*.');
@@ -4972,11 +5213,11 @@ function paramsTableLive(c, overrides, editable, nullable) {
   for (const host of (c.hosts || [])) {
     const hp = 'hosts.' + host.name + '.';
     const models = host.models || [];
-    /* Jede Zeile dieses Knotens trägt seinen Streifen (#131) — der Datensatz
-       kommt aus der Antwort, nicht aus `{name}`: `/config` führt dieselbe
-       `node_id` wie `/healthz`, und genau daraus fällt der Platz im
-       Flottenblock. Ein selbst gebauter Knoten hätte den Namen als Schlüssel
-       und bekäme einen anderen Ton als seine Karte. */
+    /* Every row of this node carries its strip (#131) — the record
+       comes from the answer, not from `{name}`: `/config` carries the same
+       `node_id` as `/healthz`, and exactly from that the slot in the
+       fleet block falls. A self-built node would have the name as key
+       and would get another tone than its card. */
     const row = (label, value, opts) =>
       add(host.name, label, value, Object.assign({host: host}, opts || {}));
     row(t('params.weight'), fmtNum(host.weight) + ' → ' + pctP(host.share),
@@ -5034,15 +5275,15 @@ function paramsTableLive(c, overrides, editable, nullable) {
    input and no empty column. */
 function paramsTableLegacy(c) {
   const rows = [];
-  /* Dieselbe Scope-Zelle wie in der Tabelle mit Feldern (#131): der leere Slot
-     steht auch hier, sonst wäre die Spalte in der einen Tabelle eine andere als
-     in der anderen. `data-label` an beiden Bezeichnerzellen wie dort (#134):
-     unter 700 px wird auch diese Liste zu Blöcken. Die Wertzelle bleibt
-     absichtlich ein nacktes `<td>`: `tests/dashboard_dom_stub.js` misst die
-     Zahlen dieser Tabelle über `<td>…</td>` (deutsch/englisch dieselben Werte),
-     und das Stub gehört nicht zu diesem Issue. Im Block erkennt das Styling sie
-     als `td:last-child:not(.pr)` — sie ist die einzige Zelle hinter den zwei
-     Bezeichnern. */
+  /* The same scope cell as in the field table (#131): the empty slot
+     stands here too, or the column would be another one in one table than
+     in the other. `data-label` on both label cells as there (#134):
+     below 700 px this list becomes blocks too. The value cell stays
+     deliberately a bare `<td>`: `tests/dashboard_dom_stub.js` measures the
+     numbers of this table via `<td>…</td>` (German/English the same values),
+     and the stub is not part of this issue. In the block the styling recognises it
+     as `td:last-child:not(.pr)` — it is the only cell behind the two
+     labels. */
   const add = (scope, k, v, host) =>
     rows.push(`<tr><td class="pscope" data-label="${esc(t('params.th_scope'))}">` +
               `${paramsSlot(host)}${esc(scope)}</td>` +
@@ -5124,7 +5365,7 @@ function renderParams(c) {
   return paramsTableLive(cfg, overrides, editable, nullable);
 }
 
-/* ── 6.5 schreiben: PATCH je Pfad, DELETE für die Zeile ───────────────────── */
+/* ── 6.5 write: PATCH per path, DELETE for the row ────────────────────────── */
 /* The page builds the request from the row it drew: `PATCH
    /admin/config/<path>` with `{"value": …, "confirm": false}`. A 409 means the
    value moves running threads — the question names the count before anything is
@@ -5242,7 +5483,7 @@ document.addEventListener('click', ev => {
   if (btn && !btn.disabled) paramsReset(btn.getAttribute('data-path'));
 });
 
-/* ── Kalibrierung (Betreiberaktion, admin-Schlüssel) ──────────────────────── */
+/* ── Calibration (operator action, admin key) ────────────────────────────── */
 const calibBusy = {};   // node name → job id while a calibration runs
 const calibPost = {};   // node name → the POST answer (models / evicts)
 
@@ -5323,12 +5564,12 @@ async function calibrate(name) {
   }
   const models = (plan && plan.models) || [];
   const evicts = (plan && plan.evicts) || [];
-  /* Die gebundenen Konversationen, deren Prefix-Cache der Ladevorgang kostet
-     (issue #220): der GET nennt sie unter `threads`, gelesen aus derselben
-     Registry, aus der auch die Absage des Endpunkts kommt. Sie sind der Preis,
-     den die Kalibrierung zahlt, ohne dass der Knoten beschäftigt ist — ohne
-     diese Zeile entscheidet der Betreiber über einen Preis, den ihm niemand
-     genannt hat. */
+  /* The bound conversations whose prefix cache the load costs
+     (issue #220): the GET names them under `threads`, read from the same
+     registry the endpoint’s refusal also comes from. They are the price
+     the calibration pays without the node being busy — without
+     this line the operator decides about a price nobody named
+     to him. */
   const bound = (cur && cur.threads) || [];
   const heldNames = bound.map(th => th.key).join(', ');
   const heldLine = bound.length === 1
@@ -5383,12 +5624,12 @@ async function calibrate(name) {
   calButtonState(name, false);
 }
 
-/* ── Replikation: ein Modell von A nach B (issue #13) ─────────────────────── */
-/* Der dritte und letzte Schreibweg der Seite. Derselbe Ablauf wie bei Calibrate:
-   Schlüssel prüfen, Plan holen, rückfragen, starten, den Job pollen. Der Plan
-   kommt vom Server (`GET /admin/replication/plan`) und wird von derselben
-   Funktion berechnet wie das POST — die Rückfrage kann also nichts anderes
-   versprechen, als der Job tut. Quelle jedes Feldes steht im `data-tip`. */
+/* ── Replication: one model from A to B (issue #13) ───────────────────────── */
+/* The third and last write path of the page. The same flow as for Calibrate:
+   check the key, fetch the plan, confirm, start, poll the job. The plan
+   comes from the server (`GET /admin/replication/plan`) and is computed by the same
+   function as the POST — the confirmation therefore cannot promise anything
+   other than the job does. The source of each field stands in the `data-tip`. */
 const replState = {plan: null, job: null, target: '', source: '', model: '', busy: false};
 
 function replNotice(text, cls) {
@@ -5534,8 +5775,8 @@ async function replicationStart() {
   const plan = replState.plan;
   if (!plan || !plan.ok || replState.busy) return;
   if (!adminKey()) { replNotice(keyHelp(), 'warn'); return; }
-  // Die Rückfrage nennt Quelle, Ziel, Größe und freien Platz — die vier Dinge,
-  // die der Betreiber kennen muss, bevor ein 100-GB-Copy anläuft.
+  // The confirmation names source, target, size and free space — the four things
+  // the operator must know before a 100 GB copy starts.
   const free = (plan.free_gb === null || plan.free_gb === undefined) ? '?' : gb(plan.free_bytes);
   const msg = t('repl.confirm', {model: plan.model, src: plan.source, dst: plan.target,
     size: gb(plan.size_bytes), free: free});
@@ -5558,8 +5799,8 @@ async function replicationStart() {
   replState.target = plan.target;
   if (last) apply('replPanel', renderReplication(last.h));
 
-  // Ab hier pollen, bis der Job steht — der Zustand kommt aus dem GET, nicht aus
-  // dem POST: ein 202 sagt nur, dass er läuft.
+  // From here poll until the job stands — the state comes from the GET, not from
+  // the POST: a 202 only says that it runs.
   const base = '/admin/nodes/' + encodeURIComponent(plan.target) + '/replication';
   let ticks = 0;
   while (ticks < 3600) {
@@ -5591,11 +5832,11 @@ async function replicationCancel() {
   }
 }
 
-/* ── Wartung: setzen und beenden (issue #10) ──────────────────────────────── */
-/* Der Weg ist derselbe wie bei Calibrate: Schlüssel prüfen, Rückfrage, dann
-   ein Aufruf über `adminApi()`. Die Rückmeldung landet im Betriebsblock, und
-   die Karte ist die eigentliche Antwort — deshalb danach ein `tick()`, statt
-   bis zu zwei Sekunden auf den nächsten zu warten. */
+/* ── Maintenance: set and end (issue #10) ────────────────────────────────── */
+/* The path is the same as for Calibrate: check the key, confirm, then
+   a call via `adminApi()`. The feedback lands in the operations block, and
+   the card is the actual answer — hence a `tick()` afterwards, instead of
+   waiting up to two seconds for the next one. */
 function maintNotice(text, cls) {
   const ops = $('ops');
   if (ops) ops.open = true;
@@ -5635,11 +5876,11 @@ async function maintenanceClear(name) {
   tick();
 }
 
-/* ── Modell-Policy: setzen und zurücknehmen (issue #11) ───────────────────── */
-/* Derselbe Weg wie bei Wartung und Kalibrierung: Schlüssel prüfen, bei den
-   einschneidenden Schritten zurückfragen, ein Aufruf über `adminApi()`,
-   Rückmeldung in den Betriebsblock, danach `tick()`. Die Tabelle selbst liest
-   /healthz — was hier passiert, steht nach dem Tick in models[].hosts[].policy. */
+/* ── Model policy: set and take back (issue #11) ──────────────────────────── */
+/* The same path as for maintenance and calibration: check the key, confirm on the
+   incisive steps, a call via `adminApi()`,
+   feedback in the operations block, then `tick()`. The table itself reads
+   /healthz — what happens here stands in models[].hosts[].policy after the tick. */
 function policyNotice(text, cls) {
   const ops = $('ops');
   if (ops) ops.open = true;
@@ -5647,18 +5888,18 @@ function policyNotice(text, cls) {
   paintPolicy();
 }
 
-/* Ein Modellname darf einen Schrägstrich enthalten (`org/model`) und das
-   Backend nimmt `{model:path}`: je Segment kodieren, den Schrägstrich stehen
-   lassen — sonst wäre genau der Fall nicht adressierbar, für den es den
-   Pfadparameter gibt. */
+/* A model name may contain a slash (`org/model`) and the
+   backend takes `{model:path}`: encode per segment, leave the slash
+   standing — otherwise exactly the case would not be addressable for which the
+   path parameter exists. */
 const policyPath = (node, model) => '/admin/nodes/' + encodeURIComponent(node) +
   '/models/' + String(model).split('/').map(encodeURIComponent).join('/');
 
-/* Ein Satz aus der Antwort von GET/POST/DELETE — für den Betriebsblock. Die
-   Felder sind die der Admin-Sicht und nicht erfunden: `level` (der Zustand),
-   `listed` (wäre das Modell in /v1/models?) und `dispatch` (würde RIPPLE
-   hierhin routen?). Der Zustand ist ein Token; das Wort kommt aus dem Katalog
-   (#257), damit das deutsche Bild nicht `unlisted` schreibt. */
+/* One sentence from the answer of GET/POST/DELETE — for the operations block. The
+   fields are those of the admin view and not invented: `level` (the state),
+   `listed` (would the model be in /v1/models?) and `dispatch` (would RIPPLE
+   route here?). The state is a token; the word comes from the catalog
+   (#257), so the German view does not write `unlisted`. */
 const policyLine = (res, model) => {
   const row = ((res && res.models) || []).find(r => r.id === model);
   if (!row) return t('policy.saved');
@@ -5673,17 +5914,17 @@ async function modelPolicy(sel) {
   const was = sel.getAttribute('data-level') || '';
   const level = sel.value || '';
   if (level === was) return;
-  /* Ein leeres Feld ist kein Zielzustand, sondern „der Payload nennt keinen"
-     (#257): die Auswahl dort ist der Platzhalter, kein Auftrag. */
+  /* An empty field is no target state but "the payload names none"
+     (#257): the selection there is the placeholder, not an order. */
   if (!POLICY_LABEL.has(level)) { sel.value = was; return; }
   if (!adminKey()) { sel.value = was; policyNotice(keyHelp(), 'warn'); tick(); return; }
 
-  /* Die zwei Zielzustände, die der Client sieht: `hidden` und `unlisted`
-     nehmen das Modell aus /v1/models, sobald kein Knoten es mehr anbietet —
-     Hermes und opencode verlieren es dann aus ihrer Liste. Deshalb vorher
-     fragen, und ebenso beim Weg zurück nach `in_service`, weil auch der die
-     Liste verändert. `disabled` ist die stille Stufe und kommt ohne Rückfrage
-     aus, in beide Richtungen. */
+  /* The two target states the client sees: `hidden` and `unlisted`
+     take the model out of /v1/models as soon as no node offers it any more —
+     Hermes and opencode then lose it from their list. Therefore ask
+     first, and likewise on the way back to `in_service`, because that also changes
+     the list. `disabled` is the quiet level and does without confirmation,
+     in both directions. */
   const ask = level === 'hidden' ? t('policy.confirm_hide', {model: model, node: node})
     : level === 'unlisted' ? t('policy.confirm_unlist', {model: model, node: node})
     : (level === 'in_service' && (was === 'hidden' || was === 'unlisted'))
@@ -5692,17 +5933,17 @@ async function modelPolicy(sel) {
   if (ask && !window.confirm(ask)) { sel.value = was; return; }
 
   try {
-    /* Ein Weg für alle vier Zielzustände (#257): der Zustand ist der Wert, den
-       die Ablage speichert, also geht er als `level` an dieselbe Route, die das
-       Auswahlfeld schon schrieb. Kein zweiter Aufruf, kein DELETE: „in Betrieb"
-       ist ein Zustand wie die anderen drei und muss auch für ein Modell
-       funktionieren, das in keiner Aussaat steht. */
+    /* One path for all four target states (#257): the state is the value the
+       store saves, so it goes as `level` to the same route the
+       select field already wrote. No second call, no DELETE: "in Betrieb"
+       is a state like the other three and must also work for a model
+       that stands in no seed. */
     const res = await adminApi('POST', policyPath(node, model) +
                                '?level=' + encodeURIComponent(level));
     policyNotice(t('policy.notice', {node: node, model: model, line: policyLine(res, model)}), 'ok');
-    /* Der Zustand hat sich geändert: die Admin-Sicht, aus der die Liste der
-       Regeln ohne Zeile kommt, ist damit veraltet. Der nächste Tick liest sie
-       einmal nach — nicht jeder Tick, und nicht sofort ein zweiter Request. */
+    /* The state changed: the admin view from which the list of
+       rules without a row comes is therefore stale. The next tick reads it
+       once — not every tick, and not a second request right away. */
     policyStale = true;
   } catch (e) {
     sel.value = was;
@@ -5712,21 +5953,21 @@ async function modelPolicy(sel) {
   await tick();
 }
 
-/* ── Der Lock: das Schloss über dem Modellnamen (issue #23) ───────────────── */
-/* #21 hält den Zustand (die Datei, die Verweigerung, die Admin-Routen) und
-   meldet ihn in /healthz; hier steht nur die Bedienung. Das Schloss sitzt in
-   der Modellzelle und nicht in der Knotenspalte, weil der Lock je **Modell**
-   gilt: `hosts[].lock` sagt nur, wo er gerade etwas schützt (gesperrt *und*
-   dort geladen), `models[].lock` ist der Zustand, den das Icon zeigt.
+/* ── The lock: the padlock above the model name (issue #23) ───────────────── */
+/* #21 holds the state (the file, the refusal, the admin routes) and
+   reports it in /healthz; here only the control stands. The padlock sits in
+   the model cell and not in the node column, because the lock applies per **model**:
+   `hosts[].lock` says only where it currently protects something (locked *and*
+   loaded there), `models[].lock` is the state the icon shows.
 
-   FA-22: kein Icon-Set, kein Font-Glyph, keine externe Datei — ein Inline-SVG
-   mit zwei Pfaden. Die Farbe kommt aus `currentColor`, also aus dem
-   Stylesheet, und der Zustand hängt an `data-locked`: der 2-s-Patch schreibt
-   Attribut und Pfad um, ohne den Knoten zu ersetzen. Offen und geschlossen
-   unterscheiden sich in der Form des Bügels, nicht nur im Farbton. */
+   FA-22: no icon set, no font glyph, no external file — an inline SVG
+   with two paths. The colour comes from `currentColor`, thus from the
+   stylesheet, and the state hangs on `data-locked`: the 2 s patch rewrites
+   attribute and path without replacing the node. Open and closed
+   differ in the shape of the shackle, not only in the hue. */
 const LOCK_SHACKLE = {
-  open: 'M8 11V7a4 4 0 0 1 8 0',        // Bügel endet oben: offen
-  closed: 'M8 11V7a4 4 0 0 1 8 0v4',    // Bügel kommt am Körper an: zu
+  open: 'M8 11V7a4 4 0 0 1 8 0',        // shackle ends at the top: open
+  closed: 'M8 11V7a4 4 0 0 1 8 0v4',    // shackle meets the body: closed
 };
 
 const lockSvg = locked =>
@@ -5735,44 +5976,44 @@ const lockSvg = locked =>
   '<path d="' + (locked ? LOCK_SHACKLE.closed : LOCK_SHACKLE.open) + '" fill="none"' +
   ' stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
 
-/* Wo der Lock gerade etwas schützt: `hosts[].lock` ist „gesperrt **und** hier
-   geladen“ — die Kopie, die eine Verweigerung auslösen kann. */
+/* Where the lock currently protects something: `hosts[].lock` is "locked **and**
+   loaded here" — the copy that can trigger a refusal. */
 const lockHosts = m => (m.hosts || []).filter(x => x.lock).map(x => x.host).sort();
 
-/* Der dritte Zustand (issue #126): gesperrt, aber auf keinem Host resident
-   machbar. Die Aussage kommt aus der Admin-Sicht — `feasible === false` heißt
-   „mindestens ein Host bietet das Modell an und **keiner** kann es aufnehmen“.
-   `feasible === null` ist etwas anderes: kein Host bietet es an, der Lock ist
-   dann nicht falsch, nur gegenstandslos — und das Schloss bleibt still, wie
-   bisher. Ein oMLX-Builtin hat keinen Betreiber-Zustand und warnt nie. */
+/* The third state (issue #126): locked, but not feasible to make resident on any
+   host. The statement comes from the admin view — `feasible === false` means
+   "at least one host offers the model and **none** can take it".
+   `feasible === null` is something else: no host offers it, the lock is
+   then not wrong, only moot — and the padlock stays quiet, as
+   before. An oMLX builtin has no operator state and never warns. */
 const lockWarn = m => !m.builtin && !!m.lock && m.feasible === false;
 
-/* Sperrbar ist **jedes** Modell (issue #118): Sperrbarkeit ist eine Eigenschaft
-   des Modells, nicht seiner Routbarkeit. Der Lock sagt, was passiert, *wenn* ein
-   Modell resident ist — also muss er auf einem kalten Modell setzbar sein, auf
-   einem, das `unlisted` ist, und auf einem, das noch kein Knoten listet
-   (frischer oMLX-Start). #28 verweigerte solche Schreibvorgänge,
-   weil eine Sperre dort nichts verweigern könne; das war die falsche Frage.
-   Die eine Ausnahme ist kein Modell, sondern ein oMLX-Builtin (MarkItDown,
-   `builtin: true` aus `/healthz`): immer gesperrt, nicht aufhebbar. Sein Schloss
-   ist abgeschaltet und sagt im Tooltip warum, statt in eine 409 zu führen. */
+/* **Every** model is lockable (issue #118): lockability is a property
+   of the model, not of its routability. The lock says what happens *when* a
+   model is resident — so it must be settable on a cold model, on
+   one that is `unlisted`, and on one that no node lists yet
+   (fresh oMLX start). #28 refused such writes,
+   because a lock could refuse nothing there; that was the wrong question.
+   The one exception is no model but an oMLX builtin (MarkItDown,
+   `builtin: true` from `/healthz`): always locked, cannot be lifted. Its padlock
+   is disabled and says why in the tooltip, instead of leading into a 409. */
 
-/* Zustand, Wirkung und Quelle in einem Satz — dieselbe Regel wie bei jeder
-   Kennzahl: die Farbe verstärkt die Aussage, sie trägt sie nicht allein. */
+/* State, effect and source in one sentence — the same rule as for every
+   metric: colour reinforces the statement, it does not carry it alone. */
 const lockTip = (m, keyed) => {
-  /* Ein Builtin hat keinen Betreiber-Zustand: „offen" wäre dort eine Aussage,
-     die es nicht gibt. Der Tooltip nennt deshalb nur, was es ist — mit
-     derselben Quellenzeile wie jeder andere Tip der Seite, hier `builtin`
-     statt `lock`: der Zustand ist abgeleitet, nicht gespeichert (#118). */
+  /* A builtin has no operator state: "open" there would be a statement
+     that does not exist. The tooltip therefore names only what it is — with
+     the same source line as every other tip of the page, here `builtin`
+     instead of `lock`: the state is derived, not stored (#118). */
   if (m.builtin) return tipBody(['lock']) + '\n' +
     t('lock.builtin_tip', {model: m.id}) + '  ' +
     t('common.source') + ': /healthz → models[].builtin';
   const locked = !!m.lock;
   const here = lockHosts(m);
   const warn = lockWarn(m);
-  /* Der Warnsatz nennt Host und Grund aus der Admin-Sicht (#126) — und nur,
-     was die Antwort wirklich trägt: fehlt einer der beiden, gibt es keinen
-     halben Satz. Der kurze Zustand `lock.warn` steht in der Zustandszeile. */
+  /* The warning sentence names host and reason from the admin view (#126) — and only
+     what the answer really carries: if one of the two is missing, there is no
+     half sentence. The short state `lock.warn` stands in the state line. */
   const at = warn && m.feasible_host ? String(m.feasible_host) : '';
   const why = warn && m.feasible_reason ? String(m.feasible_reason) : '';
   return tipBody(['lock']) + '\n' +
@@ -5787,11 +6028,11 @@ const lockTip = (m, keyed) => {
     (keyed ? '' : t('lock.no_key', {help: keyHelp()}));
 };
 
-/* Der Knopf ist ohne Schlüssel sichtbar, aber wirkungslos. `aria-disabled`
-   statt `disabled`: ein abgeschaltetes Formularelement bekommt keine
-   Zeigerereignisse, dann käme der Tooltip nicht — und der nennt genau den
-   Grund. Der Klick prüft den Schlüssel selbst und tut sonst nichts; beim
-   Builtin prüft er `data-builtin` und schreibt gar nicht erst. */
+/* The button is visible without a key, but without effect. `aria-disabled`
+   instead of `disabled`: a disabled form element gets no
+   pointer events, then the tooltip would not come — and that names exactly the
+   reason. The click checks the key itself and otherwise does nothing; on a
+   builtin it checks `data-builtin` and does not write at all. */
 function lockButton(m, keyed) {
   const builtin = !!m.builtin;
   const locked = builtin || !!m.lock;
@@ -5800,36 +6041,36 @@ function lockButton(m, keyed) {
   return '<button type="button" class="model-lock tip" data-model="' + esc(m.id) + '"' +
     ' data-locked="' + (locked ? '1' : '0') + '"' +
     (builtin ? ' data-builtin="1"' : '') +
-    /* Der dritte Zustand ist ein Attribut, keine Klasse (#126): `data-warn`
-       steht nur, wenn er gilt, und das Stylesheet hängt Kontur und
-       Ausrufezeichen daran — der Zustand überlebt also auch den Graustufen-
-       Blick. Die Farbe verstärkt ihn, sie trägt ihn nicht. */
+    /* The third state is an attribute, not a class (#126): `data-warn`
+       stands only when it applies, and the stylesheet hangs contour and
+       exclamation mark on it — the state therefore survives the grayscale
+       view too. Colour reinforces it, it does not carry it. */
     (warn ? ' data-warn="1"' : '') +
     ' data-tip="' + esc(lockTip(m, keyed)) + '"' +
     ' aria-disabled="' + (inert ? 'true' : 'false') + '"' +
     ' aria-label="' + esc(t('lock.aria', {model: m.id,
       state: warn ? t('lock.warn') : (locked ? t('lock.closed') : t('lock.open'))})) + '"' +
-    /* Der `title` der Zelle gilt sonst auch für das Schloss — zwei Tooltips
-       übereinander. Ein leerer `title` schaltet den geerbten ab. */
+    /* The cell’s `title` otherwise applies to the padlock too — two tooltips
+       on top of each other. An empty `title` turns off the inherited one. */
     ' title="" onclick="modelLock(this)">' + lockSvg(locked) + '</button>';
 }
 
-/* `{model:path}` im Backend: je Segment kodieren, den Schrägstrich stehen
-   lassen — dieselbe Regel wie bei der Policy (#11), sonst wäre `org/model`
-   genau in dem Fall nicht adressierbar, für den es den Pfadparameter gibt. */
+/* `{model:path}` in the backend: encode per segment, leave the slash
+   standing — the same rule as for the policy (#11), or `org/model`
+   would not be addressable exactly in the case the path parameter exists for. */
 const lockPath = model => '/admin/models/' +
   String(model).split('/').map(encodeURIComponent).join('/') + '/lock';
 
-/* Ein Satz aus der Antwort des Schreibens — die Admin-Sicht, nicht erfunden. */
+/* One sentence from the answer of the write — the admin view, not invented. */
 const lockLine = (res, model) => {
   const row = ((res && res.models) || []).find(r => r.id === model);
   if (!row) return t('lock.saved');
   const here = (row.hosts || []).filter(x => x.lock).map(x => x.host);
-  /* Der Lock ist gespeichert, wirkt aber nicht (#126): `feasible === false`
-     heißt, kein Host kann das Modell aufnehmen. Die Notiz sagt das mit dem
-     Grund aus derselben Antwort, statt den Betreiber bis zum nächsten Preload
-     warten zu lassen. Fehlt der Grund, steht der Strich, den die Seite für
-     einen fehlenden Wert setzt — kein erfundener Satz. */
+  /* The lock is stored but has no effect (#126): `feasible === false`
+     means no host can take the model. The note says that with the
+     reason from the same answer, instead of letting the operator wait until the next preload.
+     If the reason is missing, the dash stands that the page sets for
+     a missing value — no invented sentence. */
   const warn = row.lock && row.feasible === false;
   return (row.lock ? t('lock.locked') : t('lock.free')) +
     (row.lock
@@ -5840,9 +6081,9 @@ const lockLine = (res, model) => {
       reason: row.feasible_reason || '—'}) : '');
 };
 
-/* Der Zustand aus der Antwort lokal nachziehen, damit das Schloss sofort kippt
-   — ohne eine zweite Anfrage. Der nächste 2-s-Tick bestätigt ihn aus /healthz,
-   der einen Quelle; die Admin-Sicht ist nur die Antwort auf den Klick. */
+/* Pull the state from the answer locally, so the padlock flips at once
+   — without a second request. The next 2 s tick confirms it from /healthz,
+   the one source; the admin view is only the answer to the click. */
 function applyLockView(view, model) {
   if (!last || !view) return;
   const row = ((view.models) || []).find(r => r.id === model);
@@ -5851,32 +6092,32 @@ function applyLockView(view, model) {
   m.lock = !!row.lock;
   m.lock_reason = row.lock_reason === undefined ? null : row.lock_reason;
   if (row.builtin !== undefined) m.builtin = !!row.builtin;
-  /* Die Machbarkeit kommt aus derselben Antwort (#126): beide Schreib-Endpunkte
-     liefern `_models_lock_view()`, also dieselben drei Felder wie das Lesen. */
+  /* The feasibility comes from the same answer (#126): both write endpoints
+     deliver `_models_lock_view()`, thus the same three fields as the read. */
   if (row.feasible !== undefined) m.feasible = row.feasible;
   if (row.feasible_reason !== undefined) m.feasible_reason = row.feasible_reason;
   if (row.feasible_host !== undefined) m.feasible_host = row.feasible_host;
-  /* Die Antwort ist die frischeste Sicht, die die Seite hat: sie wandert in den
-     Zwischenspeicher, damit der nächste /healthz-Tick den Warnzustand nicht
-     wieder ausradiert (#126). */
+  /* The answer is the freshest view the page has: it moves into the
+     cache, so the next /healthz tick does not wipe the warning state
+     again (#126). */
   rememberFeasibility(view.models);
   const byHost = new Map((row.hosts || []).map(x => [x.host, !!x.lock]));
   (m.hosts || []).forEach(x => { if (byHost.has(x.host)) x.lock = byHost.get(x.host); });
   apply('models', renderModels(last.h));
 }
 
-/* Die Machbarkeit ist keine /healthz-Angabe: sie steht nur in der Admin-Sicht
-   (`GET /admin/models`). Der 2-s-Takt ersetzt `last.h` durch einen frischen
-   /healthz-Abzug — ohne diesen Zwischenspeicher wäre der Warnzustand zwei
-   Sekunden nach dem Start wieder weg. Gelesen wird beim Start und mit der
-   Antwort jedes Klicks; ändert sich der Speicher dazwischen, zeigt sich das mit
-   dem nächsten Klick oder einem Reload, nicht mit einer Anfrage alle zwei
-   Sekunden (der Takt bleibt bei seinen drei Endpunkten). */
+/* Feasibility is no /healthz field: it stands only in the admin view
+   (`GET /admin/models`). The 2 s tick replaces `last.h` with a fresh
+   /healthz fetch — without this cache the warning state would be gone
+   two seconds after startup. Read at startup and with the
+   answer of every click; if the store changes in between, that shows with
+   the next click or a reload, not with a request every two
+   seconds (the tick stays with its three endpoints). */
 const feasibleById = new Map();
 
 function rememberFeasibility(rows) {
   (rows || []).forEach(r => {
-    if (r.feasible === undefined) return;      // eine ältere Antwort sagt nichts
+    if (r.feasible === undefined) return;      // an older answer says nothing
     feasibleById.set(r.id, {
       feasible: r.feasible,
       feasible_reason: r.feasible_reason === undefined ? null : r.feasible_reason,
@@ -5896,12 +6137,12 @@ function mergeFeasibility(h) {
   return h;
 }
 
-/* Die Machbarkeit **vor** dem Klick (#126): ein Lock auf ein Modell, das
-   nirgends mehr Platz hat, ist gespeichert und trotzdem wirkungslos — ohne
-   diese Zeile merkt der Betreiber das erst beim nächsten Preload. `GET
-   /admin/models` trägt je Modell `feasible`, `feasible_reason` und
-   `feasible_host`; die Seite legt genau diese drei an die Zeilen, die sie
-   schon zeigt, und zeichnet die Tabelle neu. Alles andere bleibt /healthz. */
+/* The feasibility **before** the click (#126): a lock on a model that
+   has no room anywhere is stored and still without effect — without
+   this line the operator notices that only at the next preload. `GET
+   /admin/models` carries per model `feasible`, `feasible_reason` and
+   `feasible_host`; the page puts exactly these three onto the rows it
+   already shows, and redraws the table. Everything else stays /healthz. */
 function applyFeasibility(view) {
   if (!last || !view) return;
   rememberFeasibility(view.models);
@@ -5909,39 +6150,39 @@ function applyFeasibility(view) {
   apply('models', renderModels(last.h));
 }
 
-/* Einmal beim Start, und nur mit Schlüssel: ohne Schlüssel antwortet die Route
-   403, und eine Anfrage, deren Antwort feststeht, ist keine Messung. Der
-   2-s-Takt bleibt bei seinen drei Endpunkten — die Machbarkeit ändert sich mit
-   dem Speicher, nicht mit der Sekunde. Nach einem Klick zieht `applyLockView`
-   sie aus der Antwort des Schreibens nach. */
+/* Once at startup, and only with a key: without a key the route answers
+   403, and a request whose answer is certain is no measurement. The
+   2 s tick stays with its three endpoints — feasibility changes with
+   the store, not with the second. After a click `applyLockView`
+   pulls it from the answer of the write. */
 async function loadFeasibility() {
   if (!adminKey() || !last) return;
   try {
     applyFeasibility(await adminApi('GET', '/admin/models'));
-    /* Dieselbe Antwort beantwortet die Frage des Chips (#130): der Schlüssel
-       im Tab ist gültig, der Tab ist Admin. */
+    /* The same answer answers the chip’s question (#130): the key
+       in the tab is valid, the tab is admin. */
     adminBooted(true);
   } catch (e) {
-    /* Nicht gelesen heißt unbekannt, nicht „machbar": die Zeilen behalten
-       `feasible: null`, und das Schloss bleibt still, statt eine Warnung zu
-       behaupten, die niemand gesehen hat. Und der Chip behauptet keinen Admin:
-       ein Schlüssel, der hier scheitert, wird gelöscht. */
+    /* Not read means unknown, not "feasible": the rows keep
+       `feasible: null`, and the padlock stays quiet, instead of claiming a warning
+       nobody has seen. And the chip claims no admin:
+       a key that fails here is deleted. */
     adminBooted(false);
   }
 }
 
-/* Derselbe Weg wie bei Policy, Wartung und Kalibrierung: Schlüssel prüfen,
-   rückfragen, ein Aufruf über `adminApi()`, Rückmeldung in den Betriebsblock.
-   Beide Richtungen fragen — beide ändern, was die Flotte annimmt. Ein Klick
-   kostet genau einen Request: POST zum Sperren, DELETE zum Aufheben. */
+/* The same path as for policy, maintenance and calibration: check the key,
+   confirm, a call via `adminApi()`, feedback in the operations block.
+   Both directions ask — both change what the fleet accepts. One click
+   costs exactly one request: POST to lock, DELETE to lift. */
 async function modelLock(btn) {
   const model = btn.getAttribute('data-model') || '';
-  /* Ein oMLX-Builtin wird gar nicht erst geschrieben (issue #118): das Backend
-     verweigert beide Richtungen mit 409 `lock_builtin`, und ein Klick, der nur
-     eine Absage erzeugen kann, ist eine Sackgasse. Der Tooltip sagt warum. */
+  /* An oMLX builtin is not written at all (issue #118): the backend
+     refuses both directions with 409 `lock_builtin`, and a click that can only
+     produce a refusal is a dead end. The tooltip says why. */
   if (btn.getAttribute('data-builtin') === '1') return;
   const locked = btn.getAttribute('data-locked') === '1';
-  if (!adminKey()) return;                      // sichtbar, aber wirkungslos
+  if (!adminKey()) return;                      // visible, but without effect
   const ask = locked
     ? t('lock.confirm_unlock', {model: model})
     : t('lock.confirm_lock', {model: model});
@@ -6241,31 +6482,31 @@ async function restartNow() {
   await restartAccepted(res);
 }
 
-/* ── 7 Knoten: aufnehmen und entfernen (issue #71) ─────────────────────────── */
-/* Zwei Wege hinein, einer hinaus — und keiner davon ohne Bestätigung:
+/* ── 7 Nodes: take in and remove (issue #71) ─────────────────────────────── */
+/* Two ways in, one out — and none of them without confirmation:
 
-   - per Adresse: `POST /admin/nodes?dry_run=true` liest den Knoten (node_id,
-     Modellliste, Speicher, gemessene Umlaufzeit, abgeleiteter Standort) und
-     schreibt nichts. Erst der zweite Aufruf, nach der Rückfrage, ändert die
-     Flotte.
-   - per Suche: `POST /admin/discover` läuft über ein CIDR und liefert je
-     Antwort denselben Steckbrief; ein Klick übernimmt die Adresse in den
-     ersten Weg, damit die Vorschau für beide Wege derselbe Code ist.
-   - hinaus: `DELETE /admin/nodes/{name}` ist der Drain aus #70. Der Dialog
-     nennt, was in Flug ist und wie lange gewartet wird, bevor er fragt.
+   - by address: `POST /admin/nodes?dry_run=true` reads the node (node_id,
+     model list, memory, measured latency, derived site) and
+     writes nothing. Only the second call, after the confirmation, changes the
+     fleet.
+   - by search: `POST /admin/discover` runs over a CIDR and delivers the same
+     profile per answer; a click takes the address into the
+     first path, so the preview is the same code for both paths.
+   - out: `DELETE /admin/nodes/{name}` is the drain from #70. The dialog
+     names what is in flight and how long it waits before asking.
 
-   Warum die Felder den 2-s-Takt überleben: die Adress- und CIDR-Felder stehen
-   in der Shell (`dashboard.py`) und werden von keinem Patch berührt. Die vier
-   Felder der Vorschau (Name, Gewicht, Standort, Rolle) leben in `nodeState`:
-   was getippt wird, steht dort, und der nächste Tick baut dieselbe Zeichenkette
-   und schreibt deshalb nichts. Zusätzlich hält `applyNode()` jeden Patch
-   zurück, solange der Fokus in einem Eingabefeld dieses Kastens steht — ein
-   ersetztes Feld verliert Text und Cursor, und beides ist teurer als ein Tick
-   Verzögerung. */
-/* `admin` ist der abgewiesene Admin-Schlüssel (#156): der Server schickt ihn mit
-   `step: "admin"` statt einer blossen 401, und der Satz nennt dann die Ursache —
-   der Tab hält den vorherigen Schlüssel, der aktuelle steht in `config.yaml`.
-   Ohne diesen Eintrag läse sich eine rotierte Kennung wie ein kaputter Knoten. */
+   Why the fields survive the 2 s tick: the address and CIDR fields stand
+   in the shell (`dashboard.py`) and are touched by no patch. The four
+   preview fields (name, weight, site, role) live in `nodeState`:
+   what is typed stands there, and the next tick builds the same string
+   and therefore writes nothing. In addition `applyNode()` holds back every patch
+   while focus is in an input field of this box — a
+   replaced field loses text and cursor, and both are more expensive than a tick
+   delay. */
+/* `admin` is the rejected admin key (#156): the server sends it with
+   `step: "admin"` instead of a bare 401, and the sentence then names the cause —
+   the tab holds the previous key, the current one stands in `config.yaml`.
+   Without this entry a rotated credential would read like a broken node. */
 const NODE_STEPS = {resolve: 'nodes.err.resolve', node_id: 'nodes.err.node_id',
                     models: 'nodes.err.models', cidr: 'nodes.err.cidr',
                     admin: 'nodes.err.admin'};
@@ -6295,11 +6536,11 @@ function nodeNotice(text, cls, tip) {
   paintNodes();
 }
 
-/* Der Server nennt den Schritt (`resolve`, `node_id`, `models`, `cidr`); die
-   Seite macht daraus einen Satz in ihrer Sprache und behält seinen Wortlaut als
-   Tooltip — dieselbe Regel wie bei den Abbruchgründen des Neustarts (#29). Ein
-   Schritt ohne Katalogtext fällt auf `nodes.err.other` zurück, damit eine neue
-   Fehlerart nicht als leerer Kasten erscheint. */
+/* The server names the step (`resolve`, `node_id`, `models`, `cidr`); the
+   page turns that into a sentence in its language and keeps its wording as
+   tooltip — the same rule as for the abort reasons of the restart (#29). A
+   step without catalog text falls back to `nodes.err.other`, so a new
+   error kind does not appear as an empty box. */
 function nodeError(e) {
   const data = (e && e.data) || {};
   const err = data.error || data || {};
@@ -6309,9 +6550,9 @@ function nodeError(e) {
           tip: detail || null};
 }
 
-/* Was in den vier Feldern steht, ist die Wahrheit — nicht der Zustand von
-   vorhin: der Klick liest sie, bevor er sendet (dieselbe Regel wie `replValue`
-   im Replikationsformular). */
+/* What stands in the four fields is the truth — not the state from
+   before: the click reads them before sending (the same rule as `replValue`
+   in the replication form). */
 function nodeReadDraft() {
   const d = nodeState.draft;
   const take = (id, key) => {
@@ -6325,10 +6566,10 @@ function nodeReadDraft() {
   return d;
 }
 
-/* Ein Feld, in dem gerade getippt wird, wird von keinem Tick ersetzt. Der
-   Patch wird dann auf den nächsten Tick vertagt; der nächste Tick kommt in
-   zwei Sekunden, und ein Formular, das den Text verliert, ist der teurere
-   Fehler. */
+/* A field being typed in is not replaced by any tick. The
+   patch is then postponed to the next tick; the next tick comes in
+   two seconds, and a form that loses the text is the more expensive
+   mistake. */
 function applyNode(id, html) {
   const host = $(id);
   if (!host) return;
@@ -6351,7 +6592,7 @@ function paintNodes(h, c) {
   applyNode('nodeList', renderNodeList(health));
 }
 
-/* ── 7.1 Die Vorschau: was der Knoten ist, bevor er dazugehört ────────────── */
+/* ── 7.1 The preview: what the node is before it belongs ──────────────────── */
 async function nodePreview(address) {
   if (!adminKey()) { nodeNotice(keyHelp(), 'warn'); return; }
   const addr = (typeof address === 'string' && address) || nodeValue('nodeAddress');
@@ -6362,17 +6603,17 @@ async function nodePreview(address) {
   nodeState.msg = null;
   paintNodes();
   try {
-    /* Der Schlüssel des Knotens selbst (#161): ein Knoten erbt nichts von
-       `defaults`, also muss die Vorschau mit demselben Schlüssel lesen, mit dem
-       der echte POST ihn später aufnimmt — sonst steht hier „0 Modelle" und
-       nach dem Hinzufügen auch. Leer heißt: nur lesend, und das wird gesagt. */
+    /* The node’s own key (#161): a node inherits nothing from
+       `defaults`, so the preview must read with the same key with which
+       the real POST later takes it in — otherwise "0 models" stands here and
+       after adding too. Empty means: read-only, and that is said. */
     const body = {address: addr};
     const key = nodeValue('nodeApiKey');
     if (key) body.api_key = key;
     const p = await adminApi('POST', '/admin/nodes?dry_run=true', body);
     nodeState.preview = p;
-    /* Die drei Entscheidungen mit ihren gemessenen Vorgaben: gleiches Gewicht,
-       der aus der Adresse abgeleitete Standort, Rolle `worker`. */
+    /* The three decisions with their measured defaults: equal weight,
+       the site derived from the address, role `worker`. */
     nodeState.draft = {
       name: p.name || '',
       weight: String(p.weight === null || p.weight === undefined ? 1 : p.weight),
@@ -6393,7 +6634,7 @@ function nodeCancel() {
   paintNodes();
 }
 
-/* Der eine Klick, der schreibt: was in der Vorschau steht, geht so hinaus. */
+/* The one click that writes: what stands in the preview goes out as is. */
 async function nodeAdd() {
   const p = nodeState.preview;
   if (!p || nodeState.busy) return;
@@ -6406,8 +6647,8 @@ async function nodeAdd() {
     role: d.role || 'worker',
   };
   if (d.site) body.site = d.site;
-  /* Derselbe Schlüssel wie in der Vorschau (#161): das Feld steht im Shell-
-     Formular, nicht in der Karte, also ist der gelesene Wert der getippte. */
+  /* The same key as in the preview (#161): the field stands in the shell
+     form, not in the card, so the read value is the typed one. */
   const key = nodeValue('nodeApiKey');
   if (key) body.api_key = key;
   const ok = window.confirm(t('nodes.confirm', {
@@ -6420,9 +6661,9 @@ async function nodeAdd() {
   try {
     const res = await adminApi('POST', '/admin/nodes', body);
     nodeState.preview = null;
-    /* Null Modelle sind ein Befund, keine Eigenschaft des Knotens (#161): ohne
-       Schlüssel ist die Modellliste nicht lesbar, und das sagt die Meldung —
-       statt „0 Modelle" als hätte die Maschine nichts. */
+    /* Zero models are a finding, not a property of the node (#161): without
+       a key the model list is not readable, and the message says that —
+       instead of "0 models" as if the machine had nothing. */
     if (!res.models && res.models_error) {
       nodeNotice(t('nodes.added_readonly', {name: body.name,
                                             detail: res.models_error}), 'warn');
@@ -6439,7 +6680,7 @@ async function nodeAdd() {
   paintNodes();
 }
 
-/* ── 7.2 Die Suche: derselbe Steckbrief je Antwort ────────────────────────── */
+/* ── 7.2 The search: the same profile per answer ─────────────────────────── */
 async function nodeScan() {
   if (!adminKey()) { nodeNotice(keyHelp(), 'warn'); return; }
   const cidr = nodeValue('nodeCidr');
@@ -6460,15 +6701,15 @@ async function nodeScan() {
   paintNodes();
 }
 
-/* Ein Klick auf einen Fund ist kein zweiter Weg zum Hinzufügen: er füllt das
-   Adressfeld und läuft durch dieselbe Vorschau wie 7.1. */
+/* A click on a find is no second way to add: it fills the
+   address field and runs through the same preview as 7.1. */
 function nodePick(address) {
   const el = $('nodeAddress');
   if (el) el.value = address;
   return nodePreview(address);
 }
 
-/* ── 7.3 Der Drain-Dialog (issue #70) ─────────────────────────────────────── */
+/* ── 7.3 The drain dialog (issue #70) ────────────────────────────────────── */
 function nodeAskRemove(name) {
   if (!adminKey()) { nodeNotice(keyHelp(), 'warn'); return; }
   const h = last && last.h;
@@ -6486,8 +6727,8 @@ function nodeAskRemove(name) {
   paintNodes();
 }
 
-/* Was auf dem Knoten läuft, aus dem Buch, das RIPPLE ohnehin führt:
-   `/healthz → models[].hosts[]` trägt `inflight` je (Modell, Knoten). */
+/* What runs on the node, from the book RIPPLE keeps anyway:
+   `/healthz → models[].hosts[]` carries `inflight` per (model, node). */
 function nodeRunning(h, name) {
   const out = [];
   for (const m of ((h && h.models) || [])) {
@@ -6522,9 +6763,9 @@ async function nodeDrainConfirm() {
     const data = (e && e.data) || {};
     const err = data.error || data || {};
     if (err.code === 'drain_timeout') {
-      /* Nichts wurde entfernt: der Knoten ist ausgesetzt, nicht halb weg. Die
-         Zahlen der Antwort ersetzen die der Seite, damit der Dialog den
-         aktuellen Stand zeigt und nicht den von vor dem Klick. */
+      /* Nothing was removed: the node is suspended, not half gone. The
+         numbers of the answer replace the page’s, so the dialog shows the
+         current state and not the one from before the click. */
       d.inflight = typeof err.inflight === 'number' ? err.inflight : d.inflight;
       d.models = err.models || d.models;
       d.deadline = typeof err.deadline_seconds === 'number' ? err.deadline_seconds : d.deadline;
@@ -6541,8 +6782,8 @@ async function nodeDrainConfirm() {
   paintNodes();
 }
 
-/* Der Ausweg aus einem Drain, der nicht zu Ende kommt: aussetzen statt
-   entfernen. Derselbe Endpunkt, den #70 dafür anbietet. */
+/* The way out of a drain that does not finish: suspend instead of
+   remove. The same endpoint #70 offers for that. */
 async function nodeDrainDisable() {
   const d = nodeState.drain;
   if (!d || d.busy) return;
@@ -6562,7 +6803,7 @@ async function nodeDrainDisable() {
   paintNodes();
 }
 
-/* ── 7 Die drei Kästen ────────────────────────────────────────────────────── */
+/* ── 7 The three boxes ────────────────────────────────────────────────────── */
 const nodeField = (id, label, value, type) =>
   '<label class="node-field"><span>' + esc(label) + '</span>' +
   '<input id="' + id + '" type="' + type + '" value="' + esc(value) + '"' +
@@ -6573,10 +6814,10 @@ const nodeSelect = (id, label, options) =>
   '<label class="node-field"><span>' + esc(label) + '</span>' +
   '<select id="' + id + '">' + options + '</select></label>';
 
-/* Der Standort, den die Adresse ergibt — und der Widerspruch, wenn der
-   Betreiber einen anderen wählt (#67). Beides steht als Satz da, nicht als
-   Farbe: der Standort ist eine Lage, keine Routing-Regel, und ein Knoten
-   außerhalb jedes Standorts lässt sich trotzdem aufnehmen. */
+/* The site the address yields — and the contradiction when the
+   operator chooses another (#67). Both stand as a sentence, not as
+   colour: the site is a location, no routing rule, and a node
+   outside every site can still be taken in. */
 function nodeSiteLine(p) {
   if (p.site_mismatch) {
     return '<div class="calib-line warn">⚠ ' + esc(t('nodes.site_mismatch', {
@@ -6611,7 +6852,7 @@ function renderNodePreview(c) {
       esc(t(p.step ? 'nodes.preview_partial' : 'nodes.preview_ok')) + '</span>' +
     '<span class="chip">' + esc(t('nodes.dry_run')) + '</span></div>');
 
-  /* Vier Zahlen, jede mit ihrer Quelle (Tooltip-Konvention der Seite). */
+  /* Four numbers, each with its source (the page’s tooltip convention). */
   parts.push('<div class="node-facts">' +
     '<div class="calib-line num">' + T('node_id',
       '<b>' + esc(t('nodes.node_id')) + '</b> ' + esc(p.node_id || '—')) + '</div>' +
@@ -6628,8 +6869,8 @@ function renderNodePreview(c) {
     '</div>');
 
   parts.push(nodeSiteLine(p));
-  /* Ohne Schlüssel liest niemand die Modellliste (#161) — das ist ein Zustand,
-     den der Betreiber gewählt hat, und er steht als Satz da, nicht als Lücke. */
+  /* Without a key nobody reads the model list (#161) — that is a state
+     the operator chose, and it stands as a sentence, not as a gap. */
   if (p.keyed === false && !models.length) {
     parts.push('<div class="calib-line">' + esc(t('nodes.readonly')) + '</div>');
   }
@@ -6638,7 +6879,7 @@ function renderNodePreview(c) {
       ': ' + esc(p.models_error) + '</div>');
   }
 
-  /* Die drei Entscheidungen plus der Name — mit den gemessenen Vorgaben. */
+  /* The three decisions plus the name — with the measured defaults. */
   const sites = ((c && c.sites) || []).map(s => s.id);
   if (p.site_derived && sites.indexOf(p.site_derived) === -1) sites.push(p.site_derived);
   const siteOpts = ['<option value="">—</option>'].concat(sites.map(id =>
@@ -6746,8 +6987,8 @@ function renderNodeList(h) {
   const hosts = (h && h.hosts) || [];
   if (!hosts.length) return '<div class="calib-line">' + esc(t('panel.nodes.empty')) + '</div>';
   return hosts.map(x => {
-    /* Ein Knoten aus `config.yaml` ist die Basis und wird nie gelöscht (#70):
-       der Knopf ist aus und sagt warum, statt den 409 abzuwarten. */
+    /* A node from `config.yaml` is the base and is never deleted (#70):
+       the button is off and says why, instead of waiting for the 409. */
     const fixed = x.source === 'config';
     const why = !keyed ? keyHelp() : fixed ? t('nodes.remove_config') : '';
     return '<div class="node-row" data-key="node-' + esc(x.name) + '">' +
@@ -6765,9 +7006,9 @@ function renderNodeList(h) {
   }).join('');
 }
 
-/* Was getippt wird, wandert in den Zustand — der nächste Tick baut daraus
-   dieselbe Zeichenkette, und deshalb schreibt er nichts. Die Feld-Ids sind die
-   einzige Zuordnung, die nötig ist. */
+/* What is typed moves into the state — the next tick builds the
+   same string from it, and therefore writes nothing. The field ids are the
+   only mapping that is needed. */
 function nodeInputChanged(el) {
   if (!el || !el.id) return;
   const d = nodeState.draft;
@@ -6795,7 +7036,7 @@ document.addEventListener('change', ev => {
   else if (el.id === 'logFilterHost') logSetFilter({host: el.value});
 });
 
-/* ── DOM-Patch statt Vollreload ───────────────────────────────────────────── */
+/* ── DOM patch instead of full reload ────────────────────────────────────── */
 /* Each tick builds HTML strings and pushes them through `apply()`. If the
    string is identical to the last one, nothing is touched at all — that alone
    is what keeps the 2 s tick from flickering. Otherwise the children are
@@ -6868,16 +7109,20 @@ function renderUpdate(h) {
     esc(t('update.available', {v: u.latest})) + ' <code>ripple update</code></a>';
 }
 
-/* ── Ein Tick ─────────────────────────────────────────────────────────────── */
+/* ── One tick ────────────────────────────────────────────────────────────── */
 function render(h, s, c) {
   rememberCapability(c);
-  /* Die `/config`-Sicht für den Verteilungs-Block (#202): `renderDist` bekommt
-     sie unten mit, und ein direkter Aufruf (DOM-Stub) findet sie hier. */
+  /* The `/config` view for the distribution block (#202): `renderDist` gets
+     it passed below, and a direct call (DOM stub) finds it here. */
   distConfig = c;
   apply('legend', renderLegend());
   apply('banners', renderBanners(h));
   apply('fleet', renderFleet(h));
   apply('models', renderModels(h));
+  /* #343: the period bar lives at the head of §2 in the shell; the tick paints
+     it beside the block it governs, so a language switch and a period change
+     both reach it. */
+  apply('periodBar', renderPeriodBar(h));
   apply('dist', renderDist(h, s, c));
   apply('threads', renderThreads(h));
   apply('load', renderLoad(h));
@@ -6892,21 +7137,21 @@ function render(h, s, c) {
   apply('replPanel', renderReplication(h));
   apply('policyPanel', renderPolicyPanel());
   apply('restartPanel', renderRestart(h));
-  /* Der Knoten-Tab (issue #71). Er hängt nicht an `apply()` direkt, sondern an
-     `applyNode()`: ein Feld, in dem gerade getippt wird, wird nicht ersetzt. */
+  /* The node tab (issue #71). It hangs not directly on `apply()` but on
+     `applyNode()`: a field being typed in is not replaced. */
   paintNodes(h, c);
-  /* Der Patch ersetzt Knoten; ein ersetzter Knoten feuert kein `pointerout`.
-     Ohne diese Zeile bliebe der Kasten mit dem Text eines Elements stehen,
-     das es nicht mehr gibt. */
+  /* The patch replaces nodes; a replaced node fires no `pointerout`.
+     Without this line the box would stay with the text of an element
+     that no longer exists. */
   if (tipOwner && !tipOwner.isConnected) tipHide();
   apply('snapTime', T('taken', esc(clock(new Date()))));
   /* The update offer (issue #123): the header line, or nothing. It hangs on the
      same tick as everything else, so a language switch redraws it without a
      reload and an answer that arrives late appears within 2 s. */
   apply('updateHint', renderUpdate(h));
-  /* Die Herkunft der Zahlen („Live-Abzug von /healthz und /stats") steht als
-     Tooltip an der Uhr statt als eigene Zeile im Kopf (#57). Jeder Tick setzt
-     sie neu, damit ein Sprachwechsel ohne Reload mitgeht. */
+  /* The origin of the numbers ("live fetch from /healthz and /stats") stands as
+     tooltip at the clock instead of as its own line in the header (#57). Every tick sets
+     it anew, so a language switch without reload comes along. */
   const snapSrc = document.querySelector('.snap-src');
   const snapWhen = document.getElementById('snapWhen');
   if (snapSrc && snapWhen) snapWhen.setAttribute('data-tip', snapSrc.textContent.trim());
@@ -6927,15 +7172,15 @@ async function tick() {
       fetch('/config').then(r => r.json()),
     ]);
     last = {h, s, c};
-    /* Der /healthz-Abzug trägt die Machbarkeit nicht (#126): sie kommt aus der
-       zuletzt gelesenen Admin-Sicht und wird hier an die neuen Zeilen gelegt,
-       damit der Warnzustand den 2-s-Takt überlebt. */
+    /* The /healthz fetch carries no feasibility (#126): it comes from the
+       last-read admin view and is put onto the new rows here,
+       so the warning state survives the 2 s tick. */
     mergeFeasibility(h);
     render(h, s, c);
-    /* Eine Änderung an der Policy ist der eine Moment, in dem die Admin-Sicht
-       der Regeln veraltet ist: einmal nachlesen, im ersten Tick danach. Ohne
-       Schlüssel gibt es nichts zu lesen, und ein Tick ohne Änderung stellt keine
-       Admin-Anfrage — der 2-s-Takt bleibt bei drei Requests. */
+    /* A change to the policy is the one moment the admin view
+       of the rules is stale: read once, in the first tick after. Without
+       a key there is nothing to read, and a tick without change makes no
+       admin request — the 2 s tick stays at three requests. */
     if (policyStale) {
       policyStale = false;
       await loadPolicyOrphans();
@@ -6947,11 +7192,11 @@ async function tick() {
   }
 }
 
-/* Start: erst die Kataloge, dann die Sprache (GUI-Wahl, sonst Systemsprache,
-   sonst Englisch) und der erste Tick. Ohne Katalog läuft die Seite mit ids
-   weiter — sie bleibt lesbar, statt leer zu sein. `ready` ist dasselbe
-   Versprechen für die Testharnesse: erst wenn es erfüllt ist, sind Kataloge
-   und erster Tick da. */
+/* Start: first the catalogs, then the language (GUI choice, else system language,
+   else English) and the first tick. Without a catalog the page keeps running with ids
+   — it stays readable instead of empty. `ready` is the same
+   promise for the test harnesses: only when it is fulfilled are catalogs
+   and first tick there. */
 const ready = (async () => {
   await loadCatalogs();
   applyLang(storedLang() || systemLang() || FALLBACK);
@@ -6959,18 +7204,18 @@ const ready = (async () => {
   if (sel && typeof sel.addEventListener === 'function') {
     sel.addEventListener('change', ev => chooseLang(ev.target.value));
   }
-  /* Der Tab kommt aus dem Hash, nicht aus einem gespeicherten Zustand: ein
-     Reload mit `#models` landet auf `Modelle`, ein Reload ohne Hash auf
+  /* The tab comes from the hash, not from a stored state: a
+     reload with `#models` lands on `Modelle`, a reload without hash on
      `Flotte`. */
   applyHash();
   await tick();
-  /* Der Warnzustand am Schloss muss vor dem ersten Klick da sein (#126): die
-     Machbarkeit steht nur in der Admin-Sicht, nicht in /healthz. Einmal, mit
-     Schlüssel, nach dem ersten Tick — ohne Schlüssel kostet sie keinen Request. */
+  /* The warning state on the padlock must be there before the first click (#126):
+     feasibility stands only in the admin view, not in /healthz. Once, with
+     a key, after the first tick — without a key it costs no request. */
   await loadFeasibility();
   startTick();
-  /* Der 1-s-Takt der Fristen lebt neben dem 2-s-Patch: er schreibt nur den Text
-     der `data-deadline`-Elemente und rendert keinen Block neu (#34). */
+  /* The 1 s tick of the deadlines lives beside the 2 s patch: it writes only the text
+     of the `data-deadline` elements and re-renders no block (#34). */
   startDeadlines();
 })();
 
@@ -6978,35 +7223,35 @@ const ready = (async () => {
    are pure string builders, so a DOM stub can measure what they produce. */
 globalThis.RIPPLE = {
   renderFleet, renderModels, renderDist, renderThreads, renderLog,
-  /* Die Naht des Verteilungs-Blocks (#202): der Key und der Hinweis, den er
-     bedeutet — als öffentliche Fläche, damit ein Test die Regel nennen kann,
-     statt sie im Markup zu suchen. */
+  /* The seam of the distribution block (#202): the key and the note it
+     means — as a public surface, so a test can name the rule
+     instead of searching for it in the markup. */
   distKey, distNote,
-  /* Der Verlauf (#101): die Kurzform eines Thread-Schlüssels, das Prädikat der
-     drei Filter, der eine Schreiber des Filterzustands und die zwei Auswahlen,
-     die der Tick aus dem Puffer füllt — gemessen statt am Bild beurteilt. */
+  /* The history (#101): the short form of a thread key, the predicate of the
+     three filters, the one writer of the filter state and the two selections
+     the tick fills from the buffer — measured instead of judged by the picture. */
   logShortSid, logMatch, logSetFilter, fillLogFilters,
   get logFilter() { return logFilter; },
   renderParams, renderLegend, renderBanners, render, tick, apply, setDim,
   /* The update offer (#123): the one string builder, measured against a payload
      in both languages instead of being eyeballed in a browser. */
   renderUpdate,
-  /* Der Parameterblock (#78): die zwei Tabellen (mit und ohne `editable`), die
-     Pfadprüfung, das Lesen eines getippten Werts und die drei Aufrufe, die eine
-     Zeile auslöst — der Test misst Payload und URL, nicht die Absicht. */
+  /* The parameter block (#78): the two tables (with and without `editable`), the
+     path check, the reading of a typed value and the three calls a
+     row triggers — the test measures payload and URL, not the intent. */
   paramsTableLegacy, paramsTableLive, paramsPattern, paramsEditable,
   paramsNullable, paramsOverridden, paramsRead, paramsSubmit, paramsReset,
   paramsCommit, paramsKey, paramsWeightQuestion,
-  /* Der Fahrtenschreiber (#83): die zwei Reihen, ihre Geometrie und der Block,
-     den eine Karte zeichnet — die Tests rechnen die gezeichneten Punkte gegen
-     die Zahlen des Vertrags, statt ein Bild zu beurteilen. */
+  /* The tachograph (#83): the two series, their geometry and the block
+     a card draws — the tests compute the drawn points against
+     the numbers of the contract, instead of judging a picture. */
   sparkline, hostSeries, seriesRows, seriesPath, seriesDots, seriesGeom, windowLabel,
   seriesValueAt, liveRates,
-  /* Die eine Rate der Karte (#237): ihr Zustand (Zahl, Wort, Alter) und die
-     zwei Raten einer Verteilungszeile aus einem Bucket. */
+  /* The one rate of the card (#237): its state (number, word, age) and the
+     two rates of a distribution row from one bucket. */
   rateState, modelRates,
-  /* Der Zeiger auf der Kurve (#102): der Index aus einer Zeigerposition, der
-     Readout eines Buckets und der Zustand, den ein Patch mitnehmen muss. */
+  /* The pointer on the curve (#102): the index from a pointer position, the
+     readout of a bucket and the state a patch must carry along. */
   sparkIndex, sparkReadout, sparkValue, sparkX, sparkHoverSet, sparkHoverClear, sparkMove,
   get sparkHover() { return sparkHover; },
   SPARK_W, SPARK_H, SPARK_PAD, SPARK_FLOOR, SPARK_HOLD,
@@ -7024,13 +7269,20 @@ globalThis.RIPPLE = {
      the formatters its cells use. */
   renderLoad, loadReset, loadResetAsk, loadToggleIdle, loadSetHideIdle, loadDur, loadWhen,
   loadShare, LOAD_STATES, LOAD_WORK,
-  /* Der Zeitraum des Blocks (#259): die Tabelle der fünf Tokens, der Weg in
-     den Speicher und die Spanne, die in den Unterzeilen steht. */
+  /* #343: the period bar at the head of §2 and the "hide models without
+     traffic" toggle — both measured through the real functions. */
+  renderPeriodBar, distToggleHideIdle, distShowIdle,
+  get distHideIdle() { return distHideIdle; },
+  distSetHideIdle: (v, quiet) => { distHideIdle = !!v; distIdleOpen = false;
+    if (!quiet) repaintDist(); },
+  distOpenIdle: () => { distIdleOpen = true; },
+  /* The period of the block (#259): the table of the five tokens, the path into
+     storage and the span that stands in the sublines. */
   loadSetPeriod, loadPeriodTokens, storedLoadPeriod, LOAD_PERIODS, loadSpanDur,
   /* The delete control of a thread (#35): the click behind the admin key. */
   threadDelete,
-  /* Die Quelle eines Threads im Chip (#103): `new` ist die Geburt, nicht das
-     Leben — der Test ruft die Regel direkt auf statt sie im Markup zu suchen. */
+  /* The source of a thread in the chip (#103): `new` is the birth, not the
+     life — the test calls the rule directly instead of searching for it in the markup. */
   threadSource,
   /* The restart control (#25): the panel, the click, the wait after the 202 and
      the state the page keeps — the request accounting is measured through them. */
@@ -7045,14 +7297,14 @@ globalThis.RIPPLE = {
   t, chooseLang, applyLang, fillShell, loadCatalogs, LANGS, nf, clock,
   get lang() { return lang; },
   get catalogs() { return catalogs; },
-  /* Die Tabs (#56, fünf seit #73): der Katalog der fünf, der Weg vom Hash in
-     die Seite und die reine Sicht, die Leiste und Panels beschreibt —
-     gemessen, nicht am Bild beurteilt. */
+  /* The tabs (#56, five since #73): the catalog of the five, the path from hash into
+     the page and the pure view that describes bar and panels —
+     measured, not judged by the picture. */
   TABS, DEFAULT_TAB, hashTab, tabView, setTab, applyHash, paintTabs,
   get activeTab() { return activeTab; },
-  /* Der Knoten-Tab (#71): die Vorschau, die Suche, der Drain-Dialog und der
-     Zustand, den sie teilen — damit der Harness „was getippt wird, überlebt den
-     Tick" misst statt es zu glauben. */
+  /* The node tab (#71): the preview, the search, the drain dialog and the
+     state they share — so the harness measures "what is typed survives the
+     tick" instead of believing it. */
   renderNodePreview, renderNodeFound, renderNodeDrain, renderNodeList,
   renderNodeMsg, nodePreview, nodeScan, nodeAdd, nodeCancel, nodePick,
   nodeAskRemove, nodeDrainConfirm, nodeDrainDisable, nodeDrainCancel,
@@ -7063,9 +7315,9 @@ globalThis.RIPPLE = {
   anchorClock, pageNow, deadlineText, paintDeadlines, startDeadlines,
   countdown, countdownMin,
   get clockOffset() { return clockOffset; },
-  /* Der Admin-Modus im Masthead (#130): der Chip, das eine Feld, die
-     Verifikation vor der Anzeige und der Abmeldeweg — der Test fährt die
-     Zustände durch die echten Funktionen und misst, was im Storage landet. */
+  /* The admin mode in the masthead (#130): the chip, the one field, the
+     verification before display and the logout path — the test drives the
+     states through the real functions and measures what lands in storage. */
   adminPaint, adminOpen, adminToggle, adminSubmit, adminSignOut, adminBooted,
   adminSay, adminIsOpen,
   get adminState() { return adminState; },

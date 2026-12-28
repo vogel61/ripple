@@ -21,7 +21,8 @@ import pytest
 
 from ripple.config import (ConfigError, HostConfig, PlacementConfig,
                            PrefillBiasConfig, load_config)
-from ripple.placement import (TIER_RESIDENT, Candidate, _prefill_bias, choose)
+from ripple.placement import (TIER_RESIDENT, Candidate, _pp_rate_at,
+                              _prefill_bias, choose)
 from ripple.registry import estimate_tokens, prompt_size_text
 
 from tests.support import (chat_body, host_config, make_config, prompt_for,
@@ -44,9 +45,10 @@ class _FakeHost:
     cfg: HostConfig
 
 
-def _cand(name: str, pp_tps: float | None, weight: float = 1.0) -> Candidate:
+def _cand(name: str, pp_tps: float | None, weight: float = 1.0,
+          **overrides) -> Candidate:
     return Candidate(host=_FakeHost(host_config(name, "http://x:1", weight=weight,
-                                                pp_tps=pp_tps)),
+                                                pp_tps=pp_tps, **overrides)),
                      tier=TIER_RESIDENT)
 
 
@@ -99,6 +101,112 @@ def test_1m_prompt_is_capped_at_max_slots() -> None:
     # 11,9 slots of extra prefill, capped at 3 — a huge context must not turn
     # the deficit into a single-host rule.
     assert _prefill_bias(slow, [fast, slow], cfg, 1_000_000) == -3.0
+
+
+def test_model_level_rates_without_a_node_rate() -> None:
+    """(a) The live fleet: hosts[].pp_tps is null, the rates are per model."""
+    fast = _cand("alpha", None, weight=3.0,
+                 model_rates={"m1": {"pp_tps": 4154.0}})
+    slow = _cand("beta", None, weight=2.0,
+                 model_rates={"m1": {"pp_tps": 1048.0}})
+    cfg = make_config([])
+
+    assert _prefill_bias(fast, [fast, slow], cfg, 200_000, model="m1") == 0.0
+    assert round(_prefill_bias(slow, [fast, slow], cfg, 200_000, model="m1"),
+                 2) == -2.38
+    # Without the model name only the node-level rate exists — and it is None.
+    assert _prefill_bias(slow, [fast, slow], cfg, 200_000) == 0.0
+
+
+def test_node_rate_is_the_fallback_beside_a_model_rate() -> None:
+    """`load_key_rate` falls back to `hosts[].pp_tps` where a model rate is absent."""
+    fast = _cand("alpha", None, weight=3.0,
+                 model_rates={"m1": {"pp_tps": 4154.0}})
+    slow = _cand("beta", 1048.0, weight=2.0)
+    cfg = make_config([])
+
+    assert round(_prefill_bias(slow, [fast, slow], cfg, 200_000, model="m1"),
+                 2) == -2.38
+
+
+def test_a_size_curve_prices_the_bias_at_the_prompt_size() -> None:
+    """(b) The curve wins over the scalar and is read at `prompt_tokens`."""
+    fast_curve = {1000: 2000.0, 100_000: 4000.0}
+    slow_curve = {1000: 500.0, 100_000: 1000.0}
+    fast = _cand("alpha", None, weight=3.0,
+                 model_rates={"m1": {"pp_tps": 4154.0}},
+                 pp_curves={"m1": fast_curve})
+    slow = _cand("beta", None, weight=2.0,
+                 model_rates={"m1": {"pp_tps": 1048.0}},
+                 pp_curves={"m1": slow_curve})
+    cfg = make_config([])
+    prompt_tokens = 50_000
+
+    fast_rate, _ = _pp_rate_at(fast_curve, prompt_tokens)
+    slow_rate, _ = _pp_rate_at(slow_curve, prompt_tokens)
+    expected = -min(3.0, (prompt_tokens / slow_rate
+                          - prompt_tokens / fast_rate) / 60.0)
+
+    assert _prefill_bias(fast, [fast, slow], cfg, prompt_tokens,
+                         model="m1") == 0.0
+    bias = _prefill_bias(slow, [fast, slow], cfg, prompt_tokens, model="m1")
+    assert round(bias, 2) == round(expected, 2) == -0.84
+    # The scalars on the same hosts would have priced the same prompt at -2,38.
+    assert round(bias, 2) != -2.38
+
+
+def test_no_rate_anywhere_gives_no_bias() -> None:
+    """(c) Neither model-level nor node-level rate: unknown is not fast."""
+    fast = _cand("alpha", None, weight=3.0)
+    slow = _cand("beta", None, weight=2.0)
+    cfg = make_config([])
+
+    assert _prefill_bias(fast, [fast, slow], cfg, 200_000, model="m1") == 0.0
+    assert _prefill_bias(slow, [fast, slow], cfg, 200_000, model="m1") == 0.0
+
+
+def test_one_known_rate_is_not_enough() -> None:
+    """(d) A single known rate has nothing to be relative to."""
+    fast = _cand("alpha", None, weight=3.0,
+                 model_rates={"m1": {"pp_tps": 4154.0}})
+    slow = _cand("beta", None, weight=2.0)
+    cfg = make_config([])
+
+    assert _prefill_bias(fast, [fast, slow], cfg, 200_000, model="m1") == 0.0
+    assert _prefill_bias(slow, [fast, slow], cfg, 200_000, model="m1") == 0.0
+
+
+async def test_choose_prices_model_level_rates_like_the_live_fleet(
+        stub_factory, ripple_factory):
+    """`choose()` resolves the per-model rates the live fleet carries (#341).
+
+    `slot_seconds: 6` keeps the request small: 20k tokens against the measured
+    rates is 14,3 s of extra prefill, i.e. the same 2,38 slots as 200k at 60 s.
+    """
+    a = stub_factory(models=[stub_model_loaded("m1")])
+    b = stub_factory(models=[stub_model_loaded("m1")])
+    hosts = [
+        host_config("alpha", a.url, node_id=a.state.node_id, weight=3.0,
+                    pp_tps=None, model_rates={"m1": {"pp_tps": 4154.0}}),
+        host_config("beta", b.url, node_id=b.state.node_id, weight=2.0,
+                    pp_tps=None, model_rates={"m1": {"pp_tps": 1048.0}}),
+    ]
+    harness = await ripple_factory(make_config(
+        hosts, placement=_placement(slot_seconds=6.0)))
+    _seed(harness, "alpha", 3)
+
+    decision = choose(harness.ripple.fleet, harness.ripple.cfg,
+                      harness.ripple.registry, "m1", prompt_tokens=20_000)
+
+    assert decision.host is not None and decision.host.cfg.name == "alpha"
+    assert decision.bias is not None and decision.bias["beta"] == -2.38
+    assert "prefill bias beta -2.38" in (decision.note or "")
+
+    # And through the request path: /stats counts the decision the bias made.
+    resp = await harness.ok(chat_body("m1", prompt_for(9) + " " + "w" * 80_000,
+                                      turns=2))
+    assert resp.headers["x-ripple-host"] == "alpha"
+    assert (await harness.stats())["prefill_bias"] == 1
 
 
 async def test_8k_on_a_balanced_fleet_changes_nothing(stub_factory,

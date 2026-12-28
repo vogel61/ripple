@@ -76,6 +76,13 @@ and the batch size, so a model switch on a node must not mix into that node's
 rate for up to 24 h. A file written before this section existed still loads —
 missing means empty, no warning, no version bump.
 
+Issue #343 adds the cumulative half of that pair: `HostCounters.models_cum`
+counts the work per model since the last reset. The bucket maps answer a window
+and lose their slots to pruning, while "seit Reset" needs a number that outlives
+them. `HostStats.models_since` says when those counters began, and `snapshot()`
+serves both as `load.hosts[].models` and `load.models_since`, so the dashboard's
+§2 and §2.1 read one span from one block.
+
 The ledger is persisted (`stats.file`, atomic write: `.tmp` + `rename`) and can
 be zeroed from the dashboard (`POST /admin/stats/reset`). It survives a restart;
 `reset_at` says when it was last zeroed, `started_at` when this process started.
@@ -228,6 +235,11 @@ BUCKET_MAPS = ("buckets_m", "buckets_h")
 # because their shape differs — a shared name tuple would make `_buckets_in`
 # read a model name as a slot number.
 MODEL_BUCKET_MAPS = ("models_m", "models_h")
+
+# The cumulative per-(node, model) counter (issue #343): work per model since
+# the last reset, `{model: {field: value}}`. Named once because `zero`,
+# `as_stored`, `from_dict` and `HostStats.load` all have to agree about it.
+MODEL_CUMULATIVE = "models_cum"
 
 # The period tokens `/healthz?period=` accepts, and the span each one names.
 # `reset` is the cumulative counters, which is what the block showed before
@@ -556,6 +568,114 @@ def _model_buckets_in(row: Any, raw: Any) -> None:
                 _fill_bucket(per_model, slot, entry, MODEL_BUCKET_FIELD_NAMES)
 
 
+def _slot_totals(buckets: dict[int, dict[str, float]], *, start: float,
+                 end: float, minutes: bool) -> dict[str, float]:
+    """Sum the slots of one map that overlap `[start, end]`.
+
+    `minutes` chooses the grid the caller's span is served from — minutes up
+    to 24 h, hours beyond it. A slot is included whole even when the span
+    starts inside it; that is the resolution the map offers, and
+    `data_since`/`since` say where the reading begins.
+
+    Shared by the row's own maps and the per-(node, model) maps (issue #343),
+    so the node row and its model rows are summed over the same window by the
+    same rule.
+    """
+    width = MINUTE if minutes else HOUR
+    first, last = int(start) // width, int(end) // width
+    out: dict[str, float] = {}
+    for slot, row in buckets.items():
+        if slot < first or slot > last:
+            continue
+        for key, value in row.items():
+            out[key] = out.get(key, 0) + value
+    return out
+
+
+def _slot_sums(buckets: dict[int, dict[str, float]]) -> dict[str, float]:
+    """Every slot of one map added up, no span — the migration seed (#343)."""
+    out: dict[str, float] = {}
+    for row in buckets.values():
+        for key, value in row.items():
+            out[key] = out.get(key, 0) + value
+    return out
+
+
+def _work_row(values: dict[str, float]) -> dict[str, Any]:
+    """One WORK row as the payload holds it: counts whole, seconds rounded.
+
+    The field set of a `load.models[]` row without its `name`. Shared by the
+    cumulative and the windowed per-(node, model) rows (issue #343) so the two
+    can never serve different columns.
+    """
+    return {key: (int(values.get(key, 0)) if key in COUNTED_WORK
+                  else round(float(values.get(key, 0)), 3))
+            for key in WORK}
+
+
+def _models_cum_out(cum: dict[str, dict[str, float]]
+                    ) -> dict[str, dict[str, Any]]:
+    """The cumulative per-(node, model) counter as the file holds it (#343).
+
+    `{model: {field: value}}`, counts whole and seconds to three decimals like
+    the bucket rows beside it.
+    """
+    return {model: {key: (int(value) if key in COUNTED_BUCKET_FIELDS
+                          else round(float(value), 3))
+                    for key, value in sorted(row.items())}
+            for model, row in sorted(cum.items())}
+
+
+def _models_cum_in(raw: Any) -> dict[str, dict[str, float]]:
+    """Read the cumulative per-model counter; missing or damaged means empty.
+
+    Optional like the two per-model maps: a file written before the section
+    existed loads without it — no warning, no version bump — and
+    `HostStats.load` seeds it from the bucket maps (issue #343).
+    """
+    out: dict[str, dict[str, float]] = {}
+    if not isinstance(raw, dict):
+        return out
+    for model, row in raw.items():
+        if not isinstance(model, str) or not model or not isinstance(row, dict):
+            continue
+        for field_name, value in row.items():
+            if field_name not in WORK:
+                continue
+            number = (_count(value) if field_name in COUNTED_WORK
+                      else _number(value))
+            if number is not None:
+                out.setdefault(model, {})[field_name] = number
+    return out
+
+
+def _seed_models_cum(row: "HostCounters") -> dict[str, dict[str, float]]:
+    """Seed a host's cumulative per-model counter from its bucket maps (#343).
+
+    An old file has no `models_cum`; its two per-model maps are the only
+    per-model numbers it holds. The hour map is the superset — 30 days against
+    the minute map's 24 h, and every request lives in both while its minute slot
+    survives — so seeding from both would count the last day twice. A model that
+    only appears in the minute map (a half-written or hand-edited file) still
+    seeds from there. Only work fields are taken: `stream_seconds` is an
+    observation of the streams, not part of a request's delta.
+    """
+    seeded: dict[str, dict[str, float]] = {}
+    for model, slots in row.models_h.items():
+        totals = {key: value for key, value in _slot_sums(slots).items()
+                  if key in WORK}
+        if totals:
+            seeded[model] = totals
+    for model, slots in row.models_m.items():
+        if model in seeded:
+            continue
+        totals = {key: value for key, value in _slot_sums(slots).items()
+                  if key in WORK}
+        if totals:
+            seeded[model] = totals
+    return seeded
+
+
 class _BucketMaps:
     """The two sparse bucket maps and the arithmetic over them (issue #259).
 
@@ -596,15 +716,7 @@ class _BucketMaps:
         `data_since`/`since` say where the reading begins.
         """
         buckets = self.buckets_m if minutes else self.buckets_h
-        width = MINUTE if minutes else HOUR
-        first, last = int(start) // width, int(end) // width
-        out: dict[str, float] = {}
-        for slot, row in buckets.items():
-            if slot < first or slot > last:
-                continue
-            for key, value in row.items():
-                out[key] = out.get(key, 0) + value
-        return out
+        return _slot_totals(buckets, start=start, end=end, minutes=minutes)
 
     def oldest_bucket(self, *, minutes: bool) -> float | None:
         """The start of the oldest slot in the map, or None when it is empty."""
@@ -676,9 +788,11 @@ class WorkCounters(_BucketMaps):
     buckets_h: dict[int, dict[str, float]] = field(default_factory=dict)
 
     def zero(self) -> None:
-        """Every counter to zero and both bucket maps emptied (a reset)."""
+        """Every counter to zero, both bucket maps and the per-model counter
+        emptied (a reset)."""
         for f in fields(self):
-            if f.name in BUCKET_MAPS or f.name in MODEL_BUCKET_MAPS:
+            if (f.name in BUCKET_MAPS or f.name in MODEL_BUCKET_MAPS
+                    or f.name == MODEL_CUMULATIVE):
                 getattr(self, f.name).clear()
                 continue
             setattr(self, f.name, 0 if f.name in COUNTED_WORK else 0.0)
@@ -760,6 +874,11 @@ class HostCounters(WorkCounters):
     # size decide it, so a model switch must not mix into the node's rate.
     models_m: dict[str, dict[int, dict[str, float]]] = field(default_factory=dict)
     models_h: dict[str, dict[int, dict[str, float]]] = field(default_factory=dict)
+    # The cumulative work per model on this node since the last reset (issue
+    # #343): `{model: {field: value}}`, the same fields the delta of
+    # `add_model_work` carries. The two maps above answer a window and lose
+    # their slots to pruning; "seit Reset" needs a number that outlives them.
+    models_cum: dict[str, dict[str, float]] = field(default_factory=dict)
 
     def add_state(self, state: str, seconds: float, *,
                   at: float | None = None) -> None:
@@ -822,9 +941,14 @@ class HostCounters(WorkCounters):
         `delta` is the dict `add_work` just applied to the row, not a second
         reading of `usage` — see `WorkCounters.add_work`. One slot in each grid,
         the same instant, so the pair's minute sums and the node's cannot drift.
+        The same delta also feeds the cumulative per-model counter (issue #343),
+        so `models` under `reset` and the node's own counters read one request.
         """
         if not model or not delta:
             return
+        cum = self.models_cum.setdefault(model, {})
+        for key, value in delta.items():
+            cum[key] = cum.get(key, 0) + value
         moment = time.time() if at is None else float(at)
         for buckets, slot in ((self.models_m, int(moment) // MINUTE),
                               (self.models_h, int(moment) // HOUR)):
@@ -834,6 +958,31 @@ class HostCounters(WorkCounters):
                 row = per_model[slot] = {}
             for key, value in delta.items():
                 row[key] = row.get(key, 0) + value
+
+    def model_totals(self, *, start: float, end: float,
+                     minutes: bool) -> dict[str, dict[str, float]]:
+        """Per-model work summed over `[start, end]` from the minute or hour map.
+
+        The grid rule is the node row's (`snapshot`): minutes up to 24 h, hours
+        beyond. A model whose slots in the span hold nothing but `stream_seconds`
+        is left out — a stream observation is not a request (issue #343).
+        """
+        source = self.models_m if minutes else self.models_h
+        out: dict[str, dict[str, float]] = {}
+        for model, slots in source.items():
+            totals = _slot_totals(slots, start=start, end=end, minutes=minutes)
+            if any(key in WORK for key in totals):
+                out[model] = totals
+        return out
+
+    def model_cum_rows(self) -> dict[str, dict[str, Any]]:
+        """The cumulative per-model counter as `load.hosts[].models` serves it.
+
+        Every row carries the full WORK field set, zeros included, so the page
+        reads one shape per model whatever it has done so far (issue #343).
+        """
+        return {model: _work_row(values)
+                for model, values in sorted(self.models_cum.items())}
 
     def model_minutes(self, model: str, *, start: float, end: float
                       ) -> list[dict[str, float]]:
@@ -906,6 +1055,7 @@ class HostCounters(WorkCounters):
         row = super().as_stored(name)
         row["models_m"] = _model_buckets_out(self.models_m)
         row["models_h"] = _model_buckets_out(self.models_h)
+        row[MODEL_CUMULATIVE] = _models_cum_out(self.models_cum)
         return row
 
     @classmethod
@@ -924,6 +1074,7 @@ class HostCounters(WorkCounters):
         if maintenance is not None:
             out.maintenance_seconds = maintenance
         _model_buckets_in(out, raw)
+        out.models_cum = _models_cum_in(raw.get(MODEL_CUMULATIVE))
         return out
 
 
@@ -1067,6 +1218,11 @@ class HostStats:
         self.flush_seconds = max(0.0, float(flush_seconds))
         self.started_at: float = time.time()
         self.reset_at: float | None = None
+        # When the per-(node, model) cumulative counters began (issue #343). A
+        # fresh ledger starts them with the process; `load` keeps the file's
+        # value or, for a file that never wrote one, the bound its bucket maps
+        # still cover; `reset` moves it to the reset instant like `reset_at`.
+        self.models_since: float | None = self.started_at
         self.sampled_seconds: float = 0.0
         self.hosts: dict[str, HostCounters] = {name: HostCounters() for name in names}
         # The per-token table (issue #208), keyed by the key's *name* — the
@@ -1483,7 +1639,7 @@ class HostStats:
 
     # -- reset -------------------------------------------------------------
     def reset(self, *, now: float | None = None) -> float:
-        """Zero every counter, set `reset_at`, and persist at once.
+        """Zero every counter, set `reset_at` and `models_since`, and persist at once.
 
         The file on disk holds zeros when this returns — that is the promise the
         endpoint makes, so a crash right after the click cannot resurrect the
@@ -1506,16 +1662,22 @@ class HostStats:
         self.fleet.zero()
         self.sampled_seconds = 0.0
         self.reset_at = at
+        self.models_since = at
         self.forget_tick()
         self.dirty = True
         self.flush(force=True, now=at)
         return at
 
     # -- persistence -------------------------------------------------------
-    def load(self) -> None:
-        """Read the file. Missing or unparseable means zeros, never a crash."""
+    def load(self, *, now: float | None = None) -> None:
+        """Read the file. Missing or unparseable means zeros, never a crash.
+
+        `now` is the clock the migration bound of `models_since` is read
+        against (issue #343); production leaves it out.
+        """
         if self.path is None or not self.persist:
             return
+        at = time.time() if now is None else float(now)
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
         except FileNotFoundError:
@@ -1538,6 +1700,17 @@ class HostStats:
             self.started_at = started
         reset = _number(raw.get("reset_at"))
         self.reset_at = reset if reset else None
+        # When the per-(node, model) cumulative counters began (issue #343). A
+        # file that never wrote the field is an upgrade: the earliest instant
+        # its per-model maps can still cover is the start of the hour map's 30
+        # days. With a reset younger than that the bound is `reset_at` itself,
+        # so the seeded numbers are exactly "since reset".
+        since = _number(raw.get("models_since"))
+        if since is not None and since > 0:
+            self.models_since = since
+        else:
+            self.models_since = max(self.reset_at or self.started_at,
+                                    at - HOUR_RETENTION)
         window = _number(raw.get("sampled_seconds"))
         if window is not None:
             self.sampled_seconds = window
@@ -1552,7 +1725,13 @@ class HostStats:
                 name = row.get("name")
                 if not isinstance(name, str) or not name:
                     continue
-                self.hosts[name] = HostCounters.from_dict(row)
+                host = HostCounters.from_dict(row)
+                if MODEL_CUMULATIVE not in row:
+                    # An old file (issue #343): no cumulative per-model counter
+                    # was written, so seed it from the bucket maps the file does
+                    # hold. The next flush writes the section like any other.
+                    host.models_cum = _seed_models_cum(host)
+                self.hosts[name] = host
                 if name not in self._order:
                     self._order.append(name)
         # The per-token table (issue #208). Optional on purpose: a file written
@@ -1608,6 +1787,9 @@ class HostStats:
             "version": 1,
             "started_at": round(self.started_at, 3),
             "reset_at": round(self.reset_at, 3) if self.reset_at else None,
+            # When the per-(node, model) cumulative counters began (issue #343),
+            # top-level like `reset_at`: one instant for the whole ledger.
+            "models_since": round(self.models_since, 3) if self.models_since else None,
             "sampled_seconds": round(self.sampled_seconds, 3),
             "hosts": [self.hosts[n].as_stored(n) for n in self._order],
             # The per-token table (issue #208) beside the nodes, never inside a
@@ -1728,6 +1910,16 @@ class HostStats:
         source — so a page that prints both cannot show two numbers for one
         thing. The other six come from the fleet row, cumulative under `reset`
         and summed from its buckets in a window.
+
+        Every host row carries `models` (issue #343): the work per model on that
+        node for the same span — the cumulative per-model counter under
+        `reset`, the per-model bucket maps summed over the window otherwise. It
+        is the same field set a `models[]` row carries, without the `name`, and
+        an empty object for a node with no per-model work. `models_since` is
+        the instant those cumulative counters began (top-level, beside
+        `data_since`): equal to `reset_at` after a reset, and the start of the
+        hour map's 30 days on a file upgraded from a version that had no
+        per-model counters — the earliest instant the seeded numbers can cover.
         """
         at = time.time() if now is None else float(now)
         span = period_seconds(period)      # ValueError for an unknown token
@@ -1736,8 +1928,14 @@ class HostStats:
         if period == PERIOD_RESET:
             since = self.reset_at or self.started_at
             data_since = since
-            host_rows = [self.hosts[name].as_dict(name)
-                         for name in shown if name in self.hosts]
+            host_rows = []
+            for name in shown:
+                if name not in self.hosts:
+                    continue
+                row = self.hosts[name]
+                entry = row.as_dict(name)
+                entry["models"] = row.model_cum_rows()
+                host_rows.append(entry)
             total = self._column_sum(host_rows, host_fields)
             keys = sorted(self.keys.items(), key=lambda kv: -kv[1].requests)
             key_rows = [row.as_dict(name) for name, row in keys]
@@ -1754,9 +1952,17 @@ class HostStats:
             # window was covered.
             since = at - span
             data_since = self._oldest_bucket(minutes=minutes) or self.started_at
-            host_rows = [self._bucket_row(self.hosts[name], name, host_fields,
-                                          start=since, end=at, minutes=minutes)
-                         for name in shown if name in self.hosts]
+            host_rows = []
+            for name in shown:
+                if name not in self.hosts:
+                    continue
+                row = self.hosts[name]
+                entry = self._bucket_row(row, name, host_fields,
+                                         start=since, end=at, minutes=minutes)
+                entry["models"] = {
+                    model: _work_row(totals) for model, totals in
+                    row.model_totals(start=since, end=at, minutes=minutes).items()}
+                host_rows.append(entry)
             total = self._column_sum(host_rows, host_fields)
             # One clock, not one per node: every observed host is charged the
             # same interval, so the largest row is the wall clock the sampler
@@ -1780,6 +1986,11 @@ class HostStats:
             "reset_at": round(self.reset_at, 3) if self.reset_at else None,
             "since": round(since, 3),
             "data_since": round(data_since, 3),
+            # When the per-(node, model) cumulative counters began (issue
+            # #343), beside `data_since`: the page prints "seit Reset" beside
+            # these numbers and has to know when that span really starts.
+            "models_since": (round(self.models_since, 3)
+                             if self.models_since else None),
             "window_seconds": window,
             "sampled_seconds": round(sampled, 3),
             "hosts": host_rows,

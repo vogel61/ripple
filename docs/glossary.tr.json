@@ -156,7 +156,7 @@
     },
     "Requests in the window": {
       "term": "Penceredeki istekler",
-      "body": "Dağıtım bloğunun model başına `requests` sütunu — yanındaki `Requests since start` hücresi değil, o başka bir sayaçtır: süreç başladığından bu yana `by_host[].requests` toplar ve onu yalnızca bir yeniden başlatma temizler. Bu sütun: RIPPLE'ın, dizinin de hizmet ettiği **900 saniyelik** pencere içinde düğüm ve model başına gönderdiği sevkiyatlar (`hosts[].requests_by_model`, `requests_window_seconds`), başlangıçtan bu yana değil — bir saat önce bir istek sunmuş bir model 0 gösterir. RIPPLE'ın gönderdiğini sayar, bu yüzden bir yeniden deneme ikinci bir sevkiyattır ve aynı düğüme olsa bile yeniden sayılır; diğer düğümde yeniden denenen bir istek ikisinin altında da görünür. Sonu her zaman şimdidir, bu yüzden trafik eskidikçe sayı düşer ve son sıfırlamadan bu yana yanıtları sayan defterin `RQ` değeri değildir."
+      "body": "Dağıtım bloğunun `requests` sütunu: defterin seçilen dönem için `requests` değeri — düğüm ve model başına `load.hosts[].models[<model>].requests` alanından, filo satırı için düğüm başına ise `load.hosts[].requests` alanından. Bu, defterin o dönem için `RQ` değeriyle aynı sayaçtır, ikinci bir sayaç değil: §2'nin başındaki dönem seçici aralığı seçer, sütunun alt etiketi de onu adlandırır. Bir isteği yalnızca dönem dışında sunmuş bir model 0 gösterir. RIPPLE'ın gönderdiğini sayar, bu yüzden bir yeniden deneme ikinci bir sevkiyattır ve aynı düğüme olsa bile yeniden sayılır; diğer düğümde yeniden denenen bir istek ikisinin altında da görünür. Eskiden yanında duran `Requests since start` hücresi artık yok — sütun artık dönemi izliyor."
     },
     "Segment": {
       "term": "Parça",

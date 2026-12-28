@@ -197,9 +197,13 @@ def test_snapshot_shape_is_unchanged_and_ignores_stream_seconds():
     for period in ("reset", "15m"):
         snap = ledger.snapshot(now=1010.0, period=period)
         for row in snap["hosts"]:
+            # `models` (issue #343) is the per-(node, model) work of the same
+            # span; `stream_seconds` is still not a column of any row.
             assert set(row) == ({"name"} | set(WORK) | set(STATES)
-                                | {"sampled_seconds", "maintenance_seconds"})
+                                | {"sampled_seconds", "maintenance_seconds",
+                                   "models"})
             assert "stream_seconds" not in row
+            assert row["models"] == {}
         for row in snap["models"]:
             assert set(row) == {"name"} | set(WORK)
             assert "stream_seconds" not in row

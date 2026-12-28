@@ -156,7 +156,7 @@
     },
     "Requests in the window": {
       "term": "Zahteve v oknu",
-      "body": "Stolpec `requests` po modelih v bloku Porazdelitev — ne celica `Requests since start` ob njem, ki je drug števec: tista sešteva `by_host[].requests` od začetka procesa in jo izniči le ponovni zagon. Ta stolpec: pošiljanja, ki jih je RIPPLE poslal po vozliščih in modelih znotraj **900-sekundnega** okna, ki ga streže tudi vrsta (`hosts[].requests_by_model`, `requests_window_seconds`), ne od začetka — model, ki je pred eno uro postregel eno zahtevo, kaže 0. Šteje, kar je poslal RIPPLE, zato je ponovni poskus drugo pošiljanje in se šteje znova, tudi na isto vozlišče; zahteva, ponovljena na drugem vozlišču, se pojavi pod obema. Njegov konec je vedno zdaj, zato številka pada, ko promet stara, in to ni `RQ` knjige, ki šteje odgovore od zadnje ponastavitve."
+      "body": "Stolpec `requests` bloka Porazdelitev: `requests` knjige za izbrano obdobje — po vozliščih in modelih iz `load.hosts[].models[<model>].requests` ter po vozliščih za vrstico gruče iz `load.hosts[].requests`. To je isti števec kot `RQ` knjige za to obdobje, ne drug: izbirnik obdobja na začetku §2 izbere razpon, podoznaka stolpca pa ga poimenuje. Model, ki je zahtevo postregel le zunaj obdobja, kaže 0. Šteje, kar je poslal RIPPLE, zato je ponovni poskus drugo pošiljanje in se šteje znova, tudi na isto vozlišče; zahteva, ponovljena na drugem vozlišču, se pojavi pod obema. Celice `Requests since start`, ki je prej stala ob njem, ni več — stolpec zdaj sledi obdobju."
     },
     "Segment": {
       "term": "Segment",

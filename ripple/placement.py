@@ -677,7 +677,7 @@ def prefill_refusal(fleet: Fleet, cfg: Config, registry: ThreadRegistry,
 
 
 def _prefill_bias(cand: Candidate, considered: list[Candidate], cfg: Config,
-                  prompt_tokens: int) -> float:
+                  prompt_tokens: int, model: str | None = None) -> float:
     """What the cold prefill of *this* prompt would cost on `cand`, in slots.
 
     Decode is 1,3 : 1 between the two Macs and already sits in the weights;
@@ -690,16 +690,29 @@ def _prefill_bias(cand: Candidate, considered: list[Candidate], cfg: Config,
     Only the fastest candidate of the set actually under consideration gets 0.0.
     The bias is never positive (no host is ever rewarded for being fast), never
     applies with fewer than two known prefill rates (a single known rate has
-    nothing to be relative to), and is 0.0 for a host without `pp_tps` — unknown
-    is not the same as fast. Measured rates: `docs/measurements.md`.
+    nothing to be relative to), and is 0.0 for a host without a prefill rate —
+    unknown is not the same as fast. The rate of a candidate is the same chain
+    `proxy._pp_price` prices a rebind with (#341): the model's **size curve**
+    at `prompt_tokens`, else the persisted scalar (the model's rate, the node's
+    `pp_tps` as fallback). Measured rates: `docs/measurements.md`.
     """
     pb = cfg.placement.prefill_bias
     if not pb.enabled or prompt_tokens < pb.min_prompt_tokens:
         return 0.0
     if pb.slot_seconds <= 0:
         return 0.0
-    own = cand.host.cfg.pp_tps
-    rates = [c.host.cfg.pp_tps for c in considered if c.host.cfg.pp_tps]
+
+    def rate(c: Candidate) -> float | None:
+        if model:
+            curve = cfg.load_key_curve(c.host.cfg, model)
+            if curve:
+                at, _provenance = _pp_rate_at(curve, prompt_tokens)
+                if at is not None:
+                    return float(at)
+        return cfg.load_key_rate(c.host.cfg, "pp", model)
+
+    own = rate(cand)
+    rates = [r for c in considered if (r := rate(c))]
     if not own or len(rates) < 2:
         return 0.0
     fastest = min(prompt_tokens / float(r) for r in rates if r)
@@ -1038,7 +1051,8 @@ def choose(fleet: Fleet, cfg: Config, registry: ThreadRegistry, model: str, *,
         # The prefill bias belongs to the deficit only: consistent_hash and
         # least_threads do not weigh the deficit at all, so a penalty in slots
         # would mean nothing to them.
-        biases = {c.host.cfg.name: _prefill_bias(c, considered, cfg, prompt_tokens)
+        biases = {c.host.cfg.name: _prefill_bias(c, considered, cfg, prompt_tokens,
+                                                 model=model)
                   for c in considered}
         for name, penalty in biases.items():
             scores[name] += penalty

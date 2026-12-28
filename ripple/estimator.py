@@ -108,7 +108,7 @@ log = logging.getLogger("ripple")
 # ~40 tok/s is 0.8 s — under a second of generation says as little about a
 # node's decode rate as 12 tokens do about its prefill.
 
-#: Eine Minute, in Sekunden — der Nenner der Durchsatz-Schranke (`minute_rates`).
+#: One minute, in seconds — the denominator of the throughput threshold (`minute_rates`).
 MINUTE_SECONDS = 60.0
 
 MIN_TOKENS_PP = 256
@@ -121,20 +121,20 @@ MIN_TOKENS_TG = 32
 # rewrite the config and log a line. 0.1 % is below what any share can feel.
 UNCHANGED_SHARE = 0.001
 
-#: Wie weit ein einzelner Lauf eine Rate verschieben darf — Faktor, nicht Prozent.
+#: How far a single run may move a rate — factor, not percent.
 #:
-#: Ein kranker Knoten liefert plausible Zahlen. beta am 14.12.2026 um 01:00:
-#: 279,9 tok/s aus fünf sauberen Minuten (zwei Anfragen je Minute, keine Fehler),
-#: während derselbe Knoten eine Stunde vorher 2.861 tok/s schaffte und kurz
-#: darauf gar nicht mehr antwortete. Aus 11.651 gegen 279,9 wären 97,6 % : 2,4 %
-#: geworden — der Knoten bekäme fast keine Anfragen mehr, also auch keine neuen
-#: Stichproben, und käme aus dieser Ecke nicht heraus. Genau die Rückkopplung,
-#: die der Schätzer vermeiden soll.
+#: A sick node reports plausible numbers. beta on 14.12.2026 at 01:00:
+#: 279,9 tok/s from five clean minutes (two requests per minute, no errors),
+#: while the same node managed 2.861 tok/s an hour earlier and shortly
+#: after that stopped answering at all. From 11.651 against 279,9 would have
+#: become 97,6 % : 2,4 % — the node would get almost no requests any more, so no new
+#: samples either, and could not get out of that corner. Exactly the feedback
+#: the estimator is meant to avoid.
 #:
-#: Deshalb höchstens Verdopplung oder Halbierung je Lauf. Ein echter Wechsel
-#: (anderes Modell, andere Hardware) ist nach zwei bis drei Läufen angekommen —
-#: bei 300 s Takt sind das Minuten, und das war die Anforderung. Ein Aussetzer
-#: ist nach demselben Lauf wieder vergessen.
+#: Hence at most doubling or halving per run. A real change
+#: (different model, different hardware) arrives after two to three runs —
+#: at a 300 s tick that is minutes, and that was the requirement. A blip
+#: is forgotten after the same run.
 STEP_LIMIT = 2.0
 
 

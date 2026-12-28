@@ -156,7 +156,7 @@
     },
     "Requests in the window": {
       "term": "Zahtjevi u prozoru",
-      "body": "Stupac `requests` po modelu u bloku Raspodjele — ne ćelija `Requests since start` pokraj, koja je drugi brojač: ona zbraja `by_host[].requests` od početka procesa i samo je ponovno pokretanje poništava. Ovaj stupac: otpreme koje je RIPPLE poslao po čvoru i modelu unutar prozora od **900 sekundi** koji poslužuje i niz (`hosts[].requests_by_model`, `requests_window_seconds`), ne od početka — model koji je prije sat vremena poslužio jedan zahtjev pokazuje 0. Broji što je RIPPLE poslao, pa je ponovni pokušaj druga otprema i broji se opet, i na isti čvor; jedan zahtjev ponovljen na drugom čvoru pojavljuje se pod obama. Kraj mu je uvijek sada, pa broj pada kako promet stari, i to nije `RQ` knjige, koji broji odgovore od zadnjeg reseta."
+      "body": "Stupac `requests` bloka Raspodjele: `requests` knjige za odabrano razdoblje — po čvoru i modelu iz `load.hosts[].models[<model>].requests`, i po čvoru za redak flote iz `load.hosts[].requests`. To je isti brojač kao `RQ` knjige za to razdoblje, ne drugi: odabir razdoblja na vrhu §2 bira raspon, a podoznaka stupca ga imenuje. Model koji je zahtjev poslužio samo izvan razdoblja pokazuje 0. Broji što je RIPPLE poslao, pa je ponovni pokušaj druga otprema i broji se opet, i na isti čvor; jedan zahtjev ponovljen na drugom čvoru pojavljuje se pod obama. Ćelije `Requests since start` koja je stajala pokraj više nema — stupac sada slijedi razdoblje."
     },
     "Segment": {
       "term": "Segment",

@@ -267,6 +267,8 @@ def render_glossary_page(lang: str = "en") -> str:
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>RIPPLE — %(title)s</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/static/favicon.ico" sizes="32x32">
 <link rel="stylesheet" href="/static/dashboard.css?v=%(version)s">
 <style>
   /* Nur was diese Seite braucht: die Tokens, der Kopf und der Fuss kommen aus

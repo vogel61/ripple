@@ -20,6 +20,8 @@ def render_keys_page() -> str:
 <head>
 <meta charset="utf-8">
 <title>RIPPLE — Keys</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/static/favicon.ico" sizes="32x32">
 <style>
   body { font: 13px/1.45 -apple-system, "Helvetica Neue", Arial, sans-serif;
          margin: 0; padding: 16px 20px; background: #0f1115; color: #d7dae0; }

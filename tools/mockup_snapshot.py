@@ -765,18 +765,24 @@ CROPS: tuple[Crop, ...] = (
     Crop("manual-tabs", "fleet", "the tab bar, six numbered tabs",
          selector="nav.tabs", pad=10),
 
-    # The whole Fleet tab at 1440 x 1000: legend, both cards, the load block
-    # below them. The strip that stood between the cards and block 2 went with
-    # #265; the counters it carried are the fourth table of 2.1.
-    Crop("manual-fleet", "fleet", "the Fleet tab: legend, two cards, the load block",
-         mode="full"),
+    # The whole Fleet tab at 1440 x 1500: legend, both cards, and below them
+    # §2 with the heading, the period bar and the fleet block — head, column
+    # header and rows. At 1000 px the picture ended under the period bar: the
+    # fleet block's column header was cut off (the operator, 28.12.2026: "fleet
+    # header fehlen"), because #344 moved the bar from above the §2 heading to
+    # under it and pushed the block down by one bar height. The strip that
+    # stood between the cards and block 2 went with #265; the counters it
+    # carried are the fourth table of 2.1.
+    Crop("manual-fleet", "fleet", "the Fleet tab: legend, two cards, §2 with the fleet block",
+         mode="full", height=1500),
 
-    # Block 2.1 alone, at 2x: the period selector with one button pressed, the
-    # node table with its bar and the model table with its total row. The whole
-    # `<section>` — heading included — because the selector is the premise of
-    # all three tables: a cut that starts under it would show three tables
-    # answering a period the reader cannot see chosen.
-    Crop("manual-load", "fleet", "the load block: period selector, three tables and the fleet counters",
+    # Block 2.1 alone, at 2x: the node table with its bar, the model table with
+    # its total row and the fleet counters. The whole `<section>` — heading
+    # included. The period selector that used to sit inside it moved to the
+    # head of §2 with #343 (it governs §2 and 2.1 both, and the crop of this
+    # section no longer shows it: the picture says which span its numbers
+    # answer in each column's sub-label and in the footer).
+    Crop("manual-load", "fleet", "the load block: three tables and the fleet counters",
          selector="section:has(> #load)", pad=14),
 
     # One node card, clipped: the two memory numbers, the bar with the 95 %
@@ -870,9 +876,9 @@ CROPS: tuple[Crop, ...] = (
     # and in German. They exist so install.md and install-de.md show the same
     # build the manual does, not a snapshot from another week.
     Crop("dashboard-fleet", "fleet", "the Fleet tab, for install.md",
-         mode="full"),
+         mode="full", height=1500),
     Crop("dashboard-fleet-de", "fleet", "the Fleet tab, German, for install-de.md",
-         mode="full", lang="de"),
+         mode="full", height=1500, lang="de"),
     Crop("dashboard-models", "models", "the Models tab, for install.md",
          mode="full"),
     Crop("dashboard-models-de", "models", "the Models tab, German, for install-de.md",
@@ -1237,13 +1243,13 @@ def main(argv: list[str] | None = None) -> int:
         commit = build.get("commit") or "unknown"
         dirty = bool(build.get("dirty"))
         if not args.url:
-            # Der Instance-Prozess läuft in diesem Arbeitsbaum, und dieser Lauf
-            # schreibt `docs/images/` und diese HTML-Datei hinein: sein `dirty`
-            # meldet also unsere eigenen Ausgaben als bearbeiteten Baum (jeder
-            # Kopf sagte „dirty tree", obwohl nur die Bilder neu waren). Die
-            # Prüfung des Werkzeugs selbst lässt genau diese zwei Pfade aus und
-            # ist hier die ehrliche Antwort. Bei `--url` bleibt die fremde
-            # Instanz die Quelle — deren Baum können wir nicht sehen.
+            # The instance process runs in this worktree, and this run
+            # writes `docs/images/` and this HTML file into it: its `dirty`
+            # therefore reports our own output as a modified tree (every
+            # header said "dirty tree", though only the pictures were new). The
+            # tool's own check excludes exactly these two paths and
+            # is the honest answer here. With `--url` the foreign
+            # instance stays the source — we cannot see its tree.
             dirty = repo_commit()[1]
 
         chrome_proc, ws_url = launch_chrome(find_chrome(args.chrome), scratch / "chrome")

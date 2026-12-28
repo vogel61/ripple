@@ -40,8 +40,9 @@ import time
 from datetime import datetime, timedelta, timezone
 
 from ripple import __version__
-from ripple.host_stats import (CROSS_REASON_LEDGER_SHORTER, CROSS_REASON_NO_RANGE,
-                               cross_tolerance, node_range, period_seconds)
+from ripple.host_stats import (COUNTED_WORK, CROSS_REASON_LEDGER_SHORTER,
+                               CROSS_REASON_NO_RANGE, WORK, cross_tolerance,
+                               node_range, period_seconds)
 from ripple.placement import routing_level
 from ripple.stats import node_series
 
@@ -119,6 +120,16 @@ SERIES_WINDOW_S = 300
 UPTIME_S = 10569.3
 SAMPLED_S = 10530.0
 LOAD_PERIOD = "7d"
+
+# The fleet's request split per node (#343). It is the split the node card
+# already draws as `requests_by_model`, and the load block divides the node's
+# work by the same numbers into `load.hosts[].models` — one place, so the §2
+# cards and the §2.1 ledger cannot disagree about which model served how many
+# requests. Each node's parts add up to its `requests` in `_load_block()`.
+REQUESTS_BY_MODEL: dict[str, dict[str, int]] = {
+    NODE_A: {ATLAS32: 512, ATLAS9: 171, ATLAS14: 178},
+    NODE_B: {ATLAS32: 300, LUMEN: 123},
+}
 
 
 def _iso(ts: float) -> str:
@@ -217,9 +228,9 @@ def _host(name: str, *, now: float, series: list[dict] | None = None,
         # The tokens behind those requests (#202/#240): the third column of the
         # per-model table is summed from here, per node.
         "work_by_model": {},
-        # Die zweite Token-Reihe (#240): die Lasttabelle je Modell liest sie,
-        # der Arbeitsanteil weiter `work_by_model`. Ohne sie zeigt das
-        # Handbuchbild der Sektion 2.1 einen Strich in der Token-Spalte.
+        # The second token series (#240): the per-model load table reads it,
+        # the work share still comes from `work_by_model`. Without it the
+        # manual picture in section 2.1 shows a dash in the token column.
         "tokens_by_model": {},
         "series_node": None,
         "capability_rate": None, "relative_load": None, "usage": None,
@@ -380,6 +391,48 @@ def _work_sum(rows: list[dict]) -> dict:
             for key, value in out.items()}
 
 
+def _largest_remainder(total: int, weights: dict[str, int]) -> dict[str, int]:
+    """Split `total` whole units over `weights` so the parts sum to `total`.
+
+    Each share is the floor of its proportional value; the units left over go
+    to the rows with the largest fractional part (ties by name, so the split
+    is deterministic). A split whose parts do not add up to the row they
+    belong to is the lie this avoids (issue #343).
+    """
+    base = sum(weights.values())
+    if base <= 0:
+        return {name: 0 for name in weights}
+    out = {name: total * weight // base for name, weight in weights.items()}
+    left = total - sum(out.values())
+    ranked = sorted(weights, key=lambda name: (-(total * weights[name] % base), name))
+    for name in ranked[:left]:
+        out[name] += 1
+    return out
+
+
+def _split_work(row: dict, split: dict[str, int]) -> dict[str, dict]:
+    """One host's work row split across its models, in `split`'s proportion.
+
+    The shape `load.hosts[].models` serves (issue #343): `{model: {field:
+    value}}`, the field set of a `load.models[]` row without `name`. Counted
+    fields split at whole units, the three second sums at milliseconds — both
+    by largest remainder — so the model rows of a host add up to the host row
+    field by field, and the model table is their column sum.
+    """
+    out: dict[str, dict] = {model: {} for model in split}
+    for key in WORK:
+        value = row[key]
+        if key in COUNTED_WORK:
+            parts = _largest_remainder(int(value), split)
+            for model, part in parts.items():
+                out[model][key] = part
+        else:
+            parts = _largest_remainder(round(float(value) * 1000), split)
+            for model, part in parts.items():
+                out[model][key] = round(part / 1000, 3)
+    return out
+
+
 def _cross_block(now: float, period: str) -> dict:
     """`/healthz → load.cross` for `period` — two of the three states (#268/#269).
 
@@ -416,11 +469,11 @@ def _cross_block(now: float, period: str) -> dict:
             "error": None,
             **spans,
         }
-    # Der Knoten zählt ein anderes Buch als der Block: eine Anfrage, die vor
-    # der Knotenwahl abgewiesen wurde, steht in ihrer Datenbank und nie im
-    # Buch — deshalb 20 463 gegen 1 284 in `total`. Beide Zahlen sind ehrlich;
-    # die Zeile auf der Seite sagt, dass die Lücke hier fehlende Historie ist
-    # und nicht Verkehr an RIPPLE vorbei (#269).
+    # The node counts a different ledger than the block: a request rejected
+    # before node selection sits in its database and never in the
+    # ledger — hence 20 463 against 1 284 in `total`. Both numbers are honest;
+    # the row on the page says the gap here is missing history
+    # and not traffic bypassing RIPPLE (#269).
     shorter = covered < window - cross_tolerance(period)
     return {
         "period": period,
@@ -451,6 +504,13 @@ def _load_block(now: float, period: str = LOAD_PERIOD) -> dict:
     `total`, `keys_total` and `models_total` are the same work seen three ways
     and are computed, never typed: the rows add up to the host total field by
     field, which `tests/test_mockup_crops.py` holds.
+
+    Since issue #343 every host row also carries `models`: the same work split
+    per model for the §2 model blocks — computed from the host row and the
+    node's `requests_by_model` split (`REQUESTS_BY_MODEL`), so Σ over the
+    models of a host is the host row and Σ over the hosts of a model is the
+    model row. `models_since` is the instant those per-(node, model) counters
+    began; this ledger has never been reset, so it is the process start.
     """
     host_rows = [
         {"name": NODE_A, "requests": 861, "errors": 10,
@@ -468,12 +528,12 @@ def _load_block(now: float, period: str = LOAD_PERIOD) -> dict:
          "idle": 6120.0, "loading": 0.0, "prefill": 900.0,
          "decode": 3420.0, "mixed": 90.0, "sampled_seconds": SAMPLED_S},
     ]
-    # Die Arbeitstabelle ein zweites Mal, je API-Schlüssel (#208). Die
-    # Namen sind die des Schlüsselblatts (§5.7) und nicht neu erfunden:
-    # ein Bild, das Schlüssel zeigt, die es auf der Schlüsselseite nicht
-    # gibt, widerspricht dem nächsten Bild derselben Anleitung.
-    # `None` ist der Aufruf ohne Schlüssel (Loopback, Fingerabdruck); er
-    # steht an seinem sortierten Platz und ist keine Summenzeile.
+    # The work table a second time, per API key (#208). The
+    # names are the ones from the keys sheet (§5.7) and not invented:
+    # a picture that shows keys the keys page does not
+    # have contradicts the next picture of the same manual.
+    # `None` is the call without a key (loopback, fingerprint); it
+    # stands at its sorted position and is not a total row.
     key_rows = [
         {"name": "manual", "requests": 780, "errors": 9,
          "prompt_tokens": 1_842_000, "cached_tokens": 1_400_000,
@@ -496,51 +556,51 @@ def _load_block(now: float, period: str = LOAD_PERIOD) -> dict:
          "prefill_seconds": 60.0, "generation_seconds": 40.0,
          "client_seconds": 184.6, "requests_without_usage": 0},
     ]
-    # Dieselbe Arbeit, je Modell, über die Knoten summiert (#259) — die dritte
-    # Tabelle des Blocks. Die Zeilen sind die Summe der beiden Knotenspalten
-    # (`requests_by_model`/`tokens_by_model` unten tragen dieselbe Aufteilung),
-    # damit Modelltabelle und Knotentabelle nicht zwei verschiedene Welten
-    # zeigen. Sortiert wie im Server: `requests` absteigend, dann der Name.
-    # `atlas-14b-oQ4e` steht deshalb vor `atlas-9b-oQ4e-mtp`, obwohl die Seite
-    # die Tabelle nach Tokens ordnet.
-    model_rows = [
-        {"name": ATLAS32, "requests": 812, "errors": 8,
-         "prompt_tokens": 1_960_000, "cached_tokens": 1_500_000,
-         "completion_tokens": 192_460,
-         "prefill_seconds": 3760.7, "generation_seconds": 8631.3,
-         "client_seconds": 12830.6, "requests_without_usage": 3},
-        {"name": ATLAS14, "requests": 178, "errors": 3,
-         "prompt_tokens": 419_130, "cached_tokens": 320_000,
-         "completion_tokens": 35_562,
-         "prefill_seconds": 447.5, "generation_seconds": 919.5,
-         "client_seconds": 1212.1, "requests_without_usage": 1},
-        {"name": ATLAS9, "requests": 171, "errors": 2,
-         "prompt_tokens": 371_180, "cached_tokens": 280_000,
-         "completion_tokens": 31_000,
-         "prefill_seconds": 402.6, "generation_seconds": 780.2,
-         "client_seconds": 1090.4, "requests_without_usage": 1},
-        {"name": LUMEN, "requests": 123, "errors": 1,
-         "prompt_tokens": 175_208, "cached_tokens": 114_000,
-         "completion_tokens": 22_311,
-         "prefill_seconds": 650.5, "generation_seconds": 669.6,
-         "client_seconds": 1291.5, "requests_without_usage": 0},
-    ]
+    # Per (host, model) for the period (#343): the §2 model blocks read the
+    # same ledger as §2.1, so every host row carries its work split over the
+    # models it served — divided in the node's own request proportion
+    # (`REQUESTS_BY_MODEL`), computed by `_split_work`, never typed. The two
+    # sums this has to keep are held in `tests/test_mockup_crops.py`: Σ models
+    # of a host == the host row, Σ hosts of a model == the model row.
+    for row in host_rows:
+        split = REQUESTS_BY_MODEL[row["name"]]
+        if sum(split.values()) != row["requests"]:
+            raise ValueError("%s: requests_by_model does not add up to the "
+                             "host row's requests" % row["name"])
+        row["models"] = _split_work(row, split)
+    # The same work, per model, summed over the nodes (#259) — the third
+    # table of the block. It is the column sum of the split above (#343):
+    # one source for both tables, not a typed row that does not fit the
+    # other half. Sorted like in the server: `requests` descending, then
+    # the name — `atlas-14b-oQ4e` therefore comes before `atlas-9b-oQ4e-mtp`,
+    # although the page orders the table by tokens.
+    model_rows = []
+    for name in sorted({model for row in host_rows for model in row["models"]}):
+        parts = [row["models"][name] for row in host_rows if name in row["models"]]
+        row = {"name": name}
+        for key in WORK:
+            if key in COUNTED_WORK:
+                row[key] = sum(part[key] for part in parts)
+            else:
+                row[key] = round(sum(part[key] for part in parts), 3)
+        model_rows.append(row)
+    model_rows.sort(key=lambda r: (-r["requests"], r["name"]))
     total = _work_sum(host_rows)
-    # Die eigenen Zähler der Flotte (#265), die vierte Tabelle des Blocks.
-    # `requests` und `errors` kommen aus `total` — genau wie im Server, der sie
-    # aus der Summenzeile kopiert: die Zeile und die Summenzeile derselben Seite
-    # dürfen nicht zwei Zahlen für eine Sache zeigen. Die sechs übrigen sind
-    # Zähler des Prozesses und deshalb getippt; `thread_hits` ist daraus
-    # gerechnet, damit die Zeile in sich stimmt: eine Anfrage mit Sitzungs-Id
-    # trifft einen bestehenden Thread oder legt einen neuen an, und `ONESHOT`
-    # sind die ohne Id — weder Treffer noch neuer Thread.
+    # The fleet's own counters (#265), the fourth table of the block.
+    # `requests` and `errors` come from `total` — exactly as in the server,
+    # which copies them from the total row: the row and the total row of the
+    # same page must not show two numbers for one thing. The six others are
+    # process counters and therefore typed; `thread_hits` is computed from
+    # them so the row adds up: a request with a session id hits an existing
+    # thread or opens a new one, and `ONESHOT` are the ones without an id —
+    # neither a hit nor a new thread.
     #
-    # Die beiden Absagen sind ein **Teil** von `errors`, keine zweite Summe
-    # daneben (#271): der Proxy zählt jede Antwort >= 400 in `errors_total`,
-    # eine 503 und eine 507 eingeschlossen. Deshalb stehen hier neun 503 und
-    # eine 507 in vierzehn Fehlern — die übrigen vier sind die anderen 4xx/5xx.
-    # `tests/test_mockup_crops.py` hält `errors >= http_503 + http_507` fest,
-    # damit kein künftiger Bild-Lauf diese Verschachtelung wieder verliert.
+    # The two refusals are a **part** of `errors`, not a second sum
+    # beside it (#271): the proxy counts every response >= 400 in `errors_total`,
+    # a 503 and a 507 included. Hence nine 503 and
+    # one 507 in fourteen errors — the other four are the remaining 4xx/5xx.
+    # `tests/test_mockup_crops.py` pins `errors >= http_503 + http_507`,
+    # so no future picture run loses that nesting again.
     oneshot = 47
     threads_new = 137
     fleet = {
@@ -558,6 +618,9 @@ def _load_block(now: float, period: str = LOAD_PERIOD) -> dict:
         "period": period,
         "started_at": round(now - UPTIME_S, 3),
         "reset_at": None,
+        # When the per-(node, model) counters began (#343): the process start,
+        # since this ledger has never been reset.
+        "models_since": round(now - UPTIME_S, 3),
         # `since` is the start of the selected window; `data_since` is where
         # the ledger actually begins (the process started 2.9 h ago), so the
         # page prints `7 d · data since …` — a young ledger, not a lost one.
@@ -567,16 +630,16 @@ def _load_block(now: float, period: str = LOAD_PERIOD) -> dict:
         "sampled_seconds": SAMPLED_S,
         "hosts": host_rows,
         "total": total,
-        # Die vierte Tabelle (#265): acht Zahlen, derselbe Zeitraum wie `total`.
+        # The fourth table (#265): eight numbers, the same period as `total`.
         "fleet": fleet,
         "keys": key_rows,
         "keys_total": _work_sum(key_rows),
         "models": model_rows,
         "models_total": _work_sum(model_rows),
-        # Die Gegenprobe (#269): auf `7 d` — dem Zeitraum dieses Bildes — hat
-        # der Knoten die Spanne, das Buch aber nur 2.9 h davon. Die Zeile sagt
-        # das mit beiden Zahlen, statt die beiden Bücher gegeneinander zu
-        # stellen.
+        # The cross-check (#269): on `7 d` — the period of this picture — the
+        # node has the span, but the ledger only 2.9 h of it. The row says
+        # that with both numbers, instead of setting the two ledgers against
+        # each other.
         "cross": _cross_block(now, period),
     }
 
@@ -593,11 +656,11 @@ def healthz(now: float | None = None, commit: str = "0000000",
     maint_until = _iso(now + 24 * 60)
     drain_started = now - 41
 
-    # `version` kommt aus dem Paket, nicht aus dieser Datei: hier stand "0.1.0",
-    # und der README-Hero-Shot trug die Nummer noch, als 0.2.0 längst
-    # veröffentlicht war (Betreiberhinweis 21.11.2026). Ein festes Datum neben
-    # einer beweglichen Version ist derselbe Fehler in klein — es kommt deshalb
-    # aus dem Commit, aus dem die Bilder stammen.
+    # `version` comes from the package, not from this file: here stood "0.1.0",
+    # and the README hero shot still carried that number when 0.2.0 had long
+    # been released (operator note 21.11.2026). A fixed date next to
+    # a moving version is the same mistake in miniature — so it comes
+    # from the commit the pictures were taken from.
     return {
         "ok": True,
         "version": __version__,
@@ -655,22 +718,28 @@ def healthz(now: float | None = None, commit: str = "0000000",
                 # the thread the Threads tab's second picture is about.
                 {"key": "sid:9f2c41ab", "model": ATLAS32, "host": NODE_A,
                  "source": "header", "kind": "interactive", "key_name": "manual",
-                 "turns": 12, "ttl_seconds": 1800, "idle_seconds": 96.0, "active": 0},
+                 "turns": 12, "ttl_seconds": 1800, "idle_seconds": 96.0, "active": 0,
+                 "prompt_tokens": 41200},
                 {"key": "sid:5b0e1c4d#fp8", "model": ATLAS32, "host": NODE_A,
                  "source": "header", "kind": "interactive", "key_name": "manual",
-                 "turns": 27, "ttl_seconds": 1800, "idle_seconds": 412.0, "active": 0},
+                 "turns": 27, "ttl_seconds": 1800, "idle_seconds": 412.0, "active": 0,
+                 "prompt_tokens": 118900},
                 {"key": "sid:c41d7e02", "model": ATLAS9, "host": NODE_B,
                  "source": "header", "kind": "batch", "key_name": "ingest",
-                 "turns": 34, "ttl_seconds": 120, "idle_seconds": 18.0, "active": 1},
+                 "turns": 34, "ttl_seconds": 120, "idle_seconds": 18.0, "active": 1,
+                 "prompt_tokens": 6400},
                 {"key": "fp:1a77b3e9", "model": ATLAS32, "host": NODE_B,
                  "source": "fingerprint", "kind": "interactive", "key_name": None,
-                 "turns": 3, "ttl_seconds": 1800, "idle_seconds": 244.0, "active": 0},
+                 "turns": 3, "ttl_seconds": 1800, "idle_seconds": 244.0, "active": 0,
+                 "prompt_tokens": 22500},
                 {"key": "sid:77aa0d16", "model": ATLAS9, "host": NODE_A,
                  "source": "header", "kind": "one-shot", "key_name": "manual",
-                 "turns": 1, "ttl_seconds": 1800, "idle_seconds": 623.0, "active": 0},
+                 "turns": 1, "ttl_seconds": 1800, "idle_seconds": 623.0, "active": 0,
+                 "prompt_tokens": 3100},
                 {"key": "fp:0d9e52c8", "model": ATLAS32, "host": NODE_A,
                  "source": "fingerprint", "kind": "interactive", "key_name": None,
-                 "turns": 8, "ttl_seconds": 1800, "idle_seconds": 1301.0, "active": 0},
+                 "turns": 8, "ttl_seconds": 1800, "idle_seconds": 1301.0, "active": 0,
+                 "prompt_tokens": 96800},
             ],
         },
         "placement": {"binding_strategy": "deficit", "balance_abs_threshold": 1,
@@ -699,7 +768,7 @@ def healthz(now: float | None = None, commit: str = "0000000",
                 thread_slots=3, max_threads=20, target_threads=12.0,
                 requests_total=861, errors_total=2, models_available=7,
                 models_loaded=[ATLAS32, ATLAS9, ATLAS14, SCRIBE],
-                requests_by_model={ATLAS32: 512, ATLAS9: 171, ATLAS14: 178},
+                requests_by_model=dict(REQUESTS_BY_MODEL[NODE_A]),
                 # The tokens behind them (#240): the three models add up to this
                 # node's `prompt_tokens + completion_tokens` in the ledger above,
                 # so the per-model table and the per-node table agree.
@@ -736,7 +805,7 @@ def healthz(now: float | None = None, commit: str = "0000000",
                 inflight=0, phase=None, rtt_ms=11.8, thread_slots=2,
                 target_threads=8.0, requests_total=423, errors_total=1,
                 models_available=5, models_loaded=[ATLAS32, ATLAS9, LUMEN],
-                requests_by_model={ATLAS32: 300, LUMEN: 123}, capability_rate=TG_B,
+                requests_by_model=dict(REQUESTS_BY_MODEL[NODE_B]), capability_rate=TG_B,
                 # Its two models, same rule as above: the node's work, split.
                 work_by_model={ATLAS32: 640_120, LUMEN: 197_519},
                 tokens_by_model={ATLAS32: 640_120, LUMEN: 197_519},
@@ -1002,11 +1071,11 @@ def config() -> dict:
                   "flush_seconds": 30.0},
         "warnings": [],
     }
-    # Die Anteile werden gerechnet, nicht getippt: `weight / sum(weight)` über
-    # die Knoten der Flotte — genau `Config.target_share`. Eine Zahl, die von
-    # Hand neben einem Gewicht steht, ist die Art Zeile, die still falsch wird;
-    # im Handbuchbild stand `node-c · 1 → 0.0 %` (24.11.2026), und ein Knoten,
-    # der nicht in der Flotte ist, gehört ohnehin nicht in diese Tabelle.
+    # The shares are computed, not typed: `weight / sum(weight)` over
+    # the fleet's nodes — exactly `Config.target_share`. A number that stands
+    # by hand next to a weight is the kind of row that silently goes wrong;
+    # the manual picture had `node-c · 1 → 0.0 %` (24.11.2026), and a node
+    # that is not in the fleet does not belong in this table anyway.
     enabled = [h for h in view["hosts"] if h["enabled"]]
     total = sum(h["weight"] for h in enabled) or 1.0
     for host in view["hosts"]:

@@ -148,11 +148,11 @@ def test_every_catalog_on_disk_is_wired_complete_and_not_a_copy(en, js, page):
             want = sorted(re.findall(r"\{\w+\}", en[key]))
             got = sorted(re.findall(r"\{\w+\}", text))
             assert got == want, (code, key, want, got)
-            # Was in Backticks steht, ist ein Name oder eine Formel und bleibt
-            # stehen (`deficit`, `max_inflight`, `placement.imbalance()`,
-            # `gain ≥ cost × factor`). #144 hat hier zum ersten Mal Prosa in
-            # Backticks eingeführt; ohne diese Zeile übersetzt sie jedes Kind
-            # anders und der Tooltip zeigt je nach Sprache etwas anderes.
+            # What is in backticks is a name or a formula and stays
+            # untouched (`deficit`, `max_inflight`, `placement.imbalance()`,
+            # `gain ≥ cost × factor`). #144 introduced prose in backticks here
+            # for the first time; without this line every child translates it
+            # differently and the tooltip shows something else per language.
             assert sorted(re.findall(r"`([^`]+)`", text)) == \
                 sorted(re.findall(r"`([^`]+)`", en[key])), (code, key)
         # 3. wired in both lists
@@ -238,38 +238,59 @@ def test_every_catalog_has_the_resident_size_ids(en, de):
             assert key in catalog, (path.name, key)
             assert catalog[key].strip(), (path.name, key)
         if path.stem not in ("en", "de"):
-            for key in ids:
-                assert catalog[key] == en[key], (path.name, key)
+            # #350: the translation wave reached all fourteen; the three prose
+            # ids are no longer the English placeholder. The runtime line
+            # (`{v} GB resident`) stays English where the catalog uses the
+            # loanword (de and tr do).
+            for key in ("models.size_resident_offload", "tip.size_resident",
+                        "tip.size_uncertain"):
+                assert catalog[key] != en[key], (path.name, key)
     assert de["models.size_resident_offload"] != en["models.size_resident_offload"]
     assert "SSD-Offload" in de["models.size_resident_offload"]
     assert de["tip.size_resident"] != en["tip.size_resident"]
     assert de["tip.size_uncertain"] != en["tip.size_uncertain"]
 
 
-def test_every_catalog_has_the_split_ids(en, de):
-    """Issue #331: the honest split line — label, the per-host sentence, the
-    four source words and the tooltip.
+def test_every_catalog_has_the_load_hint_period_id(en, de):
+    """Issue #344: the 2.1 hint names the period — "… · Zeitraum: 7 Tage".
 
-    All 16 catalogs carry the seven ids; the fourteen untranslated ones carry
-    the English sentence until the translation wave, and German is real German
-    for the label, the sentence, the source words and the tooltip. The
-    placeholders of `dist.split_host` are checked by the parity walk above.
+    All 16 catalogs carry the id with its `{period}` placeholder; German is
+    German and English is the source. The split ids of #331 are gone from the
+    catalogs with the line (the server payload `threads.split` stays, the page
+    has no consumer any more); `test_no_catalog_entry_is_dead_weight` would
+    fail on any leftover.
     """
     paths = sorted(I18N.glob("*.json"))
     assert len(paths) == 16, [p.name for p in paths]
-    ids = ("dist.split", "dist.split_host", "dist.split_src_estimated",
-           "dist.split_src_calibration", "dist.split_src_operator",
-           "dist.split_src_weight", "tip.split")
     for path in paths:
         catalog = json.loads(path.read_text(encoding="utf-8"))
-        for key in ids:
-            assert key in catalog, (path.name, key)
-            assert catalog[key].strip(), (path.name, key)
+        assert "sec.load.hint_period" in catalog, path.name
+        assert catalog["sec.load.hint_period"].strip(), path.name
+        assert "{period}" in catalog["sec.load.hint_period"], path.name
+        for key in ("dist.split", "dist.split_host", "dist.split_src_estimated",
+                    "dist.split_src_calibration", "dist.split_src_operator",
+                    "dist.split_src_weight", "tip.split"):
+            assert key not in catalog, (path.name, key)
+    assert de["sec.load.hint_period"] == "Zeitraum: {period}"
+    assert en["sec.load.hint_period"] == "period: {period}"
+
+
+def test_every_catalog_has_the_now_legend_id():
+    """#345: the §2 legend says what the grey band means; #350: all sixteen
+    catalogs translate it — the placeholder of #345 is gone."""
+    en = json.loads((I18N / "en.json").read_text(encoding="utf-8"))
+    assert en["sec.dist.now_legend"] == "grey background = momentary values"
+    de = json.loads((I18N / "de.json").read_text(encoding="utf-8"))
+    assert de["sec.dist.now_legend"] == "graue Fläche = Momentanwerte"
+    for path in sorted(I18N.glob("*.json")):
+        cat = json.loads(path.read_text(encoding="utf-8"))
+        assert "sec.dist.now_legend" in cat, path.name
         if path.stem not in ("en", "de"):
-            for key in ids:
-                assert catalog[key] == en[key], (path.name, key)
-    for key in ids:
-        assert de[key] != en[key], key
+            # #350: translated in every catalog — no English placeholder left
+            assert cat["sec.dist.now_legend"] != en["sec.dist.now_legend"], path.name
+        # the id sits next to the other §2 hint, not appended at the end
+        keys = list(cat)
+        assert keys.index("sec.dist.now_legend") == keys.index("sec.dist.hint") + 1, path.name
 
 
 def test_the_german_catalog_is_not_a_copy_of_the_english_one(en, de):
@@ -394,13 +415,13 @@ def test_the_utility_type_words_are_translated(en, de):
 
 
 def test_a_measurement_age_has_one_id_per_unit():
-    """Das Alter einer Messung wird in seiner Einheit gelesen (issue #80).
+    """A measurement's age is read in its unit (issue #80).
 
-    Die Ids sind der Vertrag: `fleet.ago` (die Zahl in Sekunden) darf nicht
-    zurückkommen — sie war in sieben der 16 Sprachen breiter als die Zelle und
-    las sich als „86,400 s ago" statt „1 d ago". Vier Einheiten, ein Platzhalter,
-    in jedem Katalog auf der Platte: der Test läuft über das Verzeichnis, nicht
-    über eine Liste, die man beim nächsten Katalog vergisst.
+    The ids are the contract: `fleet.ago` (the number in seconds) must not
+    come back — it was wider than the cell in seven of the 16 languages and
+    read as "86,400 s ago" instead of "1 d ago". Four units, one placeholder,
+    in every catalog on disk: the test walks the directory, not a list one
+    forgets with the next catalog.
     """
     ids = ("fleet.ago_s", "fleet.ago_min", "fleet.ago_h", "fleet.ago_d")
     paths = sorted(I18N.glob("*.json"))
@@ -475,13 +496,13 @@ def test_no_catalog_entry_is_dead_weight(js, page, en):
     shell, or one of the four families the script builds at runtime."""
     quoted = set(re.findall(r"'([a-z][a-z0-9_.]+)'", js))
     shell = set(re.findall(r'data-i18n(?:-html|-aria)?="([^"]+)"', page))
-    # `params.help.<pfad>` steht als Literal nirgends im Skript: die Seite baut die
-    # id aus dem Pfad der Zeile (#144). Dass genau die 29 Pfade des Schemas drin
-    # stehen und kein erfundener, prüft
+    # `params.help.<pfad>` appears as a literal nowhere in the script: the page
+    # builds the id from the row's path (#144). That exactly the schema's 29
+    # paths are in there and none invented is checked by
     # `test_the_english_parameter_help_is_the_schema_text_word_for_word`.
-    # `glossary.` gehört der Seite unter `/glossary` (#226): sie wird vom Server
-    # gerendert (`ripple/glossary_page.py`), nicht von `dashboard.js`, also steht
-    # kein Literal in der Skript-Datei, das dieser Test sehen könnte.
+    # `glossary.` belongs to the page under `/glossary` (#226): it is rendered by
+    # the server (`ripple/glossary_page.py`), not by `dashboard.js`, so there is
+    # no literal in the script file that this test could see.
     families = ("tip.", "state.", "reason.", "phase.", "params.help.", "glossary.")
     unused = sorted(k for k in en
                     if k not in quoted and k not in shell
@@ -541,7 +562,7 @@ class _Text(html.parser.HTMLParser):
 # two carry `data-i18n="log.filter_all"` and are replaced by the catalog at
 # boot; the word is the fallback for the moment before the script runs.
 STRUCTURAL = re.compile(
-    r"^(RIPPLE|\U0001F1E9\U0001F1EA Deutsch|\U0001F1EC\U0001F1E7 English|\U0001F1F9\U0001F1F7 Türkçe|\U0001F1EB\U0001F1F7 Français|\U0001F1EE\U0001F1F9 Italiano|\U0001F1EA\U0001F1F8 Español|\U0001F1F5\U0001F1F9 Português|\U0001F1F7\U0001F1FA Русский|\U0001F1E8\U0001F1F3 中文|\U0001F1F5\U0001F1F1 Polski|\U0001F1ED\U0001F1FA Magyar|\U0001F1E8\U0001F1FF Čeština|\U0001F1F8\U0001F1F0 Slovenčina|\U0001F1F8\U0001F1EE Slovenščina|\U0001F1ED\U0001F1F7 Hrvatski|\U0001F1EC\U0001F1F7 Ελληνικά|All|—|\+|"
+    r"^(RIPPLE|\U0001F1E9\U0001F1EA Deutsch|\U0001F1EC\U0001F1E7 English|\U0001F1F9\U0001F1F7 Türkçe|\U0001F1EB\U0001F1F7 Français|\U0001F1EE\U0001F1F9 Italiano|\U0001F1EA\U0001F1F8 Español|\U0001F1F5\U0001F1F9 Português|\U0001F1F7\U0001F1FA Русский|\U0001F1E8\U0001F1F3 中文|\U0001F1F5\U0001F1F1 Polski|\U0001F1ED\U0001F1FA Magyar|\U0001F1E8\U0001F1FF Čeština|\U0001F1F8\U0001F1F0 Slovenčina|\U0001F1F8\U0001F1EE Slovenščina|\U0001F1ED\U0001F1F7 Hrvatski|\U0001F1EC\U0001F1F7 Ελληνικά|All|—|·|\+|"
     r"/healthz|/stats|/config|FA-22 ·|\d+(\.\d+)?)$"
 )
 

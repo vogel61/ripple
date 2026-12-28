@@ -141,14 +141,14 @@ def test_admin_key_is_sent_as_a_bearer_header(page):
 
 
 def test_dashboard_never_renders_the_admin_key(page):
-    # Bis #130 galt hier „die Seite speichert den Schlüssel nie". Seit dem
-    # Masthead-Feld speichert sie ihn — aber genau einmal und erst hinter einer
-    # bestandenen Prüfung; diese Reihenfolge nagelt
+    # Until #130 the rule here was "the page never stores the key". Since the
+    # masthead field it does store it — but exactly once and only after a
+    # passed check; that order is pinned by
     # `test_dashboard.py::test_the_key_is_written_in_one_place_and_only_after_the_check`
-    # fest, und `test_a_rejected_key_is_not_stored_and_the_field_says_so` den 401.
-    # Was hier bleibt und weiter gilt: der Schlüssel kommt nicht ins Markup und
-    # nicht in eine URL.
-    assert "sessionStorage.setItem('ripple_admin'" not in page   # nur über ADMIN_STORE
+    # and `test_a_rejected_key_is_not_stored_and_the_field_says_so` pins the 401.
+    # What remains and still holds: the key never reaches the markup and never
+    # reaches a URL.
+    assert "sessionStorage.setItem('ripple_admin'" not in page   # only via ADMIN_STORE
     assert "Authorization: Bearer ' + adminKey()" not in page
     assert "?key=" not in page and "&key=" not in page
 

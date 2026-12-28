@@ -319,7 +319,7 @@
   },
   {
     "term": "Requests in the window",
-    "body": "The per-model `requests` column of the Distribution block — not the `Requests since start` cell beside it, which is a different counter: that one sums `by_host[].requests` since the process began and only a restart clears it. This column: the dispatches RIPPLE sent per node and model inside the **900-second** window the series also serves (`hosts[].requests_by_model`, `requests_window_seconds`), not since the start — a model that served one request an hour ago shows 0. It counts what RIPPLE sent, so a retry is a second dispatch and counts again, even to the same node; one request retried on the other node appears under both. Its end is always now, so the number falls as traffic ages out, and it is not the ledger's `RQ`, which counts answers since the last reset.",
+    "body": "The `requests` column of the Distribution block: the ledger's `requests` for the selected period — per node and model from `load.hosts[].models[<model>].requests`, and per node for the fleet row from `load.hosts[].requests`. It is the same counter as the ledger's `RQ` for that period, not a second one: the period selector at the head of §2 chooses the span, and the column's sub-label names it. A model that served a request only outside the period shows 0. It counts what RIPPLE sent, so a retry is a second dispatch and counts again, even to the same node; one request retried on the other node appears under both. The `Requests since start` cell that used to stand beside it is gone — the column follows the period now.",
     "see": [
       "Request",
       "Window, since",
