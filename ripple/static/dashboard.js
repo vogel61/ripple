@@ -1575,8 +1575,8 @@ function sparkline(x) {
    — `node_id`, as oMLX reports it — and never on the index in `hosts[]`: otherwise
    a node leaving the pool would repaint all the others, and "M3 is the
    green one" would be wrong after every restart. A node without reported `node_id`
-   falls back to its name; that is likewise stable and likewise not
-   positional. 16 slots are 4 tones × 4 patterns: two nodes can share a
+   falls back to the declaration `node_id_expected` (#351) and only then to its
+   name; both are stable and likewise not positional. 16 slots are 4 tones × 4 patterns: two nodes can share a
    slot — the name stays in the text —, but never a tone without a
    different pattern. The mapping is the whole statement; it stands in
    docs/dashboard-design.md §3, not in a catalog (the strip needs
@@ -1585,7 +1585,11 @@ const HOST_TONES = 4;
 const HOST_PATTERNS = ['solid', 'hatch', 'dots', 'lines'];
 
 function hostSlot(x) {
-  const s = String((x && (x.node_id || x.name)) || '');
+  /* #351: oMLX's cluster route answers 404 with the feature switched off, so
+     `/healthz` carries `node_id: null` (#284). The declaration `node_id_expected`
+     is the same stable, identity-based string — without it the fallback to the
+     name put alpha and beta in the same slot (both hash to 6). */
+  const s = String((x && (x.node_id || x.node_id_expected || x.name)) || '');
   let h = 2166136261;                                  /* FNV-1a, 32 Bit */
   for (let i = 0; i < s.length; i++) {
     h ^= s.charCodeAt(i);
@@ -1603,7 +1607,7 @@ function hostStripe(x) {
      grayscale check — colour may be missing, pattern may not. */
   const pattern = HOST_PATTERNS[(Math.floor(slot / HOST_TONES) + tone) % HOST_PATTERNS.length];
   return '<i class="host-stripe" aria-hidden="true"' +
-    ' data-host="' + esc(x.node_id || x.name || '') + '"' +
+    ' data-host="' + esc(x.node_id || x.node_id_expected || x.name || '') + '"' +
     ' data-slot="' + slot + '"' +
     ' data-tone="' + (tone + 1) + '"' +
     ' data-pattern="' + pattern + '"></i>';

@@ -11,34 +11,34 @@ a picture that looks wrong is a bug in the tool or in the style sheet.
 | | |
 |---|---|
 | **Command** | `./.venv/bin/python tools/mockup_snapshot.py --manual-crops --screenshot docs/images/readme-fleet.png` |
-| **Commit** | `715fab0` |
-| **Date** | 2026-12-28T21:01:04+01:00 |
+| **Commit** | `8092fe9` |
+| **Date** | 2026-12-28T21:56:49+01:00 |
 | **Files** | 22 |
 
 | file | pixels | bytes | shows | state |
 |---|---|---|---|---|
-| `dashboard-fleet-de.png` | 1440 × 1500 | 292451 | the Fleet tab, German, for install-de.md | admin |
-| `dashboard-fleet.png` | 1440 × 1500 | 281711 | the Fleet tab, for install.md | admin |
-| `dashboard-models-de.png` | 1440 × 1000 | 175765 | the Models tab, German, for install-de.md | admin |
-| `dashboard-models.png` | 1440 × 1000 | 174446 | the Models tab, for install.md | admin |
+| `dashboard-fleet-de.png` | 1440 × 1500 | 292360 | the Fleet tab, German, for install-de.md | admin |
+| `dashboard-fleet.png` | 1440 × 1500 | 282002 | the Fleet tab, for install.md | admin |
+| `dashboard-models-de.png` | 1440 × 1000 | 175941 | the Models tab, German, for install-de.md | admin |
+| `dashboard-models.png` | 1440 × 1000 | 174850 | the Models tab, for install.md | admin |
 | `manual-fleet-card.png` | 1408 × 1170 | 150034 | one node card: memory bar and metrics | admin |
-| `manual-fleet.png` | 1440 × 1500 | 281618 | the Fleet tab: legend, two cards, §2 with the fleet block | admin |
-| `manual-history.png` | 1440 × 1000 | 251711 | the History tab: filters, rows, footer | admin |
+| `manual-fleet.png` | 1440 × 1500 | 281811 | the Fleet tab: legend, two cards, §2 with the fleet block | admin |
+| `manual-history.png` | 1440 × 1000 | 250417 | the History tab: filters, rows, footer | admin |
 | `manual-keys.png` | 1440 × 500 | 70526 | the key page (/keys) | read-only |
-| `manual-load.png` | 2808 × 1652 | 263614 | the load block: three tables and the fleet counters | admin |
-| `manual-models.png` | 1440 × 1000 | 174441 | the Models tab: rows, fold, policy fields | admin |
+| `manual-load.png` | 2808 × 1652 | 263007 | the load block: three tables and the fleet counters | admin |
+| `manual-models.png` | 1440 × 1000 | 174758 | the Models tab: rows, fold, policy fields | admin |
 | `manual-node-drain-timeout.png` | 2800 × 416 | 76190 | the deadline passing | admin |
 | `manual-node-drain.png` | 2800 × 356 | 59086 | the drain dialog | admin |
 | `manual-nodes-scan.png` | 2800 × 228 | 65445 | a sweep over a documentation range | admin |
-| `manual-nodes.png` | 1440 × 1000 | 189662 | the Nodes tab, with a preview | admin |
-| `manual-ops.png` | 1440 × 1000 | 203063 | the Operations tab with a maintenance window set | admin |
+| `manual-nodes.png` | 1440 × 1000 | 189983 | the Nodes tab, with a preview | admin |
+| `manual-ops.png` | 1440 × 1000 | 203486 | the Operations tab with a maintenance window set | admin |
 | `manual-params.png` | 2808 × 3236 | 692234 | the parameter table: node stripes, global rows | admin |
 | `manual-restart.png` | 2808 × 438 | 114996 | the restart block (6.6) | admin |
 | `manual-tabs.png` | 2792 × 130 | 11950 | the tab bar, six numbered tabs | admin |
 | `manual-thread-busy.png` | 1420 × 268 | 28847 | one thread with a request in flight | admin |
-| `manual-threads.png` | 1440 × 1000 | 149630 | the Threads tab: six conversations | admin |
+| `manual-threads.png` | 1440 × 1000 | 150276 | the Threads tab: six conversations | admin |
 | `manual-tooltip.png` | 672 × 454 | 79373 | a tooltip: definition and source | admin |
-| `readme-fleet.png` | 2880 × 5690 | 1087761 | the Fleet tab, full height (the README picture) | read-only |
+| `readme-fleet.png` | 2880 × 5690 | 1088774 | the Fleet tab, full height (the README picture) | read-only |
 
 `state` is the tab's admin mode in that picture. `admin` means the demo
 key was in `sessionStorage` when it was taken, so the masthead chip says

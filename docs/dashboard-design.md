@@ -245,8 +245,9 @@ makes scanning faster, it does not replace the information.
 **The colour is derived from the `node_id`, never from the index.** A node
 that leaves the pool would otherwise repaint all the others, and the operator's
 memory ("M3 is the green one") would be wrong after every restart. Without a reported
-`node_id` the name takes its place — equally stable, equally not
-positional. From 32 bits of FNV-1a over that string fall hue and pattern:
+`node_id` the declaration `node_id_expected` takes its place — the id `/config` gives
+the scope stripe, so both stripes agree (#351) — and only then the name; all three
+are equally stable, equally not positional. From 32 bits of FNV-1a over that string fall hue and pattern:
 
 | Slot | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
 |---|---|---|---|---|---|---|---|---|

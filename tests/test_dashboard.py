@@ -2475,6 +2475,31 @@ def test_two_hosts_stay_apart_without_the_colour_channel(rendered, css):
                for i in range(1, 5) for j in range(i + 1, 5)) >= 1.3
 
 
+def test_a_host_without_a_reported_node_id_keeps_its_stripe(tmp_path):
+    """#351: `/healthz` carries `node_id: null` while oMLX's cluster route
+    answers 404 (#284). The declaration `node_id_expected` then names the node —
+    the same id `/config` gives the scope stripe — so the fleet card, the
+    distribution bar and the thread row keep tone 1 (M5) and tone 3 (M3);
+    falling back to the name put both in slot 6 (tone 3, `lines`).
+    """
+    data = _stub_fixture()
+    hosts = data["healthz"]["hosts"]
+    assert len(hosts) == 2
+    for host, node in zip(hosts, (M5_NODE, M3_NODE)):
+        host["node_id"] = None
+        host["node_id_expected"] = node
+
+    parts = _run_stub(tmp_path, data)["parts"]
+    stripes = {s["host"]: s for s in _stripes(parts["fleet"])}
+    assert set(stripes) == {M5_NODE, M3_NODE}
+    assert stripes[M5_NODE]["tone"] == "1"
+    assert stripes[M3_NODE]["tone"] == "3"
+    assert stripes[M5_NODE]["slot"] != stripes[M3_NODE]["slot"]
+    # the distribution and the thread rows read the same host object
+    dist = {s["host"]: s["tone"] for s in _stripes(parts["dist"])}
+    assert dist and all(dist[h] == stripes[h]["tone"] for h in dist)
+
+
 def test_the_stripe_is_not_a_state_and_never_sits_in_the_state_area(css):
     """No new colour for the seven node states (§3, the rule of the project).
 

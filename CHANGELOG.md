@@ -3,6 +3,26 @@
 All notable changes to this project. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.10.1] - 2026-12-28
+
+### Fixed
+
+- **The node stripe keeps its colour when `/healthz` carries no `node_id` (#153).** oMLX's
+  cluster route answers 404 with the feature switched off, so `/healthz → hosts[].node_id` is
+  `null` and the declaration stands in `node_id_expected` (issue #284). `hostSlot()` fell back to
+  the name for that case — and FNV-1a over `alpha` and `beta` lands in slot 6 for both:
+  tone 3, pattern `lines`, one stripe for two nodes, while the scope table (from `/config`, which
+  carries `node_id`) kept tone 1 and tone 3. `hostSlot()` and the `data-host` attribute now take
+  `node_id || node_id_expected || name`, so the fleet card, the distribution bar and the thread
+  row agree with the scope stripe again. `docs/dashboard-design.md` § "The host stripe" names
+  the fallback order; `tests/test_dashboard.py` pins it.
+
+### Docs
+
+- **The release notes link the page mockup beside the manual (#154).** Every release body
+  ends with the manual link; `tools/github_release.py` now appends a second line, *The page as a
+  single file — the mockup:* [dashboard-mockup.html](https://github.com/vogel61/ripple/blob/main/docs/dashboard-mockup.html).
+
 ## [0.10.0] - 2026-12-28
 
 ### Added
